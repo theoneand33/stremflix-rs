@@ -26,6 +26,13 @@ struct MpvEventProperty {
 }
 
 #[repr(C)]
+struct MpvEventLogMessage {
+    prefix: *const c_char,
+    _level: *const c_char,
+    text: *const c_char,
+}
+
+#[repr(C)]
 struct GlInitParams {
     get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
     ctx: *mut c_void,
@@ -74,6 +81,7 @@ mpv_api! {
     fn mpv_observe_property(h: *mut c_void, reply: u64, name: *const c_char, format: c_int) -> c_int;
     fn mpv_set_wakeup_callback(h: *mut c_void, cb: Option<extern "C" fn(*mut c_void)>, data: *mut c_void);
     fn mpv_wait_event(h: *mut c_void, timeout: f64) -> *mut MpvEvent;
+    fn mpv_request_log_messages(h: *mut c_void, min_level: *const c_char) -> c_int;
     fn mpv_error_string(err: c_int) -> *const c_char;
     fn mpv_terminate_destroy(h: *mut c_void);
     fn mpv_render_context_create(ctx: *mut *mut c_void, h: *mut c_void, params: *mut RenderParam) -> c_int;
@@ -122,6 +130,7 @@ fn api() -> &'static Mpv {
 }
 
 const EVENT_SHUTDOWN: c_int = 1;
+const EVENT_LOG_MESSAGE: c_int = 2;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
 const EVENT_PROPERTY_CHANGE: c_int = 22;
@@ -303,6 +312,8 @@ pub struct Player {
     /// Subtitles off (last choice was "Off").
     subs_off: Cell<bool>,
     alive: bool,
+    /// Why yt-dlp failed, from mpv's `ytdl_hook` log; mpv itself then reports only "unrecognized file format".
+    ytdl_error: Option<String>,
     pub state: State,
 }
 
@@ -328,6 +339,20 @@ fn ipc_path(ipc: Option<std::ffi::OsString>, data: Option<std::ffi::OsString>) -
 fn cstr(s: &str) -> CString {
     // Interior NULs can't be passed to C; addon text is sanitized but stay safe anyway.
     CString::new(s.replace('\0', "")).unwrap()
+}
+
+/// The reason in an error line of mpv's `ytdl_hook`, or `None` for its other lines.
+/// The text comes from yt-dlp and the site, so it is cut to one short line of printable characters.
+fn ytdl_error(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.starts_with("youtube-dl failed: not found") {
+        return Some("yt-dlp not found; install it to play YouTube videos and trailers".into());
+    }
+    // `ERROR: [youtube] <id>: <reason>`
+    let rest = line.strip_prefix("ERROR:")?.trim_start();
+    let reason = rest.strip_prefix('[').and_then(|r| r.split_once(']')).and_then(|(_, r)| r.split_once(": ")).map_or(rest, |(_, r)| r);
+    let clean: String = reason.chars().filter(|c| !c.is_control()).take(200).collect();
+    Some(format!("yt-dlp: {}", clean.trim()))
 }
 
 fn err_text(code: c_int) -> String {
@@ -764,7 +789,7 @@ impl Player {
         if mpv.is_null() {
             bail!("failed to create mpv instance");
         }
-        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), source: source.to_string(), loaded: false, alive: true, state: State::default() };
+        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), source: source.to_string(), loaded: false, alive: true, ytdl_error: None, state: State::default() };
         let socket = ipc_socket_path();
         let _ = std::fs::remove_file(&socket);
         let mut opts: Vec<(String, String)> = [
@@ -814,6 +839,9 @@ impl Player {
             if let Err(e) = p.command(&["set", k, &v]) {
                 crate::elog!("mpv {k}={v}: {e:#}");
             }
+        }
+        if crate::addon::is_youtube(source) {
+            unsafe { mpv_request_log_messages(mpv, c"error".as_ptr()) };
         }
         p.command(&["loadfile", source])?;
         Ok(p)
@@ -870,10 +898,18 @@ impl Player {
             match ev.event_id {
                 0 => break,
                 EVENT_SHUTDOWN => self.alive = false,
+                EVENT_LOG_MESSAGE if self.ytdl_error.is_none() => {
+                    let m = unsafe { &*(ev.data as *const MpvEventLogMessage) };
+                    if unsafe { CStr::from_ptr(m.prefix) }.to_bytes() == b"ytdl_hook" {
+                        self.ytdl_error = ytdl_error(&unsafe { CStr::from_ptr(m.text) }.to_string_lossy());
+                    }
+                }
                 EVENT_FILE_LOADED => {
                     // Addon subtitles: none if off, else the one matching `slang`; without a preference, the first (like `--sub-file`).
                     // Kept, not taken: a reload from `seek` opens the file again.
                     self.loaded = true;
+                    // A yt-dlp error before a successful load did not stop it, so a later failure is not its fault.
+                    self.ytdl_error = None;
                     let pick = if self.subs_off.get() { None } else if self.slang.is_empty() { Some(0) } else { pick_sub(&self.subs, &self.slang) };
                     for (i, (url, lang)) in self.subs.iter().enumerate() {
                         let _ = self.command(&["sub-add", url, if Some(i) == pick { "select" } else { "auto" }, "", lang]);
@@ -882,7 +918,8 @@ impl Player {
                 EVENT_END_FILE => {
                     let end = unsafe { &*(ev.data as *const [c_int; 2]) };
                     if end[0] == END_FILE_REASON_ERROR {
-                        self.state.error = Some(format!("playback failed: {}", err_text(end[1])));
+                        let why = self.ytdl_error.take().unwrap_or_else(|| err_text(end[1]));
+                        self.state.error = Some(format!("playback failed: {why}"));
                     }
                 }
                 EVENT_PROPERTY_CHANGE => self.on_property(ev.reply_userdata as usize, unsafe { &*(ev.data as *const MpvEventProperty) }),
@@ -982,6 +1019,19 @@ impl Drop for Player {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ytdl_error_keeps_the_reason() {
+        use super::ytdl_error;
+        assert_eq!(ytdl_error("ERROR: [youtube] aaaaaaaaaaa: This video is unavailable\n").as_deref(), Some("yt-dlp: This video is unavailable"));
+        assert_eq!(ytdl_error("ERROR: Unable to download: HTTP 403").as_deref(), Some("yt-dlp: Unable to download: HTTP 403"));
+        assert_eq!(ytdl_error("youtube-dl failed: not found or not enough permissions").as_deref(), Some("yt-dlp not found; install it to play YouTube videos and trailers"));
+        assert_eq!(ytdl_error("ERROR: [youtube] x: a\u{1b}[31mb").as_deref(), Some("yt-dlp: a[31mb"));
+        assert_eq!(ytdl_error(&format!("ERROR: {}", "x".repeat(500))).map(|e| e.len()), Some(208));
+        for other in ["Subprocess failed: init", "youtube-dl failed: unexpected error occurred", ""] {
+            assert_eq!(ytdl_error(other), None, "{other}");
+        }
+    }
+
     use super::*;
 
     #[test]
