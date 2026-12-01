@@ -908,6 +908,8 @@ impl Player {
                     // Addon subtitles: none if off, else the one matching `slang`; without a preference, the first (like `--sub-file`).
                     // Kept, not taken: a reload from `seek` opens the file again.
                     self.loaded = true;
+                    // A yt-dlp error before a successful load did not stop it, so a later failure is not its fault.
+                    self.ytdl_error = None;
                     let pick = if self.subs_off.get() { None } else if self.slang.is_empty() { Some(0) } else { pick_sub(&self.subs, &self.slang) };
                     for (i, (url, lang)) in self.subs.iter().enumerate() {
                         let _ = self.command(&["sub-add", url, if Some(i) == pick { "select" } else { "auto" }, "", lang]);
