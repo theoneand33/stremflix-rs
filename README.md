@@ -56,7 +56,7 @@ The header holds the Home, Discover and Library tabs; Addons and Settings are in
 
 ### Playing
 
-Hover a poster and press its play button. Continue Watching titles resume with the same stream; a series resumes the episode in progress or starts the next one. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row.
+Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row.
 
 For series, pick a season and episode. ⏭ in the player opens the next episode. If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
 

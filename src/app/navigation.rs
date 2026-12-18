@@ -146,12 +146,14 @@ impl App {
     pub(crate) fn play_key(&self) -> Option<(String, String)> {
         let (m, ..) = self.selected.as_ref()?;
         Some(match &self.episode {
-            Some(v) => {
-                let se = format!("{} S{}E{}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0));
-                (key::item(&m.kind, &v.id), v.title.as_ref().map_or(se.clone(), |t| format!("{se} - {t}")))
-            }
+            Some(v) => Self::episode_key(m, v),
             None => (key::item(&m.kind, &m.id), m.name.clone()),
         })
+    }
+
+    pub(crate) fn episode_key(m: &MetaPreview, v: &Video) -> (String, String) {
+        let se = format!("{} S{}E{}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0));
+        (key::item(&m.kind, &v.id), v.title.as_ref().map_or(se.clone(), |t| format!("{se} - {t}")))
     }
 
     /// Whether the player shows the selected series episode (not e.g. a Continue Watching entry).

@@ -241,6 +241,8 @@ fn media_controls(cc: &eframe::CreationContext, tx: Sender<Msg>) -> Option<souvl
 
 struct Playing {
     player: Player,
+    /// Captured at launch so browsing another title cannot change what comes next.
+    next: Option<(String, Progress)>,
     key: String,
     title: String,
     source: String,
@@ -745,7 +747,7 @@ impl App {
             Msg::NoEpisodes(id, why, nav) => {
                 let resume = nav == self.nav && matches!(&self.pending, Some((p, OnEpisodes::Resume(_))) if *p == id);
                 match self.pending.take_if(|_| resume) {
-                    Some((_, OnEpisodes::Resume(p))) => {
+                    Some((_, OnEpisodes::Resume(p))) if !p.source.is_empty() => {
                         self.opening = None;
                         self.play(ctx, p.key, p.title, p.source, vec![]);
                     }
@@ -929,12 +931,17 @@ impl App {
                             _ => self.recent.iter().find(|p| self.episodes.iter().any(|v| key(v) == p.key)).cloned(),
                         };
                         if let Some(p) = resume {
-                            // Select the episode so the player offers the next one.
-                            self.episode = self.episodes.iter().find(|v| key(v) == p.key).cloned();
-                            self.season = self.episode.as_ref().and_then(|v| v.season);
-                            return self.play(ctx, p.key, p.title, p.source, vec![]);
+                            let episode = self.episodes.iter().find(|v| key(v) == p.key);
+                            if !p.source.is_empty() {
+                                self.episode = episode.cloned();
+                                self.season = self.episode.as_ref().and_then(|v| v.season);
+                                return self.play(ctx, p.key, p.title, p.source, vec![]);
+                            }
+                            // An unstarted episode needs its own stream.
+                            episode
+                        } else {
+                            start_episode(&self.episodes, |v| self.watched_keys.contains(&key(v)))
                         }
-                        start_episode(&self.episodes, |v| self.watched_keys.contains(&key(v)))
                     }
                 };
                 let Some(v) = v.cloned() else { return };
@@ -1191,7 +1198,8 @@ impl App {
                     Ok(player) => {
                         let wake = ctx.clone();
                         let thumbs = (torrent.is_none() && !stremflix_rs::addon::is_youtube(&url)).then(|| player::Thumbs::new(&url, &headers, demuxer, Box::new(move || wake.request_repaint())));
-                        let p = Playing { player, key, title, source, url, torrent, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, fast: false, hold: None, after_hold: false, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let next = self.next_progress(&key, poster.clone());
+                        let p = Playing { player, next, key, title, source, url, torrent, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, fast: false, hold: None, after_hold: false, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // Force a fresh render so the previous video's last frame never flashes.
                         if let Some(v) = &mut self.video {
@@ -1232,16 +1240,33 @@ impl App {
         // Trailers never enter Continue Watching or the watched list.
         if let Some(p) = self.player.as_ref().filter(|p| !p.key.starts_with(TRAILER)) {
             let prog = Progress { key: p.key.clone(), title: p.title.clone(), source: p.source.clone(), position: p.pos, duration: p.dur, poster: p.poster.clone() };
-            self.record_progress(prog);
+            self.record_progress(prog, p.next.clone());
         }
     }
 
+    /// The next episode has no stream until the viewer starts it.
+    fn next_progress(&self, current: &str, poster: Option<String>) -> Option<(String, Progress)> {
+        let (m, ..) = self.selected.as_ref().filter(|(m, ..)| m.kind == "series")?;
+        let next = next_episode_matching(&self.episodes, key::id_of(current, &m.kind)?, |v| {
+            !self.watched_keys.contains(&key::item(&m.kind, &v.id))
+        })?;
+        let (key, title) = Self::episode_key(m, next);
+        Some((m.id.clone(), Progress { key, title, source: String::new(), position: 0.0, duration: 0.0, poster }))
+    }
+
     /// Past 90% the title counts as watched and loses its resume point; before that its position is saved.
-    fn record_progress(&mut self, p: Progress) {
+    fn record_progress(&mut self, p: Progress, next: Option<(String, Progress)>) {
         if p.duration > 0.0 && p.position >= p.duration * 0.9 {
             // Also for a rewatch of a watched title, so its resume point leaves Continue Watching.
             if !self.watched_keys.contains(&p.key) || self.recent.iter().any(|r| r.key == p.key) {
-                self.set_watched(&p.key, true);
+                if let Some((series, next)) = next.filter(|(_, n)| !self.watched_keys.contains(&n.key)) {
+                    match self.db.finish_episode(&p.key, &next, &series) {
+                        Ok(()) => self.reload_history(),
+                        Err(e) => report(&mut self.error, format!("saving next episode: {e:#}")),
+                    }
+                } else {
+                    self.set_watched(&p.key, true);
+                }
             }
         } else if p.position > 0.0 {
             if let Err(e) = self.db.save_progress(&p) {
@@ -1800,6 +1825,54 @@ mod tests {
     }
 
     #[test]
+    fn completed_episode_leaves_the_next_ready_to_play_from_zero() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let series = || stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"tt1","type":"series","name":"S","videos":[{"id":"a","season":1,"episode":8},{"id":"seen","season":1,"episode":9},{"id":"b","season":2,"episode":1,"title":"Return"}]}}"#).unwrap();
+        let meta = MetaPreview { id: "tt1".into(), kind: "series".into(), name: "S".into(), ..Default::default() };
+        app.handle(&ctx, Msg::Episodes(meta.clone(), series(), app.nav));
+        let mut first = Progress { key: "series:a".into(), title: "E8".into(), source: "https://x.example/a".into(), position: 40.0, duration: 100.0, poster: None };
+        app.set_watched("series:seen", true);
+        let queued = app.next_progress(&first.key, None);
+        app.record_progress(first.clone(), queued.clone());
+        app.handle(&ctx, Msg::Streams(MetaPreview::default(), None, vec![], vec![], Autoplay::Off, app.nav));
+        first.position = 90.0;
+        app.record_progress(first.clone(), queued.clone());
+        app.reload_history();
+        assert!(app.watched_keys.contains("series:a"));
+        assert_eq!(app.recent.len(), 1);
+        let next = app.recent[0].clone();
+        assert_eq!(next.key, "series:b");
+        assert_eq!(next.title, "S S2E1 - Return");
+        assert_eq!(next.position, 0.0);
+        app.resume(&ctx, next.clone());
+        assert!(matches!(&app.pending, Some((id, _)) if id == "tt1"));
+        app.handle(&ctx, Msg::Episodes(meta, series(), app.nav));
+        let stream = Stream { url: Some("https://x.example/b".into()), ..Default::default() };
+        loop {
+            match app.rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                Msg::NoEpisodes(..) => continue, // No addons installed for the metadata lookup above.
+                Msg::Streams(m, Some(v), _, subs, autoplay, nav) => {
+                    assert_eq!(v.id, "b");
+                    app.handle(&ctx, Msg::Streams(m, Some(v), vec![stream], subs, autoplay, nav));
+                    break;
+                }
+                _ => panic!("expected a fresh stream lookup"),
+            }
+        }
+        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(k, _, src, ..) if k == "series:b" && src == "https://x.example/b")));
+
+        let started = Progress { position: 20.0, duration: 100.0, source: "https://x.example/b".into(), ..next };
+        app.record_progress(started.clone(), None);
+        app.record_progress(Progress { position: 10.0, ..first.clone() }, queued.clone());
+        app.record_progress(first, queued);
+        assert_eq!(app.recent, [started.clone()], "rewatching must preserve the next episode's position");
+        let finale = app.next_progress(&started.key, None);
+        app.record_progress(Progress { position: 100.0, ..started }, finale);
+        assert!(app.recent.is_empty(), "the finale ends the series");
+    }
+
+    #[test]
     fn resuming_an_episode_selects_it_so_the_next_can_autoplay() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
@@ -2067,9 +2140,9 @@ mod tests {
         let (_dir, mut app) = test_app();
         app.set_watched("movie:tt1", true);
         let p = |position| Progress { key: "movie:tt1".into(), title: "T".into(), source: "https://x.example/v".into(), position, duration: 100.0, poster: None };
-        app.record_progress(p(50.0));
+        app.record_progress(p(50.0), None);
         assert_eq!(app.recent.len(), 1, "a rewatch keeps a resume point");
-        app.record_progress(p(95.0));
+        app.record_progress(p(95.0), None);
         assert!(app.recent.is_empty() && app.db.progress("movie:tt1").unwrap().is_none());
     }
 

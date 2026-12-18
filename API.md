@@ -48,7 +48,7 @@ Returns 400 when no installed addon supports search.
 
 Shows the window and starts playback, like a poster's play button. Any video that is playing stops first.
 
-- Entry in Continue Watching: resumes it with the same stream.
+- Entry in Continue Watching: resumes the saved stream or selects a stream for an unstarted next episode at position zero.
 - Movie: plays the top stream from the addons.
 - Series: resumes the episode in progress, or plays the next unwatched one.
 - `name` (optional, from the search result) titles a new Continue Watching entry until the addon's metadata loads. Without it, the entry starts out titled with its id.

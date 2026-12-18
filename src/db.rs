@@ -26,8 +26,11 @@ pub struct QueuedDownload {
 const EXPORT_FORMAT: &str = "stremflix-rs-export";
 pub const MAX_IMPORT_BYTES: u64 = 16 << 20;
 
-/// A progress row is kept only if it resumes a web URL or a magnet with a real info hash, never a local path.
+/// Keep web URLs, magnets and unstarted series episodes, never local paths.
 fn resumable_source(key: &str, source: &str) -> bool {
+    if source.is_empty() {
+        return key::id_of(key, "series").is_some_and(valid_id);
+    }
     key::split(key).is_none_or(|(k, _)| k != key::FILE) && (safe_http_url(source).is_some() || parse_magnet_hash(source).is_some())
 }
 
@@ -39,7 +42,7 @@ pub struct Db {
 pub struct Progress {
     pub key: String,
     pub title: String,
-    /// What to reopen: http URL, magnet, or local file path.
+    /// What to reopen: http URL, magnet, or local file path. Empty for an episode awaiting stream selection.
     pub source: String,
     pub position: f64,
     pub duration: f64,
@@ -696,6 +699,18 @@ impl Db {
         let mut st = self.conn.prepare("SELECT key, title, poster, episodes FROM watched ORDER BY watched_at DESC, key LIMIT ?1")?;
         let rows = st.query_map([limit as i64], |r| Ok(Watched { key: r.get(0)?, title: r.get(1)?, poster: r.get(2)?, episodes: r.get(3)? }))?;
         Ok(rows.filter_map(logged).collect())
+    }
+
+    /// Replace finished playback with the next episode without resetting an existing resume point.
+    pub fn finish_episode(&self, key: &str, next: &Progress, series: &str) -> Result<()> {
+        self.transaction(|| {
+            self.set_watched_one(key, true)?;
+            crate::settings::EPISODE_SERIES.set_at(self, &next.key, &Some(series.to_owned()))?;
+            if self.progress(&next.key)?.is_none() {
+                self.save_progress(next)?;
+            }
+            Ok(())
+        })
     }
 
     /// Mark a movie or episode (`<type>:<id>`) watched or not. Watching also drops its resume point,

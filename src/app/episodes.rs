@@ -132,9 +132,13 @@ pub(crate) fn sort_episodes(videos: &mut [Video]) {
 
 /// The episode after `current` in `sort_episodes` order; a regular episode never rolls over into specials or unnumbered videos.
 pub(crate) fn next_episode<'a>(episodes: &'a [Video], current: &str) -> Option<&'a Video> {
+    next_episode_matching(episodes, current, |_| true)
+}
+
+pub(crate) fn next_episode_matching<'a>(episodes: &'a [Video], current: &str, accept: impl Fn(&Video) -> bool) -> Option<&'a Video> {
     let i = episodes.iter().position(|v| v.id == current)?;
     let regular = |v: &Video| v.season.is_some_and(|s| s > 0);
-    episodes.get(i + 1).filter(|n| regular(n) || !regular(&episodes[i]))
+    episodes[i + 1..].iter().take_while(|n| regular(n) || !regular(&episodes[i])).find(|v| accept(v))
 }
 
 /// Series id of a local episode progress key's video id, for history saved before the series id was stored:
