@@ -329,7 +329,7 @@ impl Db {
         // rowid, not key, breaks same-second ties so the order matches insertion order.
         let mut st = self.conn.prepare(
             "SELECT key, title, kind, poster, year, rating,
-                 max(coalesce((SELECT max(updated_at) FROM progress WHERE key = s.key OR substr(key, 1, length(s.key) + 1) = s.key || ':'), 0),
+                 max(coalesce((SELECT CAST(max(updated_at) AS INTEGER) FROM progress WHERE key = s.key OR substr(key, 1, length(s.key) + 1) = s.key || ':'), 0),
                      coalesce((SELECT max(watched_at) FROM watched WHERE key = s.key), 0))
              FROM saved_titles s ORDER BY saved_at DESC, rowid DESC",
         )?;
@@ -353,13 +353,29 @@ impl Db {
 
     /// New list; the name is trimmed, 1–60 characters, and unique ignoring case.
     pub fn create_list(&self, name: &str) -> Result<i64> {
-        self.conn.execute("INSERT INTO lists (name) VALUES (?1)", [list_name(name)?])?;
+        self.write_list_name(None, name)?;
         Ok(self.conn.last_insert_rowid())
     }
 
     pub fn rename_list(&self, id: i64, name: &str) -> Result<()> {
-        self.conn.execute("UPDATE lists SET name = ?2 WHERE id = ?1", params![id, list_name(name)?])?;
-        Ok(())
+        self.write_list_name(Some(id), name)
+    }
+
+    fn write_list_name(&self, id: Option<i64>, name: &str) -> Result<()> {
+        let name = list_name(name)?;
+        self.transaction(|| {
+            // SQLite NOCASE only folds ASCII. Check and write in one transaction, even on older databases.
+            let mut st = self.conn.prepare("SELECT name FROM lists WHERE id IS NOT ?1")?;
+            for other in st.query_map([id], |r| r.get::<_, String>(0))? {
+                anyhow::ensure!(!unicase::eq(name, other?.as_str()), "a list with that name already exists");
+            }
+            if let Some(id) = id {
+                self.conn.execute("UPDATE lists SET name = ?2 WHERE id = ?1", params![id, name])?;
+            } else {
+                self.conn.execute("INSERT INTO lists (name) VALUES (?1)", [name])?;
+            }
+            Ok(())
+        })
     }
 
     /// Its items go with it (cascade); the titles stay saved.
@@ -465,15 +481,19 @@ impl Db {
             Ok(json!({"key": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "poster": r.get::<_, Option<String>>(3)?, "saved_at": r.get::<_, i64>(4)?}))
         })?;
         // Same rule as import: local-file rows (download resume points, `file:` keys) are left out.
+        // Keep version 1's integer seconds for older readers. SQLite accepts fractional seconds in the same column.
         let mut progress = rows("SELECT key, title, source, position, duration, poster, updated_at FROM progress WHERE source NOT IN (SELECT path FROM downloads) ORDER BY updated_at", |r| {
+            let at: f64 = r.get(6)?;
             Ok(json!({"key": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "source": r.get::<_, String>(2)?, "position": r.get::<_, f64>(3)?,
-                "duration": r.get::<_, f64>(4)?, "poster": r.get::<_, Option<String>>(5)?, "updated_at": r.get::<_, i64>(6)?}))
+                "duration": r.get::<_, f64>(4)?, "poster": r.get::<_, Option<String>>(5)?, "updated_at": at as i64,
+                "updated_ms": (at.fract() * 1000.0).round() as i64}))
         })?;
         progress.retain(|p| resumable_source(p["key"].as_str().unwrap_or_default(), p["source"].as_str().unwrap_or_default()));
         let watched = rows("SELECT key, title, poster, episodes, watched_at FROM watched ORDER BY watched_at", |r| {
             Ok(json!({"key": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "poster": r.get::<_, Option<String>>(2)?, "episodes": r.get::<_, u32>(3)?, "watched_at": r.get::<_, i64>(4)?}))
         })?;
-        let marks = rows("SELECT substr(key, 9) FROM settings WHERE key LIKE 'watched:%' ORDER BY key", |r| Ok(Value::String(r.get(0)?)))?;
+        let mut marks = rows("SELECT substr(key, 9) FROM settings WHERE key LIKE 'watched:%' ORDER BY key", |r| Ok(Value::String(r.get(0)?)))?;
+        marks.retain(|k| key::id_of(k.as_str().unwrap_or_default(), key::FILE).is_none());
         let mut settings = serde_json::Map::new();
         for k in crate::settings::EXPORTED {
             if let Some(v) = self.setting(k)? {
@@ -522,13 +542,8 @@ impl Db {
                 let (Some(key), Some(title), Some(source)) = (text(p, "key"), title(p), text(p, "source")) else { continue };
                 let (pos, dur) = (p["position"].as_f64().unwrap_or(-1.0), p["duration"].as_f64().unwrap_or(-1.0));
                 if valid_id(&key) && resumable_source(&key, &source) && pos.is_finite() && dur.is_finite() && pos >= 0.0 && dur >= 0.0 {
-                    self.conn.execute(
-                        "INSERT INTO progress (key, title, source, position, duration, poster, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                         ON CONFLICT(key) DO UPDATE SET title = excluded.title, source = excluded.source, position = excluded.position,
-                             duration = excluded.duration, poster = coalesce(excluded.poster, poster), updated_at = excluded.updated_at
-                         WHERE excluded.updated_at > progress.updated_at",
-                        params![key, title, source, pos, dur, poster(p), int(p, "updated_at")],
-                    )?;
+                    let at = int(p, "updated_at") as f64 + int(p, "updated_ms").min(999) as f64 / 1000.0;
+                    self.merge_progress(&Progress { key, title, source, position: pos, duration: dur, poster: poster(p) }, at)?;
                     progress += 1;
                 }
             }
@@ -611,7 +626,7 @@ impl Db {
     pub fn save_progress(&self, p: &Progress) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO progress (key, title, source, position, duration, poster, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch())",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch('subsec'))",
             params![p.key, p.title, p.source, p.position, p.duration, p.poster],
         )?;
         Ok(())
@@ -633,7 +648,7 @@ impl Db {
     }
 
     fn mark_unprogress(&self, key: &str) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('unprogress:' || ?1, CAST(unixepoch() AS TEXT))", [key])?;
+        self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('unprogress:' || ?1, CAST(unixepoch('subsec') AS TEXT))", [key])?;
         Ok(())
     }
 
@@ -648,18 +663,22 @@ impl Db {
     pub fn import_progress(&self, p: &Progress, at: &str) -> Result<()> {
         // Removed or finished here at or after `at`: stays gone.
         // shortcut: compares this machine's clock with the account's `_mtime`, so clock skew can revive or hide a copy; upgrade if the API ever gives a server time.
-        let gone: Option<i64> = self.conn.query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'unprogress:' || ?1", [&p.key], |r| r.get(0)).optional()?;
-        let when: Option<i64> = self.conn.query_row("SELECT unixepoch(?1)", [at], |r| r.get(0))?;
-        if gone.is_some_and(|g| when.unwrap_or(0) <= g) {
+        let gone: Option<f64> = self.conn.query_row("SELECT CAST(value AS REAL) FROM settings WHERE key = 'unprogress:' || ?1", [&p.key], |r| r.get(0)).optional()?;
+        let when: f64 = self.conn.query_row("SELECT coalesce(unixepoch(?1, 'subsec'), 0)", [at], |r| r.get(0))?;
+        if gone.is_some_and(|g| when <= g) {
             return Ok(());
         }
+        self.merge_progress(p, when)
+    }
+
+    fn merge_progress(&self, p: &Progress, when: f64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO progress (key, title, source, position, duration, poster, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(unixepoch(?7), 0))
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(key) DO UPDATE SET title = excluded.title, source = excluded.source, position = excluded.position,
                  duration = excluded.duration, poster = coalesce(excluded.poster, poster), updated_at = excluded.updated_at
              WHERE excluded.updated_at > progress.updated_at",
-            params![p.key, p.title, p.source, p.position, p.duration, p.poster, at],
+            params![p.key, p.title, p.source, p.position, p.duration, p.poster, when],
         )?;
         Ok(())
     }

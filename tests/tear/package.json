@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "scripts": {
+    "test:tear": "cargo build --locked --example tear_db && tear test db.tear.ts --runs 100"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.4.0"
+  }
+}

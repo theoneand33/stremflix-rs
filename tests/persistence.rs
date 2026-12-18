@@ -128,7 +128,11 @@ fn custom_lists() {
     assert!(db.create_list("faves").is_err(), "unique ignoring case");
     assert!(db.create_list("   ").is_err());
     assert!(db.create_list(&"x".repeat(61)).is_err());
-    db.create_list(&"é".repeat(60)).unwrap();
+    let accented = db.create_list(&"é".repeat(60)).unwrap();
+    assert!(db.create_list(&"É".repeat(60)).is_err());
+    assert!(db.rename_list(b, &"É".repeat(60)).is_err());
+    db.rename_list(accented, &"É".repeat(60)).unwrap();
+    db.rename_list(accented, &"é".repeat(60)).unwrap();
     db.rename_list(b, "Weekend").unwrap();
     assert!(db.rename_list(b, "FAVES").is_err());
     // Adding to a list saves the title too.
@@ -305,6 +309,26 @@ fn db_files_are_owner_only() {
 }
 
 #[test]
+fn progress_keeps_milliseconds_across_import_and_backup() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    let mut p = Progress { key: stremflix_rs::key::item("movie", "tt1"), title: "One".into(),
+        source: "https://x.example/v.mp4".into(), position: 10.0, duration: 90.0, poster: None };
+    let early = "2025-01-01T00:00:00.100Z";
+    let late = "2025-01-01T00:00:00.900Z";
+    db.import_progress(&p, early).unwrap();
+    let older = db.export_json().unwrap();
+    p.position = 50.0;
+    db.import_progress(&p, late).unwrap();
+    assert_eq!(db.progress(&p.key).unwrap().as_ref(), Some(&p));
+
+    let restored = Db::open(":memory:".as_ref()).unwrap();
+    restored.import_json(&db.export_json().unwrap()).unwrap();
+    restored.import_json(&older).unwrap();
+    restored.import_progress(&Progress { position: 10.0, ..p.clone() }, early).unwrap();
+    assert_eq!(restored.progress_times().unwrap(), [(p, late.to_string())]);
+}
+
+#[test]
 fn export_import_round_trip_and_rejects() {
     let dir = tempfile::tempdir().unwrap();
     let a = Db::open(&dir.path().join("a.db")).unwrap();
@@ -318,10 +342,14 @@ fn export_import_round_trip_and_rejects() {
     a.save_progress(&Progress { key: "file:/d/three.mp4".into(), title: "Three".into(), source: "/d/three.mp4".into(), position: 1.0, duration: 9.0, poster: None }).unwrap();
     a.save_watched(&Watched { key: "movie:tt3".into(), title: "Three".into(), poster: None, episodes: 0 }, "2024-01-01T00:00:00Z").unwrap();
     a.set_watched("movie:tt4", true).unwrap();
+    let local = stremflix_rs::key::file("/d/finished.mp4");
+    a.set_watched(&local, true).unwrap();
     a.set_setting("hwdec", "0").unwrap();
     a.set_setting("stremio_auth", "SECRET").unwrap();
     a.set_setting("external_player", "rm -rf").unwrap();
     let json = a.export_json().unwrap();
+    assert!(!json.contains("/d/finished.mp4"));
+    assert!(a.watched_keys().unwrap().contains(&local));
     assert!(!json.contains("SECRET") && !json.contains("/d/two.mp4") && !json.contains("/d/three.mp4") && !json.contains("rm -rf"));
 
     let b = Db::open(&dir.path().join("b.db")).unwrap();
