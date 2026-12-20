@@ -55,8 +55,6 @@ jobs:
             linuxdeploy_sha256: 620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff
           - os: macos-15
             target: macos-arm64
-          - os: macos-15-intel
-            target: macos-x86_64
           - os: windows-2025
             target: windows-x86_64
     runs-on: ${{ matrix.os }}
