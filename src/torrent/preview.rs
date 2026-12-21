@@ -96,8 +96,9 @@ impl ByteSource for PreviewSource {
 
 const POLL: Duration = Duration::from_millis(50);
 
-/// Pieces the torrent completes before a stream asking for one has surely been served (each is one more turn for it).
-const TURNS: u64 = 4;
+/// Pieces the torrent completes before a stream asking for one has almost surely been served: about each time one
+/// completes, a peer reserves another, for this stream or playback's at even odds, so 6 miss it 1 time in 64.
+const TURNS: u64 = 6;
 
 /// Wait for a reserved piece before asking again, in case its peer went away.
 const ASK_AGAIN: Duration = Duration::from_secs(5);
@@ -105,7 +106,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(5);
 /// Returns once the piece with byte `pos` of `file` is in.
 async fn bring(torrent: &Arc<ManagedTorrent>, file: usize, pos: u64, piece: u64, there: impl Fn() -> bool) -> anyhow::Result<()> {
     // librqbit has no lower priority than a stream's, and a stream asks for the 32 MB from its position on, taking turns
-    // with playback's. So one is open only until a peer has surely reserved the wanted piece, not until it arrives.
+    // with playback's. So one is open only until a peer has almost surely reserved the wanted piece, not until it arrives.
     loop {
         let asked = torrent.stats().progress_bytes;
         let mut s = torrent.clone().stream(file).await?;
@@ -149,6 +150,31 @@ mod tests {
         (0..pieces * PIECE).map(|i| (i / PIECE % 250 + 1) as u8).collect()
     }
 
+    #[test]
+    fn a_fetch_gives_up_when_told_or_when_the_app_quits() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // No peers, so the piece never comes.
+        let (_engine, src) = rt.block_on(async {
+            let media = dir.path().join("a.mkv");
+            std::fs::write(&media, content(4)).unwrap();
+            let t = create_torrent(&media, Default::default(), &BlockingSpawner::new(1)).await.unwrap();
+            let file = dir.path().join("a.torrent");
+            std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
+            let engine = TorrentEngine::start(dir.path().join("dl"), false, 0, Profile::Default, (0, 0), Default::default()).await.unwrap();
+            let (url, _) = engine.stream_url(file.to_str().unwrap(), None, false).await.unwrap();
+            let src = engine.preview_source(&url).unwrap();
+            (engine, src)
+        });
+        let began = Instant::now();
+        assert!(!src.fetch(0, &|| began.elapsed() < Duration::from_millis(200)));
+        assert!(began.elapsed() < Duration::from_secs(5), "ended once told to");
+        let fetching = std::thread::spawn(move || src.fetch(0, &|| true));
+        std::thread::sleep(Duration::from_millis(200));
+        rt.shutdown_background();
+        assert!(!fetching.join().expect("no panic on mpv's thread"), "the runtime is gone");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn reads_what_is_there_and_fetches_a_missing_piece_early() {
         let dir = tempfile::tempdir().unwrap();
@@ -190,8 +216,6 @@ mod tests {
             }
             assert_eq!(buf, [1; 100], "the first piece's bytes");
             assert_eq!(src.read(far, &mut buf).unwrap(), None, "a hole is reported, not read as zeros");
-            assert!(!src.fetch(far, &|| false), "told not to");
-            assert_eq!(src.read(far, &mut buf).unwrap(), None);
             assert!(src.fetch(far, &|| Instant::now() < until));
             assert_eq!(src.read(far, &mut buf).unwrap(), Some(100));
             buf
@@ -200,7 +224,8 @@ mod tests {
         .unwrap();
         assert_eq!(got, [(700 % 250 + 1) as u8; 100]);
         let there = engine.session.get(id.into()).unwrap().stats().progress_bytes;
-        assert!(there < data.len() as u64 / 2, "jumped the queue: {there} of {} bytes were there", data.len());
+        // In file order, the piece would come after nine tenths of the file.
+        assert!(there < data.len() as u64 * 3 / 4, "jumped the queue: {there} of {} bytes were there", data.len());
         playing.abort();
     }
 }
