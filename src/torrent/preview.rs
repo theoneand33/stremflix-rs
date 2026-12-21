@@ -5,7 +5,8 @@ use librqbit::{Api, ManagedTorrent};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::player::ByteSource;
@@ -51,15 +52,18 @@ impl PreviewSource {
     }
 }
 
+/// Whether piece `i` is downloaded and checked. An error means the torrent is not ready (still checking its files): nothing is there yet.
+fn has(api: &Api, torrent: &ManagedTorrent, i: usize) -> bool {
+    api.api_dump_haves(torrent.id().into()).is_ok_and(|(have, _)| have.get(i).is_some_and(|b| *b))
+}
+
 impl ByteSource for PreviewSource {
     fn size(&self) -> u64 {
         self.layout.size
     }
 
     fn read(&self, pos: u64, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
-        // An error means the torrent is not ready (still checking its files): nothing is there yet.
-        let Ok((have, _)) = self.api.api_dump_haves(self.torrent.id().into()) else { return Ok(None) };
-        let Some(n) = self.layout.on_hand(pos, buf.len() as u64, |i| have.get(i).is_some_and(|b| *b)) else { return Ok(None) };
+        let Some(n) = self.layout.on_hand(pos, buf.len() as u64, |i| has(&self.api, &self.torrent, i)) else { return Ok(None) };
         let mut open = self.open.lock().unwrap();
         if open.is_none() {
             *open = Some(std::fs::File::open(&self.path)?);
@@ -70,22 +74,55 @@ impl ByteSource for PreviewSource {
     }
 
     fn fetch(&self, pos: u64, keep: &dyn Fn() -> bool) -> bool {
-        // librqbit has no lower priority than a stream's, and a stream asks for 32 MB from its position, sharing the
-        // peers with playback's. So this one lives only until the wanted piece is in; `keep` ends it before playback suffers.
-        let piece = async {
-            let mut s = self.torrent.clone().stream(self.file).await.ok()?;
-            s.seek(SeekFrom::Start(pos)).await.ok()?;
-            s.read_u8().await.ok()
-        };
-        self.rt.block_on(async {
-            tokio::pin!(piece);
-            while keep() {
-                if let Ok(got) = tokio::time::timeout(Duration::from_millis(50), &mut piece).await {
-                    return got.is_some();
-                }
+        // On the runtime, not blocking on it from here: this is mpv's thread, and the runtime may shut down meanwhile.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (api, torrent, file, piece) = (self.api.clone(), self.torrent.clone(), self.file, self.layout.piece);
+        let index = ((self.layout.offset + pos) / piece) as usize;
+        let task = self.rt.spawn(async move {
+            let there = || has(&api, &torrent, index);
+            let _ = tx.send(bring(&torrent, file, pos, piece, there).await.is_ok());
+        });
+        let got = loop {
+            match rx.recv_timeout(POLL) {
+                Ok(got) => break got,
+                Err(RecvTimeoutError::Timeout) if keep() => {}
+                Err(_) => break false,
             }
-            false
-        })
+        };
+        task.abort();
+        got
+    }
+}
+
+const POLL: Duration = Duration::from_millis(50);
+
+/// Pieces the torrent completes before a stream asking for one has surely been served (each is one more turn for it).
+const TURNS: u64 = 4;
+
+/// Wait for a reserved piece before asking again, in case its peer went away.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
+/// Returns once the piece with byte `pos` of `file` is in.
+async fn bring(torrent: &Arc<ManagedTorrent>, file: usize, pos: u64, piece: u64, there: impl Fn() -> bool) -> anyhow::Result<()> {
+    // librqbit has no lower priority than a stream's, and a stream asks for the 32 MB from its position on, taking turns
+    // with playback's. So one is open only until a peer has surely reserved the wanted piece, not until it arrives.
+    loop {
+        let asked = torrent.stats().progress_bytes;
+        let mut s = torrent.clone().stream(file).await?;
+        s.seek(SeekFrom::Start(pos)).await?;
+        while torrent.stats().progress_bytes < asked + TURNS * piece {
+            if let Ok(got) = tokio::time::timeout(POLL, s.read_u8()).await {
+                return Ok(got.map(|_| ())?);
+            }
+        }
+        drop(s);
+        let until = Instant::now() + ASK_AGAIN;
+        while Instant::now() < until {
+            if there() {
+                return Ok(());
+            }
+            tokio::time::sleep(POLL).await;
+        }
     }
 }
 
@@ -94,7 +131,6 @@ mod tests {
     use super::super::{Profile, TorrentEngine};
     use super::*;
     use librqbit::{AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerOptions, Session, SessionOptions, create_torrent, spawn_utils::BlockingSpawner};
-    use std::time::Instant;
 
     #[test]
     fn layout_maps_a_file_onto_the_torrents_pieces() {

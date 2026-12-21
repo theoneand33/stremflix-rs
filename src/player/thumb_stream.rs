@@ -21,7 +21,7 @@ pub trait ByteSource: Send + Sync {
 const REST: Duration = Duration::from_millis(200);
 
 /// Longest time one preview may fetch.
-const FETCH_LIMIT: Duration = Duration::from_secs(8);
+const FETCH_LIMIT: Duration = Duration::from_secs(10);
 
 /// Wait before a preview that gave up is tried again under a resting pointer.
 const RETRY: Duration = Duration::from_secs(2);
