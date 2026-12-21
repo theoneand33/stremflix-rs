@@ -359,6 +359,26 @@ fn err_text(code: c_int) -> String {
     unsafe { CStr::from_ptr(mpv_error_string(code)) }.to_string_lossy().into_owned()
 }
 
+/// The current GL context's `GL_RENDERER` string, if the driver reports one.
+fn gl_renderer(gl_proc: &GlProc) -> Option<String> {
+    const GL_RENDERER: u32 = 0x1F01;
+    let f = gl_proc(c"glGetString");
+    if f.is_null() {
+        return None;
+    }
+    // SAFETY: glGetString has this signature, and the caller holds the GL context current.
+    let get: extern "system" fn(u32) -> *const c_char = unsafe { std::mem::transmute(f) };
+    let s = get(GL_RENDERER);
+    (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
+}
+
+/// A CPU rasterizer (Mesa llvmpipe/softpipe/swrast, SwiftShader, Windows' GDI fallback). mpv's default
+/// render path draws a black picture into the app's framebuffer on these; `gpu-dumb-mode` draws it right.
+fn is_software_renderer(renderer: &str) -> bool {
+    let r = renderer.to_ascii_lowercase();
+    ["llvmpipe", "softpipe", "swrast", "software rasterizer", "swiftshader", "gdi generic"].iter().any(|n| r.contains(n))
+}
+
 extern "C" fn gl_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
     let f = unsafe { &*(ctx as *const GlProc) };
     f(unsafe { CStr::from_ptr(name) }) as *mut c_void
@@ -816,6 +836,10 @@ impl Player {
             opts.push(("sid".into(), "no".into()));
         }
         opts.extend(net_options(source, o.headers, o.demuxer));
+        // Before the user's args, so `--gpu-dumb-mode=no` there still wins.
+        if gl_renderer(&p.gl_proc).is_some_and(|r| is_software_renderer(&r)) {
+            opts.push(("gpu-dumb-mode".into(), "yes".into()));
+        }
         opts.extend(parse_args(&std::env::var("STREMFLIX_RS_MPV_ARGS").unwrap_or_default()));
         init_mpv(mpv, &opts)?;
         let mut init = GlInitParams { get_proc_address: gl_proc_address, ctx: &*p.gl_proc as *const GlProc as *mut c_void };
@@ -1091,6 +1115,16 @@ mod tests {
         assert_eq!(zoom_value(3), "0.3");
         assert_eq!(zoom_value(-99), "-1");
         assert_eq!(zoom_value(99), "1");
+    }
+
+    #[test]
+    fn software_renderers_are_recognized() {
+        for r in ["llvmpipe (LLVM 19.1.7, 256 bits)", "softpipe", "Mesa Offscreen swrast", "Software Rasterizer", "Google SwiftShader", "GDI Generic"] {
+            assert!(is_software_renderer(r), "{r}");
+        }
+        for r in ["NVIDIA GeForce RTX 3080/PCIe/SSE2", "AMD Radeon RX 6800 (radeonsi, navi21, LLVM 19.1.7)", "Mesa Intel(R) UHD Graphics 620 (KBL GT2)", "Apple M2", ""] {
+            assert!(!is_software_renderer(r), "{r}");
+        }
     }
 
     #[test]
