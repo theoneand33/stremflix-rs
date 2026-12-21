@@ -312,6 +312,10 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs_f64(p.osd_until - now));
         }
         let a = ctx.animate_bool_with_time(ui.scope_id().with("osd"), show, 0.25);
+        // Also while the controls are hidden: a preview may still be fetching.
+        if let Some(th) = &p.thumbs {
+            th.set_spare(can_spare(st.pos, st.dur, st.cached_to, st.buffering));
+        }
         if !show {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
@@ -388,9 +392,6 @@ impl App {
                         None => p.thumb = Some(ctx.load_texture("seek-preview", img, egui::TextureOptions::LINEAR)),
                     }
                 }
-            }
-            if let Some(th) = &p.thumbs {
-                th.set_spare(can_spare(st.pos, st.dur, st.cached_to, st.buffering));
             }
             if let Some(h) = r.hover_pos().or(p.scrub.and(r.interact_pointer_pos())).filter(|_| st.dur > 0.0) {
                 let mut label_y = bar.top() - 6.0;

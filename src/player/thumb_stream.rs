@@ -17,6 +17,10 @@ pub trait ByteSource: Send + Sync {
     fn fetch(&self, pos: u64, keep: &dyn Fn() -> bool) -> bool;
 }
 
+/// How long a read waits for its missing bytes before the placeholder shows. mpv reads on past a frame it is about to
+/// show, so one at the edge of what is there arrives within this time.
+const GRACE: Duration = Duration::from_millis(50);
+
 /// How long the pointer rests on a missing part before it is fetched, so a sweep over the bar fetches nothing.
 const REST: Duration = Duration::from_millis(200);
 
@@ -34,14 +38,21 @@ const CHUNK: usize = 64 * 1024;
 pub(super) struct Gate {
     /// Number of the preview the pointer is on; 0 when it left the bar.
     wanted: AtomicU64,
-    /// The preview being rendered and when it began.
-    serving: Mutex<Option<(u64, Instant)>>,
+    /// The last preview begun.
+    job: Mutex<Job>,
     /// Playback has buffer to spare.
     spare: AtomicBool,
-    /// When a read of the last served preview gave up on missing bytes.
-    missed: Mutex<Option<Instant>>,
     /// Set when the previews are dropped.
     stop: AtomicBool,
+}
+
+#[derive(Default)]
+struct Job {
+    id: u64,
+    /// When it began, while it is being rendered.
+    since: Option<Instant>,
+    /// When one of its reads gave up on missing bytes.
+    missed: Option<Instant>,
 }
 
 impl Gate {
@@ -62,30 +73,42 @@ impl Gate {
     }
 
     pub(super) fn begin(&self, id: u64) {
-        *self.missed.lock().unwrap() = None;
-        *self.serving.lock().unwrap() = Some((id, Instant::now()));
+        *self.job.lock().unwrap() = Job { id, since: Some(Instant::now()), missed: None };
     }
 
+    /// The preview is rendered (or timed out): reads still waiting for it give up, and that is no miss.
     pub(super) fn end(&self) {
-        *self.serving.lock().unwrap() = None;
+        self.job.lock().unwrap().since = None;
     }
 
     pub(super) fn missed(&self) -> bool {
-        self.missed.lock().unwrap().is_some()
+        self.job.lock().unwrap().missed.is_some()
     }
 
     pub(super) fn retry_due(&self) -> bool {
-        self.missed.lock().unwrap().is_some_and(|t| t.elapsed() >= RETRY)
+        self.job.lock().unwrap().missed.is_some_and(|t| t.elapsed() >= RETRY)
     }
 
-    /// How long the pointer has waited for the preview being rendered; `None` once it moved on.
-    fn waited(&self) -> Option<Duration> {
-        let (id, since) = (*self.serving.lock().unwrap())?;
-        (!self.stopped() && self.wanted.load(Ordering::Relaxed) == id).then(|| since.elapsed())
+    /// How long the pointer has waited for preview `id`; `None` once it moved on or the preview ended.
+    fn waited(&self, id: u64) -> Option<Duration> {
+        self.waited_for(&self.job.lock().unwrap(), id)
     }
 
-    fn may_fetch(&self) -> bool {
-        self.spare.load(Ordering::Relaxed) && self.waited().is_some_and(|t| t < FETCH_LIMIT)
+    fn waited_for(&self, job: &Job, id: u64) -> Option<Duration> {
+        let since = job.since.filter(|_| job.id == id && !self.stopped() && self.wanted.load(Ordering::Relaxed) == id)?;
+        Some(since.elapsed())
+    }
+
+    fn may_fetch(&self, id: u64) -> bool {
+        self.spare.load(Ordering::Relaxed) && self.waited(id).is_some_and(|t| t < FETCH_LIMIT)
+    }
+
+    /// Sleeps for `time`, or until the pointer no longer waits for preview `id`.
+    fn pause(&self, id: u64, time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end && self.waited(id).is_some() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// `Ok(0)` at the end of the file; `Err` when the bytes are missing and not worth fetching now.
@@ -95,28 +118,46 @@ impl Gate {
         }
         let n = buf.len().min(CHUNK);
         let buf = &mut buf[..n];
-        // Between previews mpv may still read ahead: that never fetches, and the next seek recovers from the error.
-        let serving = self.serving.lock().unwrap().is_some();
+        // A read belongs to the preview it started under, however long it waits. Between previews mpv may still read
+        // ahead: that never fetches, and the next seek recovers from the error.
+        let id = {
+            let job = self.job.lock().unwrap();
+            if job.missed.is_some() {
+                return Err(());
+            }
+            job.since.map(|_| job.id)
+        };
+        // Under the lock, so the placeholder can't cover the frame of a preview that just ended.
+        let placeholder = |id| {
+            let job = self.job.lock().unwrap();
+            if self.waited_for(&job, id).is_some() {
+                on_missing();
+            }
+        };
         let give_up = || {
-            if serving {
-                *self.missed.lock().unwrap() = Some(Instant::now());
+            let mut job = self.job.lock().unwrap();
+            if job.since.is_some() && Some(job.id) == id {
+                job.missed = Some(Instant::now());
             }
             Err(())
         };
-        if self.missed() {
-            return Err(());
-        }
         loop {
-            match src.read(pos, buf) {
-                Ok(Some(n)) => return Ok(n),
-                Ok(None) if self.waited().is_some() => on_missing(),
-                _ => return give_up(),
-            }
-            while self.may_fetch() && self.waited().is_some_and(|t| t < REST) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if !self.may_fetch() || !src.fetch(pos, &|| self.may_fetch()) {
-                return give_up();
+            match (src.read(pos, buf), id) {
+                (Ok(Some(n)), _) => return Ok(n),
+                (Ok(None), Some(id)) => {
+                    self.pause(id, GRACE);
+                    placeholder(id);
+                    self.pause(id, REST.saturating_sub(self.waited(id).unwrap_or_default()));
+                    if !self.may_fetch(id) || !src.fetch(pos, &|| self.may_fetch(id)) {
+                        return give_up();
+                    }
+                }
+                (Err(e), Some(id)) => {
+                    crate::elog!("seek previews: {e}");
+                    placeholder(id);
+                    return give_up();
+                }
+                (_, None) => return Err(()),
             }
         }
     }
@@ -320,11 +361,48 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_read_never_acts_for_the_next_preview() {
+        let src = Holey { refuse: true, ..Holey::new(vec![7; 100], 50..60) };
+        let gate = resting_on(1, true);
+        std::thread::scope(|s| {
+            let r = s.spawn(|| read(&gate, &src, 50));
+            while src.fetches.load(Ordering::Relaxed) == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            gate.end();
+            gate.want(2);
+            gate.begin(2);
+            assert_eq!(r.join().unwrap(), (Err(()), 1, 1), "stops fetching for preview 1");
+            assert!(!gate.missed(), "preview 2 missed nothing");
+        });
+    }
+
+    #[test]
+    fn a_failing_read_shows_the_placeholder_and_is_retried_later() {
+        struct Broken;
+        impl ByteSource for Broken {
+            fn size(&self) -> u64 {
+                100
+            }
+            fn read(&self, _: u64, _: &mut [u8]) -> std::io::Result<Option<usize>> {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+            fn fetch(&self, _: u64, _: &dyn Fn() -> bool) -> bool {
+                panic!("nothing to fetch")
+            }
+        }
+        let gate = resting_on(1, true);
+        let shown = AtomicUsize::new(0);
+        assert_eq!(gate.read(&Broken, 0, &mut [0; 4], &|| { shown.fetch_add(1, Ordering::Relaxed); }), Err(()));
+        assert_eq!((shown.into_inner(), gate.missed()), (1, true));
+    }
+
+    #[test]
     fn one_preview_fetches_for_a_limited_time() {
         let gate = resting_on(1, true);
-        assert!(gate.may_fetch());
+        assert!(gate.may_fetch(1));
         let Some(then) = Instant::now().checked_sub(FETCH_LIMIT) else { return };
-        *gate.serving.lock().unwrap() = Some((1, then));
-        assert!(!gate.may_fetch());
+        gate.job.lock().unwrap().since = Some(then);
+        assert!(!gate.may_fetch(1));
     }
 }

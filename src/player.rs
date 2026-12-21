@@ -804,13 +804,11 @@ fn thumb_loop(source: &str, opts: &[(String, String)], feed: Option<&thumb_strea
             // The first time round this is the opening's own seek and frame. An earlier frame redrawn meanwhile
             // comes first, so the last one before the restart is the wanted one.
             let mut shot = None;
-            if wait(EVENT_PLAYBACK_RESTART, 20.0, job.size, &mut shot)? {
-                wait(NEW_FRAME, 2.0, job.size, &mut shot)?;
-            }
-            if let Some(rgba) = shot {
+            let done = wait(EVENT_PLAYBACK_RESTART, 20.0, job.size, &mut shot)? && wait(NEW_FRAME, 2.0, job.size, &mut shot)?;
+            gate.end();
+            if let Some(rgba) = shot.filter(|_| done) {
                 show(Thumb::Frame { time: job.time, size: job.size, rgba });
             }
-            gate.end();
             let Ok(next) = rx.recv() else { return Ok(()) };
             job = newest(next);
             gate.begin(job.id);
@@ -1245,6 +1243,20 @@ mod tests {
         for _ in 0..10 {
             assert!(preview(&mut t, 2.0).is_some_and(|s| s < 50), "frame at 2 s is black");
             assert!(preview(&mut t, 12.0) > Some(200), "frame at 12 s is white");
+        }
+    }
+
+    #[test]
+    fn thumbs_show_the_last_frame_before_a_missing_part() {
+        use thumb_stream::tests::Holey;
+        let data = shades();
+        // The frame at 12 s is there, the next one is not, and playback has nothing to spare.
+        let frame = (data.len() / 40) as u64;
+        let src = Arc::new(Holey::new(data, frame * 25 + 100..frame * 36));
+        let mut t = Thumbs::from_bytes(src, Box::new(|| {}));
+        for _ in 0..5 {
+            assert!(preview(&mut t, 2.0).is_some_and(|s| s < 50));
+            assert!(preview(&mut t, 12.0) > Some(200), "no placeholder over a frame that is there");
         }
     }
 
