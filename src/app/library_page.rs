@@ -93,7 +93,9 @@ impl App {
     /// "Add to list" menu: a checkbox per list, plus a new list that gets `meta`.
     pub(crate) fn list_menu(&mut self, ui: &mut egui::Ui, meta: &MetaPreview) {
         let t = SavedTitle { key: key::item(&meta.kind, &meta.id), title: meta.name.clone(), kind: meta.kind.clone(), poster: meta.poster.clone(), year: None, rating: None, last_watched: None };
-        let r = egui::containers::menu::MenuButton::from_button(round_pill(icons::LIST_PLUS)).ui(ui, |ui| {
+        // Open until a click outside: the default closes on any click, so the name field couldn't be typed in.
+        let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let r = egui::containers::menu::MenuButton::from_button(round_pill(icons::LIST_PLUS)).config(config).ui(ui, |ui| {
             let mut change = None;
             for l in &self.lists {
                 let mut on = l.keys.contains(&t.key);

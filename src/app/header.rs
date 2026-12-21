@@ -168,12 +168,14 @@ impl App {
         }
     }
 
-    /// Errors, notices and the update offer as cards in the bottom-right corner.
-    pub(crate) fn ui_toasts(&mut self, ctx: &egui::Context) {
+    /// Errors, notices and the update offer as cards in a corner: the bottom right, or the top right under the player's top bar,
+    /// clear of its controls.
+    pub(crate) fn ui_toasts(&mut self, ctx: &egui::Context, over_player: bool) {
         if self.error.is_none() && self.notice.is_none() && self.update.is_none() {
             return;
         }
-        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0)).show(ctx, |ui| {
+        let (corner, offset) = if over_player { (egui::Align2::RIGHT_TOP, vec2(-24.0, 92.0)) } else { (egui::Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0)) };
+        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Foreground).anchor(corner, offset).show(ctx, |ui| {
             ui.set_max_width(440.0);
             let toast = |ui: &mut egui::Ui| egui::Frame::popup(ui.style()).corner_radius(12).inner_margin(egui::Margin::symmetric(14, 8));
             if let Some(e) = self.error.clone()

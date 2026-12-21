@@ -1465,6 +1465,8 @@ impl eframe::App for App {
             // The player has its own keys; don't carry a stale focus into the first page shown after it.
             self.had_focus = false;
             self.ui_player(ui, frame);
+            // Errors from the player's own controls (an external player that won't start) show while it plays.
+            self.ui_toasts(&ctx, true);
             return;
         }
 
@@ -1524,7 +1526,7 @@ impl eframe::App for App {
             // After the page, so the header paints over it and takes the clicks.
             self.ui_header(ui, full, page.state.clamped_offset().y);
         });
-        self.ui_toasts(&ctx);
+        self.ui_toasts(&ctx, false);
         self.ui_search_palette(&ctx);
         self.had_focus = ctx.memory(|m| m.focused().is_some());
     }
@@ -1822,6 +1824,65 @@ mod tests {
         let unnamed: Vec<_> = nodes.iter().filter(|(_, n)| matches!(n.role(), Role::Button | Role::TextInput) && !named(n)).map(|(_, n)| (n.role(), n.label().map(str::to_owned))).collect();
         assert!(unnamed.is_empty(), "unnamed controls: {unnamed:?}");
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Clear filter")));
+    }
+
+    #[test]
+    fn add_to_list_menu_stays_open_to_name_and_create_a_list() {
+        let (_dir, mut app) = test_app();
+        let meta = MetaPreview { id: "tt1".into(), kind: "movie".into(), name: "M".into(), ..Default::default() };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        // One frame of the menu with `events`; returns the center of each labelled control.
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.list_menu(ui, &meta));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let at = |n: &egui::accesskit::Node| n.bounds().map(|b| pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+            nodes.iter().filter_map(|(_, n)| Some((n.label()?.to_string(), at(n)?))).collect::<std::collections::HashMap<_, _>>()
+        };
+        let click = |p: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            [vec![egui::Event::PointerMoved(p), button(true)], vec![button(false)]]
+        };
+        let mut seen = frame(&mut app, vec![]);
+        // Press, release, then a frame for the result: the menu opens, the field takes focus, Create runs.
+        for label in ["Add to list", "New list name"] {
+            for events in click(seen[label]) {
+                frame(&mut app, events);
+            }
+            seen = frame(&mut app, vec![]);
+            assert!(seen.contains_key("New list name"), "menu open after clicking {label}");
+        }
+        frame(&mut app, vec![egui::Event::Text("Favs".into())]);
+        for events in click(seen["Create"]) {
+            frame(&mut app, events);
+        }
+        assert_eq!(app.lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Favs"]);
+        assert!(app.lists[0].keys.contains(&key::item("movie", "tt1")), "the new list gets the title");
+    }
+
+    #[test]
+    fn toasts_over_the_player_clear_its_control_row() {
+        let (_dir, mut app) = test_app();
+        app.error = Some("start vlc: not found".into());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        // Where the Dismiss button lands: its top edge, in a 1000x700 window. The second frame: an area's first one only measures.
+        let mut dismiss_top = |over_player| {
+            let mut frame = || {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.ui_toasts(ui.ctx(), over_player));
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.unwrap().nodes
+            };
+            frame();
+            frame().iter().find(|(_, n)| n.label() == Some("Dismiss")).and_then(|(_, n)| n.bounds()).unwrap().y0
+        };
+        assert!(dismiss_top(false) > 600.0, "pages: bottom right");
+        // The player's seek bar and buttons fill the bottom 100 px, and its top bar the first 92.
+        let top = dismiss_top(true);
+        assert!((92.0..300.0).contains(&top), "player: under the top bar, got {top}");
     }
 
     #[test]
