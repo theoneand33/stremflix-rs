@@ -216,7 +216,7 @@ impl App {
             .flat_map(|(u, m)| m.addon_catalogs.iter().map(move |c| ((u.clone(), c.kind.clone(), c.id.clone()), label(&m.name, c))))
             .collect();
         if sources.is_empty() {
-            muted(ui, "Install an addon with addon catalogs to browse more addons, e.g. Cinemeta: https://v3-cinemeta.strem.io/manifest.json");
+            muted(ui, "Install an addon that has addon catalogs to browse more addons here.");
             return;
         }
         let mut pick = self.browse.as_ref().map(|b| b.0.clone()).filter(|s| sources.iter().any(|(x, _)| x == s));
