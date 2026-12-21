@@ -9,6 +9,10 @@ use anyhow::{Result, bail};
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+mod thumb_stream;
+pub use thumb_stream::ByteSource;
 
 #[repr(C)]
 struct MpvEvent {
@@ -89,6 +93,7 @@ mpv_api! {
     fn mpv_render_context_update(ctx: *mut c_void) -> u64;
     fn mpv_render_context_render(ctx: *mut c_void, params: *mut RenderParam) -> c_int;
     fn mpv_render_context_free(ctx: *mut c_void);
+    fn mpv_stream_cb_add_ro(h: *mut c_void, protocol: *const c_char, user_data: *mut c_void, open: thumb_stream::OpenFn) -> c_int;
 }
 
 /// File names tried in order; the platform loader searches its usual paths (the exe's folder first on Windows).
@@ -608,27 +613,35 @@ fn command_on(mpv: *mut c_void, args: &[&str]) -> Result<()> {
 
 const EVENT_PLAYBACK_RESTART: c_int = 21;
 
-/// A rendered seek-bar preview: the requested time, `size` pixels, RGBA rows.
-pub struct Thumb {
-    pub time: f64,
-    pub size: [usize; 2],
-    pub rgba: Vec<u8>,
+/// A seek-bar preview.
+pub enum Thumb {
+    /// The frame for the requested `time`: `size` pixels, RGBA rows.
+    Frame { time: f64, size: [usize; 2], rgba: Vec<u8> },
+    /// The wanted part of the file is not there yet; a `Frame` follows if it arrives.
+    Missing,
+}
+
+struct ThumbJob {
+    id: u64,
+    time: f64,
+    size: [usize; 2],
 }
 
 /// Seek-bar previews from a second, paused, silent mpv that renders keyframes in software on its own thread,
 /// so neither the GUI's GL context nor the playing instance is touched. The file opens on the first request;
 /// a newer request replaces any still queued. Dropping this ends the thread.
 pub struct Thumbs {
-    req: std::sync::mpsc::Sender<(f64, [usize; 2])>,
-    out: std::sync::Arc<std::sync::Mutex<Option<Thumb>>>,
+    req: std::sync::mpsc::Sender<ThumbJob>,
+    out: Arc<Mutex<Option<Thumb>>>,
     last: Option<(f64, [usize; 2])>,
-    /// Set on drop so a wait in progress (file open, seek) ends at once.
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    id: u64,
+    /// Its stop flag, set on drop, ends a wait in progress (file open, seek, fetch) at once.
+    gate: Arc<thumb_stream::Gate>,
 }
 
 impl Drop for Thumbs {
     fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.gate.stop();
     }
 }
 
@@ -637,10 +650,20 @@ struct Handle(*mut c_void);
 unsafe impl Send for Handle {}
 
 impl Thumbs {
-    /// `source`, `headers` and `demuxer` as for [`Player::launch`]; `wake` runs when a preview is ready.
-    pub fn new(source: &str, headers: &[(String, String)], demuxer: Option<&str>, wake: Box<dyn Fn() + Send>) -> Self {
+    /// Previews of a URL or path: `source`, `headers` and `demuxer` as for [`Player::launch`]; `wake` runs when a preview is ready.
+    pub fn new(source: &str, headers: &[(String, String)], demuxer: Option<&str>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self::spawn(source, net_options(source, headers, demuxer), None, wake)
+    }
+
+    /// Previews of a file that may be only partly there. Missing parts are fetched only while [`set_spare`](Self::set_spare) is on.
+    pub fn from_bytes(src: Arc<dyn ByteSource>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self::spawn(thumb_stream::URL, Vec::new(), Some(src), wake)
+    }
+
+    fn spawn(source: &str, extra: Vec<(String, String)>, bytes: Option<Arc<dyn ByteSource>>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         let (req, rx) = std::sync::mpsc::channel();
-        let out = std::sync::Arc::<std::sync::Mutex<Option<Thumb>>>::default();
+        let out = Arc::<Mutex<Option<Thumb>>>::default();
+        let gate = Arc::<thumb_stream::Gate>::default();
         let mut opts: Vec<(String, String)> = [
             ("vo", "libmpv"),
             ("aid", "no"),
@@ -657,32 +680,61 @@ impl Thumbs {
             ("load-scripts", "no"),
             ("input-default-bindings", "no"),
             ("sub-auto", "no"),
+            // Reads and decodes little beyond the keyframe: no packets ahead, and no frame threads, which each want one more.
+            ("demuxer-readahead-secs", "0"),
+            ("vd-lavc-threads", "1"),
+            ("vd-lavc-skiploopfilter", "all"),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-        opts.extend(net_options(source, headers, demuxer));
-        let stop = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
-        let (source, sink, stopped) = (source.to_string(), out.clone(), stop.clone());
+        opts.extend(extra);
+        let show: Arc<dyn Fn(Thumb) + Send + Sync> = {
+            let out = out.clone();
+            Arc::new(move |t| {
+                *out.lock().unwrap() = Some(t);
+                wake();
+            })
+        };
+        let feed = bytes.map(|src| {
+            let show = show.clone();
+            Box::new(thumb_stream::Feed { src, gate: gate.clone(), on_missing: Box::new(move || show(Thumb::Missing)) })
+        });
+        let (source, shared) = (source.to_string(), gate.clone());
         std::thread::spawn(move || {
             // Open only once a preview is wanted: most plays never hover the seek bar.
-            // A failure (e.g. a dropped connection) reopens with a fresh mpv on the next hover.
+            // A failure (e.g. a dropped connection, or missing bytes) reopens with a fresh mpv on the next hover.
             while let Ok(first) = rx.recv() {
-                match thumb_loop(&source, &opts, first, &rx, &sink, &stopped, &*wake) {
-                    Err(e) if !stopped.load(std::sync::atomic::Ordering::Relaxed) => crate::elog!("seek previews: {e:#}"),
-                    _ => return,
+                match thumb_loop(&source, &opts, feed.as_deref(), first, &rx, &shared, &*show) {
+                    Ok(()) => return,
+                    Err(_) if shared.stopped() => return,
+                    // The demuxer keeps what it read wrong (an mkv's index), so only a fresh one can try again.
+                    Err(_) if shared.missed() => {}
+                    Err(e) => crate::elog!("seek previews: {e:#}"),
                 }
             }
         });
-        Self { req, out, last: None, stop }
+        Self { req, out, last: None, id: 0, gate }
     }
 
-    /// Asks for the frame at `time` seconds, `size` pixels; repeats of the last request are ignored.
+    /// Asks for the frame at `time` seconds, `size` pixels; repeats of the last request are ignored, except now and then after it found bytes missing.
     pub fn request(&mut self, time: f64, size: [usize; 2]) {
-        if self.last != Some((time, size)) {
+        if self.last != Some((time, size)) || self.gate.retry_due() {
             self.last = Some((time, size));
-            let _ = self.req.send((time, size));
+            self.id += 1;
+            self.gate.want(self.id);
+            let _ = self.req.send(ThumbJob { id: self.id, time, size });
         }
+    }
+
+    /// The pointer left the bar: stops fetching missing bytes.
+    pub fn leave(&self) {
+        self.gate.want(0);
+    }
+
+    /// Whether playback has enough buffered for a preview to fetch missing bytes; off at first.
+    pub fn set_spare(&self, spare: bool) {
+        self.gate.set_spare(spare);
     }
 
     /// The newest finished preview, once.
@@ -691,82 +743,81 @@ impl Thumbs {
     }
 }
 
-fn thumb_loop(source: &str, opts: &[(String, String)], first: (f64, [usize; 2]), rx: &std::sync::mpsc::Receiver<(f64, [usize; 2])>, out: &std::sync::Mutex<Option<Thumb>>, stop: &std::sync::atomic::AtomicBool, wake: &dyn Fn()) -> Result<()> {
+fn thumb_loop(source: &str, opts: &[(String, String)], feed: Option<&thumb_stream::Feed>, first: ThumbJob, rx: &std::sync::mpsc::Receiver<ThumbJob>, gate: &thumb_stream::Gate, show: &dyn Fn(Thumb)) -> Result<()> {
     load_mpv().map_err(anyhow::Error::msg)?;
+    let newest = |job: ThumbJob| rx.try_iter().last().unwrap_or(job);
+    let mut job = newest(first);
+    gate.begin(job.id);
     let mpv = Handle(unsafe { mpv_create() });
     if mpv.0.is_null() {
         bail!("failed to create mpv instance");
     }
     let mut render = std::ptr::null_mut();
     let r = (|| {
-        init_mpv(mpv.0, opts)?;
+        // Opens at the first preview's time, so a file with only that part there works.
+        let start = [("start".to_string(), format!("{:.1}", job.time))];
+        init_mpv(mpv.0, &[opts, &start].concat())?;
+        // SAFETY: the caller keeps `feed` past this function, which destroys the handle.
+        if let Some(f) = feed && let rc = unsafe { thumb_stream::register(mpv.0, f) } && rc < 0 {
+            bail!("mpv preview stream: {}", err_text(rc));
+        }
         let mut params = [RenderParam { kind: 1, data: c"sw".as_ptr() as *mut c_void }, RenderParam { kind: 0, data: std::ptr::null_mut() }];
         let rc = unsafe { mpv_render_context_create(&mut render, mpv.0, params.as_mut_ptr()) };
         if rc < 0 {
             bail!("mpv render context: {}", err_text(rc));
         }
         command_on(mpv.0, &["loadfile", source])?;
-        // Waits up to `secs` for event `want`, or for a new frame when `want` is 0 (`secs` 0: just drains queued events).
-        // Ok(false) on timeout; Err ends the thread: dropped, mpv shut down, or the file failed.
-        let wait = |want: c_int, secs: f64| -> Result<bool> {
+        // Waits up to `secs` for event `want`, or just drains queued ones (`secs` 0). mpv holds a new frame back until it is
+        // rendered and drops it after 200 ms, so each lands in `shot` as soon as it shows up; `NEW_FRAME` waits for one.
+        // Ok(false) on timeout; Err ends this mpv: dropped, bytes missing, mpv shut down, or the file failed.
+        const NEW_FRAME: c_int = -1;
+        let wait = |want: c_int, secs: f64, size: [usize; 2], shot: &mut Option<Vec<u8>>| -> Result<bool> {
             let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
             loop {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if gate.stopped() {
                     bail!("stopped");
                 }
-                if want == 0 && secs > 0.0 && unsafe { mpv_render_context_update(render) } & 1 != 0 {
+                if gate.missed() {
+                    bail!("bytes missing");
+                }
+                if unsafe { mpv_render_context_update(render) } & 1 != 0 && let Some(px) = render_thumb(render, size) {
+                    *shot = Some(px);
+                }
+                if want == NEW_FRAME && shot.is_some() {
                     return Ok(true);
                 }
                 let left = end.saturating_duration_since(std::time::Instant::now()).as_secs_f64();
-                let ev = unsafe { &*mpv_wait_event(mpv.0, left.min(if want == 0 { 0.01 } else { 0.1 })) };
+                let ev = unsafe { &*mpv_wait_event(mpv.0, left.min(0.01)) };
                 match ev.event_id {
                     0 if left <= 0.0 => return Ok(false),
                     EVENT_SHUTDOWN => bail!("mpv shut down"),
                     EVENT_END_FILE if unsafe { (*(ev.data as *const [c_int; 2]))[0] } == END_FILE_REASON_ERROR => bail!("file failed to play"),
-                    id if id == want && want != 0 => return Ok(true),
+                    id if id == want => return Ok(true),
                     _ => {}
                 }
             }
         };
-        if !wait(EVENT_FILE_LOADED, 60.0)? {
+        if !wait(EVENT_FILE_LOADED, 60.0, job.size, &mut None)? {
             bail!("file did not open");
         }
-        // Consume the opening's own restart and frame, so the first seek waits for its own.
-        let _ = wait(EVENT_PLAYBACK_RESTART, 20.0)? && wait(0, 2.0)?;
-        let mut next = Some(first);
-        while let Some(mut job) = next.take().or_else(|| rx.recv().ok()) {
-            while let Ok(n) = rx.try_recv() {
-                job = n;
+        loop {
+            // The first time round this is the opening's own seek and frame. An earlier frame redrawn meanwhile
+            // comes first, so the last one before the restart is the wanted one.
+            let mut shot = None;
+            if wait(EVENT_PLAYBACK_RESTART, 20.0, job.size, &mut shot)? {
+                wait(NEW_FRAME, 2.0, job.size, &mut shot)?;
             }
-            let (time, [w, h]) = job;
+            if let Some(rgba) = shot {
+                show(Thumb::Frame { time: job.time, size: job.size, rgba });
+            }
+            gate.end();
+            let Ok(next) = rx.recv() else { return Ok(()) };
+            job = newest(next);
+            gate.begin(job.id);
             // A restart left over from a timed-out seek must not stand in for this one.
-            wait(-1, 0.0)?;
-            unsafe { mpv_render_context_update(render) };
-            command_on(mpv.0, &["seek", &format!("{time:.1}"), "absolute+keyframes"])?;
-            if !wait(EVENT_PLAYBACK_RESTART, 20.0)? || !wait(0, 2.0)? {
-                continue;
-            }
-            // u32 pixels keep the buffer 4-byte aligned, as the rgb0 format needs.
-            let mut px = vec![0u32; w * h];
-            let (mut size, mut stride) = ([w as c_int, h as c_int], w * 4);
-            let mut params = [
-                RenderParam { kind: 17, data: size.as_mut_ptr() as *mut c_void },
-                RenderParam { kind: 18, data: c"rgb0".as_ptr() as *mut c_void },
-                RenderParam { kind: 19, data: &mut stride as *mut usize as *mut c_void },
-                RenderParam { kind: 20, data: px.as_mut_ptr() as *mut c_void },
-                RenderParam { kind: 0, data: std::ptr::null_mut() },
-            ];
-            if unsafe { mpv_render_context_render(render, params.as_mut_ptr()) } < 0 {
-                continue;
-            }
-            // In-memory bytes are r, g, b, garbage: make the last opaque.
-            let rgba: Vec<u8> = px.iter().flat_map(|p| { let [r, g, b, _] = p.to_ne_bytes(); [r, g, b, 255] }).collect();
-            if let Ok(mut o) = out.lock() {
-                *o = Some(Thumb { time, size: [w, h], rgba });
-            }
-            wake();
+            wait(0, 0.0, job.size, &mut None)?;
+            command_on(mpv.0, &["seek", &format!("{:.1}", job.time), "absolute+keyframes"])?;
         }
-        Ok(())
     })();
     unsafe {
         if !render.is_null() {
@@ -775,6 +826,25 @@ fn thumb_loop(source: &str, opts: &[(String, String)], first: (f64, [usize; 2]),
         mpv_terminate_destroy(mpv.0);
     }
     r
+}
+
+/// The current frame of a software render context, scaled to `w` x `h` RGBA; `None` if mpv can't render it.
+fn render_thumb(render: *mut c_void, [w, h]: [usize; 2]) -> Option<Vec<u8>> {
+    // u32 pixels keep the buffer 4-byte aligned, as the rgb0 format needs.
+    let mut px = vec![0u32; w * h];
+    let (mut size, mut stride) = ([w as c_int, h as c_int], w * 4);
+    let mut params = [
+        RenderParam { kind: 17, data: size.as_mut_ptr() as *mut c_void },
+        RenderParam { kind: 18, data: c"rgb0".as_ptr() as *mut c_void },
+        RenderParam { kind: 19, data: &mut stride as *mut usize as *mut c_void },
+        RenderParam { kind: 20, data: px.as_mut_ptr() as *mut c_void },
+        RenderParam { kind: 0, data: std::ptr::null_mut() },
+    ];
+    if unsafe { mpv_render_context_render(render, params.as_mut_ptr()) } < 0 {
+        return None;
+    }
+    // In-memory bytes are r, g, b, garbage: make the last opaque.
+    Some(px.iter().flat_map(|p| { let [r, g, b, _] = p.to_ne_bytes(); [r, g, b, 255] }).collect())
 }
 
 /// How a video starts, besides its source.
@@ -1133,36 +1203,71 @@ mod tests {
         assert!(!unsafe { CStr::from_ptr(mpv_error_string(0)) }.to_bytes().is_empty());
     }
 
-    #[test]
-    fn thumbs_render_the_requested_frame_without_gl() {
-        // 20 s of raw 2 fps video, black for the first 10 s and white after: a preview one seek behind shows the wrong shade.
-        // Y4M needs no encoder (lavfi sources can't seek); 4:2:0 gray, so chroma stays at 128.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shades.y4m");
-        let mut y4m = b"YUV4MPEG2 W64 H36 F2:1 Ip A1:1 C420jpeg\n".to_vec();
+    /// 20 s of raw 2 fps video, black for the first 10 s and white after: a preview one seek behind shows the wrong shade.
+    /// Y4M needs no encoder (lavfi sources can't seek); 4:2:0 gray, so chroma stays at 128.
+    /// 86 KB frames: mpv reads through a gap shorter than its 128 KB buffer instead of seeking over it.
+    fn shades() -> Vec<u8> {
+        let mut y4m = b"YUV4MPEG2 W320 H180 F2:1 Ip A1:1 C420jpeg\n".to_vec();
         for i in 0..40 {
             y4m.extend(b"FRAME\n");
-            y4m.extend(std::iter::repeat_n(if i < 20 { 16 } else { 235 }, 64 * 36));
-            y4m.extend(std::iter::repeat_n(128, 2 * 32 * 18));
+            y4m.extend(std::iter::repeat_n(if i < 20 { 16 } else { 235 }, 320 * 180));
+            y4m.extend(std::iter::repeat_n(128, 2 * 160 * 90));
         }
-        std::fs::write(&path, y4m).unwrap();
-        let mut t = Thumbs::new(&path.to_string_lossy(), &[], None, Box::new(|| {}));
-        let mut shade = |time: f64| {
+        y4m
+    }
+
+    /// The next preview for `time`, asked for again and again as the GUI does: the first pixel's shade, or `None` for the placeholder.
+    fn preview(t: &mut Thumbs, time: f64) -> Option<u8> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
             t.request(time, [64, 36]);
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            let th = loop {
-                if let Some(th) = t.take() {
-                    break th;
+            match t.take() {
+                Some(Thumb::Frame { time: of, size, rgba }) => {
+                    assert_eq!((of, size, rgba.len()), (time, [64, 36], 64 * 36 * 4));
+                    return Some(rgba[0]);
                 }
-                assert!(std::time::Instant::now() < end, "no preview at {time}");
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            };
-            assert_eq!((th.time, th.size, th.rgba.len()), (time, [64, 36], 64 * 36 * 4));
-            th.rgba[0]
-        };
-        assert!(shade(15.0) > 200, "frame at 15 s is white");
-        assert!(shade(2.0) < 50, "frame at 2 s is black");
-        assert!(shade(12.0) > 200, "frame at 12 s is white");
+                Some(Thumb::Missing) => return None,
+                None => {}
+            }
+            assert!(std::time::Instant::now() < end, "no preview at {time}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn thumbs_render_the_requested_frame_without_gl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shades.y4m");
+        std::fs::write(&path, shades()).unwrap();
+        let mut t = Thumbs::new(&path.to_string_lossy(), &[], None, Box::new(|| {}));
+        assert!(preview(&mut t, 15.0) > Some(200), "frame at 15 s is white");
+        // Many in a row: a frame mpv drew before its restart event used to get lost now and then.
+        for _ in 0..10 {
+            assert!(preview(&mut t, 2.0).is_some_and(|s| s < 50), "frame at 2 s is black");
+            assert!(preview(&mut t, 12.0) > Some(200), "frame at 12 s is white");
+        }
+    }
+
+    #[test]
+    fn thumbs_of_a_partial_file_show_a_placeholder_until_the_part_arrives() {
+        use thumb_stream::tests::Holey;
+        let data = shades();
+        // Everything from 7.5 s to 17.5 s is missing.
+        let at = |s: f64| (data.len() as f64 * s / 20.0) as u64;
+        let src = Arc::new(Holey::new(data.clone(), at(7.5)..at(17.5)));
+        let mut t = Thumbs::from_bytes(src.clone(), Box::new(|| {}));
+        assert!(preview(&mut t, 2.0).is_some_and(|s| s < 50), "this part is there");
+        assert_eq!(preview(&mut t, 12.0), None, "placeholder");
+        assert!(preview(&mut t, 19.0) > Some(200), "previews go on after a missing one");
+        assert_eq!(preview(&mut t, 12.0), None);
+        assert_eq!(src.fetches.load(std::sync::atomic::Ordering::Relaxed), 0, "playback had nothing to spare");
+        // The pointer stays, playback buffers up: the retry fetches the part, after another placeholder.
+        t.set_spare(true);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while preview(&mut t, 12.0) <= Some(200) {
+            assert!(std::time::Instant::now() < end, "the missing part never showed");
+        }
+        assert_eq!(src.fetches.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

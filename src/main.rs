@@ -259,9 +259,11 @@ struct Playing {
     menu: Option<Menu>,
     /// Seek-bar position while dragging, in seconds.
     scrub: Option<f64>,
-    /// Seek-bar previews (none for torrents, whose random reads would compete with playback, and YouTube) and the last one shown.
+    /// Seek-bar previews (none for YouTube) and the last one shown.
     thumbs: Option<player::Thumbs>,
     thumb: Option<egui::TextureHandle>,
+    /// The part of a torrent under the pointer is not downloaded: a placeholder shows instead of `thumb`.
+    thumb_missing: bool,
     /// Video held down: playing at 2x until release.
     fast: bool,
     /// Press start (egui clock) of a press that began on the video, while the button stays down.
@@ -1197,9 +1199,15 @@ impl App {
                 match Player::launch(&url, &launch, gl_proc, Box::new(move || wake.request_repaint())) {
                     Ok(player) => {
                         let wake = ctx.clone();
-                        let thumbs = (torrent.is_none() && !stremflix_rs::addon::is_youtube(&url)).then(|| player::Thumbs::new(&url, &headers, demuxer, Box::new(move || wake.request_repaint())));
+                        let wake = Box::new(move || wake.request_repaint());
+                        let _rt = self.rt.enter();
+                        let thumbs = if torrent.is_some() {
+                            self.torrent.get().and_then(|e| e.preview_source(&url)).map(|src| player::Thumbs::from_bytes(src, wake))
+                        } else {
+                            (!stremflix_rs::addon::is_youtube(&url)).then(|| player::Thumbs::new(&url, &headers, demuxer, wake))
+                        };
                         let next = self.next_progress(&key, poster.clone());
-                        let p = Playing { player, next, key, title, source, url, torrent, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, fast: false, hold: None, after_hold: false, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { player, next, key, title, source, url, torrent, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // Force a fresh render so the previous video's last frame never flashes.
                         if let Some(v) = &mut self.video {

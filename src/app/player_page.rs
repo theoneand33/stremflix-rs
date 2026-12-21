@@ -380,11 +380,17 @@ impl App {
             paint.circle_filled(knob, if hot { 9.0 } else { 7.0 }, accent(ui.ctx()).gamma_multiply(a));
             paint.circle_filled(knob, 3.0, white);
             if let Some(t) = p.thumbs.as_ref().and_then(|t| t.take()) {
-                let img = egui::ColorImage::from_rgba_unmultiplied(t.size, &t.rgba);
-                match &mut p.thumb {
-                    Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                    None => p.thumb = Some(ctx.load_texture("seek-preview", img, egui::TextureOptions::LINEAR)),
+                p.thumb_missing = matches!(t, player::Thumb::Missing);
+                if let player::Thumb::Frame { size, rgba, .. } = t {
+                    let img = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                    match &mut p.thumb {
+                        Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                        None => p.thumb = Some(ctx.load_texture("seek-preview", img, egui::TextureOptions::LINEAR)),
+                    }
                 }
+            }
+            if let Some(th) = &p.thumbs {
+                th.set_spare(can_spare(st.pos, st.dur, st.cached_to, st.buffering));
             }
             if let Some(h) = r.hover_pos().or(p.scrub.and(r.interact_pointer_pos())).filter(|_| st.dur > 0.0) {
                 let mut label_y = bar.top() - 6.0;
@@ -393,18 +399,30 @@ impl App {
                     let side = |a: usize, b: usize| (192 * a / a.max(b)).max(2) & !1;
                     let size = [side(vw, vh), side(vh, vw)];
                     th.request(preview_time(at(h.x), st.dur), size);
-                    if let Some(tex) = &p.thumb {
+                    if p.thumb_missing {
+                        ctx.request_repaint_after(Duration::from_secs(1)); // `request` retries while the pointer rests, even when paused
+                    }
+                    if p.thumb.is_some() || p.thumb_missing {
                         // The previous preview stays up while the next one renders.
                         let s = vec2(size[0] as f32, size[1] as f32);
                         // min/max, not clamp: clamp panics once the window is narrower than the preview.
                         let x = h.x.min(rect.right() - 8.0 - s.x / 2.0).max(rect.left() + 8.0 + s.x / 2.0);
                         let img = egui::Rect::from_center_size(pos2(x, label_y - 28.0 - s.y / 2.0), s);
                         paint.rect_filled(img.expand(2.0), 6, Color32::from_black_alpha((220.0 * a) as u8));
-                        paint.image(tex.id(), img, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(a));
+                        match &p.thumb {
+                            Some(tex) if !p.thumb_missing => {
+                                paint.image(tex.id(), img, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(a));
+                            }
+                            _ => {
+                                paint.text(img.center(), egui::Align2::CENTER_CENTER, "Not downloaded yet", egui::FontId::proportional(13.0), Color32::from_gray(170).gamma_multiply(a));
+                            }
+                        }
                         label_y = img.bottom() + 24.0;
                     }
                 }
                 paint.text(pos2(h.x, label_y), egui::Align2::CENTER_BOTTOM, fmt_time(at(h.x)), font.clone(), white);
+            } else if let Some(th) = &p.thumbs {
+                th.leave();
             }
             paint.text(pos2(rect.left() + 24.0, by), egui::Align2::LEFT_CENTER, fmt_time(pos), font.clone(), white);
             paint.text(pos2(rect.right() - 24.0, by), egui::Align2::RIGHT_CENTER, fmt_time(st.dur), font, white);

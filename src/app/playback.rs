@@ -145,6 +145,14 @@ pub(crate) fn preview_time(t: f64, dur: f64) -> f64 {
     ((t / step).round() * step).clamp(0.0, dur.max(0.0))
 }
 
+/// Seconds playback keeps buffered ahead before a preview may take bandwidth to fetch a missing part.
+const SPARE_BUFFER: f64 = 10.0;
+
+/// Whether playback at `pos` can do without some bandwidth: `cached_to` is well ahead of it, or at the end.
+pub(crate) fn can_spare(pos: f64, dur: f64, cached_to: f64, buffering: bool) -> bool {
+    !buffering && dur > 0.0 && cached_to - pos >= SPARE_BUFFER.min(dur - pos - 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +259,16 @@ mod tests {
     fn screenshot_path_is_filename_safe() {
         let p = screenshot_path(std::path::Path::new("/d"), "A/B: c", 7);
         assert_eq!(p, std::path::Path::new("/d/screenshots/A_B__c-7.png"));
+    }
+
+    #[test]
+    fn previews_fetch_only_with_buffer_to_spare() {
+        assert!(can_spare(100.0, 1000.0, 110.0, false));
+        assert!(!can_spare(100.0, 1000.0, 109.0, false), "under 10 s ahead");
+        assert!(!can_spare(100.0, 1000.0, 200.0, true), "stalled");
+        assert!(can_spare(995.0, 1000.0, 999.5, false), "buffered to the end");
+        assert!(!can_spare(980.0, 1000.0, 985.0, false));
+        assert!(!can_spare(0.0, 0.0, 0.0, false), "not loaded yet");
     }
 
     #[test]

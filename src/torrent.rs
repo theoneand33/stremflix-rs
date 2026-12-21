@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use crate::addon::{magnet_peers, parse_magnet_hash};
 use crate::library::MEDIA_EXTS;
 
+mod preview;
+
 /// What librqbit accepts: it only recognises a lower-case `magnet:` prefix, so trim and lower-case just the scheme.
 fn normalize_magnet(s: &str) -> String {
     let s = s.trim();
@@ -296,6 +298,15 @@ impl TorrentEngine {
             *self.active.lock().unwrap() = Some(handle.id());
         }
         Ok((format!("http://{}/torrents/{}/stream/{idx}", self.http, handle.id()), handle.id()))
+    }
+
+    /// The file behind a `url` from [`stream_url`](Self::stream_url), for seek previews: only what is downloaded, plus a
+    /// piece at a time on request. `None` for any other URL or a torrent that is gone. Call inside a tokio runtime.
+    pub fn preview_source(&self, url: &str) -> Option<Arc<dyn crate::player::ByteSource>> {
+        let (id, file) = url.strip_prefix(&format!("http://{}/torrents/", self.http))?.split_once("/stream/")?;
+        let torrent = self.session.get(id.parse::<usize>().ok()?.into())?;
+        let api = Api::new(self.session.clone(), None, None);
+        Some(Arc::new(preview::PreviewSource::new(api, torrent, file.parse().ok()?, tokio::runtime::Handle::current())?))
     }
 
     /// Peers and speeds of torrent `id`; `None` if it is gone or not live yet.
