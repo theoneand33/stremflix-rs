@@ -901,8 +901,9 @@ impl App {
                 }
                 // `Only` autoplays when there's no choice to make; otherwise show the stream picker.
                 if autoplay == Autoplay::Off {
-                    // An episode opened by a link: its streams are below the banner. A movie opens at the top.
-                    self.show_streams = self.episode.is_some();
+                    // An episode opened by a link: its streams are below the banner.
+                    // A movie opens at the top, unless "Choose source" already asked for its streams.
+                    self.show_streams |= self.episode.is_some();
                 } else {
                     match (src, self.play_key()) {
                         (Some(src), Some((key, title))) => self.start_play(ctx, key, title, src, subs, sleep),
@@ -2270,16 +2271,26 @@ mod tests {
     }
 
     #[test]
-    fn an_episode_link_scrolls_to_its_streams_and_a_movie_does_not() {
-        let (_dir, mut app) = test_app();
+    fn episode_links_and_choose_source_scroll_to_the_streams_but_a_plain_movie_does_not() {
         let ctx = egui::Context::default();
         let m = |kind: &str| MetaPreview { id: "a".into(), kind: kind.into(), name: "a".into(), ..Default::default() };
         let v: Video = serde_json::from_str(r#"{"id":"a:1:1","season":1,"episode":1}"#).unwrap();
+        for (kind, episode, scrolls) in [("series", Some(v), true), ("movie", None, false)] {
+            let (_dir, mut app) = test_app();
+            let nav = app.nav;
+            app.handle(&ctx, Msg::Streams(m(kind), episode, vec![], vec![], Autoplay::Off, nav));
+            assert_eq!(app.show_streams, scrolls, "{kind}");
+        }
+        // The Home banner's "Choose source" opens the movie; the reply must not undo the scroll it asked for.
+        let (_dir, mut app) = test_app();
+        add_dead_addon(&mut app, false);
+        app.build_rows(&ctx);
+        app.rows[0].page.first(vec![m("movie")]);
+        click_on(&mut app, &ctx, App::ui_home, "Choose source");
+        assert!(app.loading().is_some(), "the movie is opening");
         let nav = app.nav;
-        app.handle(&ctx, Msg::Streams(m("series"), Some(v), vec![], vec![], Autoplay::Off, nav));
-        assert!(app.show_streams);
         app.handle(&ctx, Msg::Streams(m("movie"), None, vec![], vec![], Autoplay::Off, nav));
-        assert!(!app.show_streams);
+        assert!(app.show_streams);
     }
 
     #[test]
