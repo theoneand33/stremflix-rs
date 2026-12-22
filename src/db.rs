@@ -320,10 +320,17 @@ impl Db {
 
     /// Remembered (`unsaved:<key>`), so an account sync or import doesn't bring it back.
     pub fn remove_saved_title(&self, key: &str) -> Result<()> {
+        self.remove_saved_titles(&[key.to_string()])
+    }
+
+    /// [`Db::remove_saved_title`] for many keys, in one transaction.
+    pub fn remove_saved_titles(&self, keys: &[String]) -> Result<()> {
         self.transaction(|| {
-            self.conn.execute("DELETE FROM saved_titles WHERE key = ?1", [key])?;
-            self.conn.execute("DELETE FROM list_items WHERE title_key = ?1", [key])?;
-            self.set_setting(&format!("unsaved:{key}"), "1")
+            keys.iter().try_for_each(|key| {
+                self.conn.execute("DELETE FROM saved_titles WHERE key = ?1", [key])?;
+                self.conn.execute("DELETE FROM list_items WHERE title_key = ?1", [key])?;
+                self.set_setting(&format!("unsaved:{key}"), "1")
+            })
         })
     }
 
@@ -389,14 +396,21 @@ impl Db {
 
     /// Add `t` to list `id` (saving it too if needed), or take it out of the list.
     pub fn set_in_list(&self, id: i64, t: &SavedTitle, on: bool) -> Result<()> {
-        if !on {
-            self.conn.execute("DELETE FROM list_items WHERE list_id = ?1 AND title_key = ?2", params![id, t.key])?;
-            return Ok(());
-        }
+        self.set_many_in_list(id, std::slice::from_ref(t), on)
+    }
+
+    /// [`Db::set_in_list`] for many titles, in one transaction.
+    pub fn set_many_in_list(&self, id: i64, titles: &[SavedTitle], on: bool) -> Result<()> {
         self.transaction(|| {
-            self.add_saved_title(t)?;
-            self.conn.execute("INSERT OR IGNORE INTO list_items (list_id, title_key) VALUES (?1, ?2)", params![id, t.key])?;
-            Ok(())
+            titles.iter().try_for_each(|t| {
+                if on {
+                    self.add_saved_title(t)?;
+                    self.conn.execute("INSERT OR IGNORE INTO list_items (list_id, title_key) VALUES (?1, ?2)", params![id, t.key])?;
+                } else {
+                    self.conn.execute("DELETE FROM list_items WHERE list_id = ?1 AND title_key = ?2", params![id, t.key])?;
+                }
+                Ok(())
+            })
         })
     }
 

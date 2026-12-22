@@ -17,13 +17,6 @@ Size: **S** under a day · **M** a few days · **L** a week or more · **XL** a 
 |---|---|---|---|
 | Hide the Calendar tab and other nav sections | P3 | S | stremio-features #1956. |
 
-### Library and organization
-
-| Item | Priority | Size | Notes |
-|---|---|---|---|
-| Bulk selection in the library | P3 | M | |
-| Rename, hide, and reorder catalog rows per profile | P3 | M | Part of Stremio's profiles feature; do with profiles. |
-
 ### Player
 
 | Item | Priority | Size | Notes |

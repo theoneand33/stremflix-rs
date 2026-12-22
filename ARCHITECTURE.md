@@ -16,7 +16,7 @@ src/update.rs   Self-update: checks GitHub releases, picks this platform's asset
 src/stremio_import.rs  Reads a local Stremio's localStorage (WebKit SQLite or Chromium LevelDB via rusty-leveldb); Stremio account sync (api.strem.io)
 src/main.rs     The GUI binary: `App` state, the message loop (`handle`), `logic`/`ui`, startup
 src/app/        One file per GUI feature. Rules without egui: cli, catalog (rows, paging), episodes (watch order, new/upcoming,
-                notified), playback (minimize pause, sleep timer, autoplay), posters (image cache), saved (Library sort/filter),
+                notified), playback (minimize pause, sleep timer, autoplay), posters (image cache), saved (Library sort/filter/selection),
                 streams (autoplay pick, headers, hash-matched subtitles), geo, video (mpv framebuffer). Pages as `impl App`:
                 home_page, discover_page, addons_page, library_page, settings_page, player_page, header, navigation, images
 src/widgets.rs  Reusable egui widgets, theme and fonts; no app state or addon types

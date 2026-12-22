@@ -1,5 +1,6 @@
 //! The Library tab's saved-titles list: filters, sort orders, and the facts they sort by.
 
+use std::collections::HashSet;
 use stremflix_rs::addon::Meta;
 use stremflix_rs::db::SavedTitle;
 
@@ -48,6 +49,48 @@ impl LibKind {
             Self::Movie => kind == "movie",
             Self::Series => kind == "series",
         }
+    }
+}
+
+/// Titles picked in the Library tab for a bulk action. They stay picked when a filter hides them.
+#[derive(Default)]
+pub(crate) struct Selection {
+    /// Saved-title keys.
+    keys: HashSet<String>,
+    /// "Remove from library" was clicked and waits for confirmation.
+    pub(crate) confirm: bool,
+}
+
+impl Selection {
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.keys.contains(key)
+    }
+
+    // A changed selection must be confirmed anew.
+    pub(crate) fn toggle(&mut self, key: &str) {
+        self.confirm = false;
+        if !self.keys.remove(key) {
+            self.keys.insert(key.to_string());
+        }
+    }
+
+    pub(crate) fn add(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.confirm = false;
+        self.keys.extend(keys);
+    }
+
+    pub(crate) fn remove(&mut self, keys: &HashSet<String>) {
+        self.confirm = false;
+        self.keys.retain(|k| !keys.contains(k));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The picked titles that are still saved, in the order of `saved`.
+    pub(crate) fn titles(&self, saved: &[SavedTitle]) -> Vec<SavedTitle> {
+        saved.iter().filter(|t| self.contains(&t.key)).cloned().collect()
     }
 }
 

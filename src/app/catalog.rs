@@ -1,5 +1,6 @@
 //! Catalog rows (Home and search), the Discover grid, and the order rows and addons are shown in.
 
+use std::collections::HashMap;
 use stremflix_rs::addon::{CatalogDef, MetaPreview};
 
 /// One horizontal catalog row on Home or the search page; empty rows are hidden.
@@ -81,6 +82,29 @@ pub(crate) fn catalog_title(addon: &str, c: &CatalogDef) -> String {
 /// Stable id of a Home row: `<addon url>|<type>|<catalog id>`.
 pub(crate) fn row_key(src: &(String, String, String)) -> String {
     format!("{}|{}|{}", src.0, src.1, src.2)
+}
+
+/// A Home row being renamed in Settings.
+pub(crate) struct RowRename {
+    pub(crate) key: String,
+    pub(crate) text: String,
+    /// The text field has taken focus.
+    pub(crate) focused: bool,
+}
+
+/// Title a Home row shows: the user's own, else `default`.
+pub(crate) fn row_title_of(titles: &HashMap<String, String>, key: &str, default: &str) -> String {
+    titles.get(key).map_or(default, String::as_str).to_string()
+}
+
+/// Name row `key` as typed; blank text or its `default` title goes back to the default.
+pub(crate) fn rename_row(titles: &mut HashMap<String, String>, key: String, default: &str, text: &str) {
+    let text = text.trim();
+    if text.is_empty() || text == default {
+        titles.remove(&key);
+    } else {
+        titles.insert(key, text.to_string());
+    }
 }
 
 /// Indices into `keys` with the keys in `order` first (unknown or repeated ones skipped), the rest in their own order.
@@ -171,6 +195,21 @@ mod tests {
         assert_eq!(order_urls(global.clone(), &[]), global, "type without an order follows global");
         assert_eq!(order_urls(global.clone(), &k(&["gone", "b"])), k(&["b", "a", "c"]), "stale ids ignored");
         assert_eq!(order_urls(k(&["a", "b", "c", "new"]), &k(&["c", "a", "b"])), k(&["c", "a", "b", "new"]), "new addons appended");
+    }
+
+    #[test]
+    fn renamed_rows_fall_back_to_their_default_title() {
+        let mut titles = HashMap::new();
+        let shown = |t: &HashMap<String, String>| row_title_of(t, "a", "Addon - Popular");
+        rename_row(&mut titles, "a".into(), "Addon - Popular", "  Date night ");
+        assert_eq!(shown(&titles), "Date night");
+        assert_eq!(row_title_of(&titles, "b", "Other"), "Other");
+        for back in ["  ", "Addon - Popular"] {
+            rename_row(&mut titles, "a".into(), "Addon - Popular", "x");
+            rename_row(&mut titles, "a".into(), "Addon - Popular", back);
+            assert_eq!(shown(&titles), "Addon - Popular");
+            assert!(titles.is_empty(), "the default is not stored, so it follows the addon's name");
+        }
     }
 
     #[test]

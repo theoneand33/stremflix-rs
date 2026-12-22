@@ -55,10 +55,21 @@ impl App {
         let ordered: Vec<Row> = arrange_rows(&keys, &self.home_order).into_iter().filter_map(|i| rows[i].take()).collect();
         self.home_all = ordered.iter().map(|r| (row_key(&r.src), r.title.clone())).collect();
         self.rows = ordered.into_iter().filter(|r| !self.home_hidden.contains(&row_key(&r.src))).collect();
+        self.name_rows();
         for src in self.rows.iter().map(|r| r.src.clone()).collect::<Vec<_>>() {
             self.fetch_row(ctx, src);
         }
         self.fetch_new_episodes(ctx);
+    }
+
+    /// Title the loaded Home rows: the user's names over the default ones.
+    pub(crate) fn name_rows(&mut self) {
+        for row in &mut self.rows {
+            let key = row_key(&row.src);
+            if let Some((_, default)) = self.home_all.iter().find(|(k, _)| *k == key) {
+                row.title = row_title_of(&self.home_titles, &key, default);
+            }
+        }
     }
 
     /// Ask for the first page of a Home row.
@@ -424,7 +435,8 @@ impl App {
                 }
                 Some(items) => {
                     row_title(ui, &row.title);
-                    let near_end = self.ui_cards(ui, &row.title, items, &mut want, &mut open, &mut quick);
+                    // By key: the user can give two rows the same title.
+                    let near_end = self.ui_cards(ui, &row_key(&row.src), items, &mut want, &mut open, &mut quick);
                     if near_end {
                         more.push(row.src.clone());
                     }
@@ -502,43 +514,20 @@ impl App {
     /// Horizontally scrolling poster cards; a click selects the title.
     /// Returns true when one of the last 3 cards is on screen.
     pub(crate) fn ui_cards(&self, ui: &mut egui::Ui, salt: &str, items: &[MetaPreview], want: &mut Vec<String>, open: &mut Option<(MetaPreview, bool)>, quick: &mut Option<MetaPreview>) -> bool {
-        if items.is_empty() {
-            return false;
-        }
-        // Cards past the viewport are not built at all; the spare ones keep Tab able to walk into the next card.
-        const SPARE: usize = 2;
-        let mut near_end = false;
-        let slot = CARD * GROW + vec2(0.0, CAPTION_H);
-        let step = slot.x + ui.spacing().item_spacing.x;
-        egui::ScrollArea::horizontal().id_salt(salt).show_viewport(ui, |ui, view| {
-            ui.set_width((step * items.len() as f32 - ui.spacing().item_spacing.x).max(0.0));
-            ui.set_height(slot.y);
-            let origin = ui.max_rect().min;
-            let first = ((view.min.x / step).floor() as usize).saturating_sub(SPARE).min(items.len());
-            let last = ((view.max.x / step).ceil() as usize + SPARE).min(items.len());
-            // A child's widget ids depend on how many siblings came before it: count the skipped cards so focus and hover animations survive scrolling.
-            ui.skip_ahead_auto_ids(first);
-            for (i, m) in items[first..last].iter().enumerate().map(|(i, m)| (i + first, m)) {
-                let at = egui::Rect::from_min_size(origin + vec2(i as f32 * step, 0.0), slot);
-                ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
-                    let (r, rect) = card(ui, CARD, &m.name);
-                    if r.gained_focus() {
-                        r.scroll_to_me(None);
-                    }
-                    // The scroll viewport clips, so a visible third-to-last card means near the end.
-                    near_end |= i + 3 >= items.len() && ui.is_rect_visible(r.rect);
-                    self.paint_poster(ui, &r, rect, &m.poster, &m.name, want);
-                    meta_caption(ui, &r, rect, m);
-                    if card_play(ui, &r, rect, &m.name) {
-                        *quick = Some(m.clone());
-                    }
-                    if r.on_hover_text(card_tip(m)).clicked() {
-                        *open = Some((m.clone(), false));
-                    }
-                });
+        card_strip(ui, salt, items.len(), |ui, i| {
+            let m = &items[i];
+            let (r, rect) = card(ui, CARD, &m.name);
+            self.paint_poster(ui, &r, rect, &m.poster, &m.name, want);
+            meta_caption(ui, &r, rect, m);
+            if card_play(ui, &r, rect, &m.name) {
+                *quick = Some(m.clone());
             }
-        });
-        near_end
+            let r = r.on_hover_text(card_tip(m));
+            if r.clicked() {
+                *open = Some((m.clone(), false));
+            }
+            r
+        })
     }
 
     /// Poster image in `rect`, or the title on a gray card until it loads.

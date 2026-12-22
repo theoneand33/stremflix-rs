@@ -146,7 +146,17 @@ fn custom_lists() {
     assert_eq!(lists[0].keys.len(), 2);
     db.set_in_list(a, &show, false).unwrap();
     assert_eq!(db.saved_titles().unwrap().len(), 2, "leaving a list keeps the title saved");
+    // Many titles at once: join, leave, and unsave.
+    db.set_many_in_list(b, &[movie.clone(), show.clone()], true).unwrap();
+    assert_eq!(db.lists().unwrap()[1].keys.len(), 2);
+    db.set_many_in_list(b, &[movie.clone(), show.clone()], false).unwrap();
+    assert!(db.lists().unwrap()[1].keys.is_empty());
+    db.set_many_in_list(b, &[movie.clone(), show.clone()], true).unwrap();
+    db.remove_saved_titles(&[movie.key.clone(), show.key.clone()]).unwrap();
+    assert!(db.saved_titles().unwrap().is_empty() && db.lists().unwrap()[1].keys.is_empty());
+    assert_eq!(db.setting("unsaved:series:tt2").unwrap().as_deref(), Some("1"), "a sync must not bring it back");
     // Unsaving removes the title from every list.
+    db.set_in_list(a, &movie, true).unwrap();
     db.remove_saved_title("movie:tt1").unwrap();
     assert!(db.lists().unwrap().iter().all(|l| l.keys.is_empty()));
     // Deleting a list cascades to its items but keeps saved titles.

@@ -409,6 +409,8 @@ struct App {
     lib_kind: LibKind,
     /// Title filter of the Library tab.
     lib_query: String,
+    /// Saved titles picked for a bulk action; `None` while not selecting.
+    lib_select: Option<Selection>,
     recent: Vec<Progress>,
     watched: Vec<Watched>,
     /// Keys (`<type>:<id>`) of movies and episodes marked watched.
@@ -459,7 +461,11 @@ struct App {
     /// Type whose order the Addons tab edits; empty = the global order.
     addon_order_kind: String,
     home_hidden: Vec<String>,
-    /// Every Home row as (key, title) in display order, hidden ones included.
+    /// Titles the user gave Home rows, by row key.
+    home_titles: HashMap<String, String>,
+    /// The Home row being renamed in Settings.
+    home_rename: Option<RowRename>,
+    /// Every Home row as (key, default title) in display order, hidden ones included.
     home_all: Vec<(String, String)>,
     light: bool,
     /// Index into `ACCENTS`.
@@ -583,6 +589,7 @@ impl App {
             lib_sort: LibSort::Added,
             lib_kind: LibKind::All,
             lib_query: String::new(),
+            lib_select: None,
             recent: Vec::new(),
             watched: Vec::new(),
             watched_keys: Default::default(),
@@ -615,6 +622,8 @@ impl App {
             addon_orders: ADDON_ORDER_KINDS.iter().map(|k| Ok((k.to_string(), settings::ADDON_ORDER.get_at(&db, k)?))).collect::<anyhow::Result<_>>()?,
             addon_order_kind: String::new(),
             home_hidden: settings::HOME_HIDDEN.get(&db)?,
+            home_titles: settings::HOME_TITLES.get(&db)?,
+            home_rename: None,
             home_all: Vec::new(),
             light: settings::THEME_LIGHT.get(&db)?,
             accent: accent_index(&settings::ACCENT.get(&db)?),
@@ -1832,6 +1841,101 @@ mod tests {
         let unnamed: Vec<_> = nodes.iter().filter(|(_, n)| matches!(n.role(), Role::Button | Role::TextInput) && !named(n)).map(|(_, n)| (n.role(), n.label().map(str::to_owned))).collect();
         assert!(unnamed.is_empty(), "unnamed controls: {unnamed:?}");
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Clear filter")));
+    }
+
+    /// One 800x3000 frame of `page` with `events`; the center of each labelled control.
+    fn page_frame(ctx: &egui::Context, events: Vec<egui::Event>, page: impl FnMut(&mut egui::Ui)) -> HashMap<String, egui::Pos2> {
+        let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 3000.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, page);
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let at = |n: &egui::accesskit::Node| n.bounds().map(|b| pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        nodes.iter().filter_map(|(_, n)| Some((n.label().or(n.value())?.to_string(), at(n)?))).collect()
+    }
+
+    /// Click the control labelled `label` on `page`; the controls after it.
+    fn click_on(app: &mut App, ctx: &egui::Context, page: fn(&mut App, &mut egui::Ui), label: &str) -> HashMap<String, egui::Pos2> {
+        let seen = page_frame(ctx, vec![], |ui| page(app, ui));
+        let at = *seen.get(label).unwrap_or_else(|| panic!("no {label:?} in {seen:?}"));
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for events in [vec![egui::Event::PointerMoved(at), button(true)], vec![button(false)]] {
+            page_frame(ctx, events, |ui| page(app, ui));
+        }
+        page_frame(ctx, vec![], |ui| page(app, ui))
+    }
+
+    #[test]
+    fn selected_library_titles_are_listed_and_removed_together() {
+        let (_dir, mut app) = test_app();
+        for name in ["Alpha", "Beta", "Gamma"] {
+            app.toggle_saved(&MetaPreview { id: name.to_lowercase(), kind: "movie".into(), name: name.into(), ..Default::default() });
+        }
+        app.db.create_list("Favs").unwrap();
+        app.lists_changed(Ok(()));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let click = |app: &mut App, label: &str| click_on(app, &ctx, App::ui_library, label);
+        let left = |app: &App| app.saved.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        click(&mut app, "Select");
+        click(&mut app, "Alpha");
+        assert!(app.tab != Tab::Home, "a click picks the title, it does not open it");
+        // A filter hides Alpha but keeps it picked; Select all takes only what is shown.
+        app.lib_query = "bet".into();
+        let seen = click(&mut app, "Select all");
+        assert!(seen.contains_key("2 selected (1 not shown)"), "{seen:?}");
+        app.lib_query.clear();
+        click(&mut app, "Add to list");
+        click(&mut app, "Favs");
+        assert_eq!(app.lists[0].keys, ["movie:alpha", "movie:beta"].map(String::from).into());
+        // Removing needs a confirmation, and changing the selection withdraws the question.
+        click(&mut app, "Remove from library");
+        let seen = click(&mut app, "Beta");
+        assert!(!seen.contains_key("Yes") && left(&app).len() == 3);
+        click(&mut app, "Beta");
+        click(&mut app, "Remove from library");
+        click(&mut app, "Yes");
+        assert_eq!(left(&app), ["Gamma"]);
+        assert_eq!(app.db.saved_titles().unwrap().len(), 1);
+        assert!(app.lists[0].keys.is_empty());
+        // A title that leaves the list is no longer picked.
+        app.lib_list = Some(app.lists[0].id);
+        app.db.set_in_list(app.lists[0].id, &app.saved[0], true).unwrap();
+        app.toggle_saved(&MetaPreview { id: "delta".into(), kind: "movie".into(), name: "Delta".into(), ..Default::default() });
+        app.lists_changed(Ok(()));
+        app.lib_select.as_mut().unwrap().toggle("movie:delta"); // picked under All saved, not in the list
+        click(&mut app, "Gamma");
+        let seen = click(&mut app, "Remove from list");
+        assert!(seen.contains_key("1 selected (1 not shown)") && app.lists[0].keys.is_empty(), "{seen:?}");
+        assert_eq!(left(&app), ["Delta", "Gamma"], "both stay saved");
+        click(&mut app, "Done");
+        assert!(app.lib_select.is_none());
+    }
+
+    #[test]
+    fn renamed_home_rows_keep_their_title_across_restarts_until_reset() {
+        let (dir, mut app) = test_app();
+        let manifest = |name: &str| stremflix_rs::addon::parse_manifest(format!(r#"{{"id":"a","version":"1.0.0","name":"{name}","resources":["catalog"],"types":["movie"],"catalogs":[{{"type":"movie","id":"x","name":"Picks"}}]}}"#).as_bytes()).unwrap();
+        app.db.add_addon("http://127.0.0.1:1/manifest.json", &manifest("A")).unwrap();
+        app.reload_addons();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.build_rows(&ctx);
+        assert_eq!(app.rows[0].title, "A - Picks (Movies)");
+        click_on(&mut app, &ctx, App::ui_settings, "Rename");
+        // The field has the focus and the current title: replace it.
+        let select_all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        for events in [vec![select_all], vec![egui::Event::Text("Date night".into())], vec![key(egui::Key::Enter)]] {
+            page_frame(&ctx, events, |ui| app.ui_settings(ui));
+        }
+        assert_eq!(app.rows[0].title, "Date night");
+        assert!(app.home_rename.is_none() && app.error.is_none());
+        drop(app);
+        let mut app = App::new(dir.path().into()).unwrap();
+        app.build_rows(&ctx);
+        assert_eq!(app.rows[0].title, "Date night");
+        click_on(&mut app, &ctx, App::ui_settings, "Reset");
+        assert_eq!(app.rows[0].title, "A - Picks (Movies)");
+        assert!(settings::HOME_TITLES.get(&app.db).unwrap().is_empty());
     }
 
     #[test]

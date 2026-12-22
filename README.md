@@ -54,6 +54,12 @@ Addons lists installed addons in priority order; Up/Down reorder them, and the s
 
 The header holds the Home, Discover and Library tabs; Addons and Settings are in the profile menu (the round avatar at the right). The search button, `/` or Ctrl+F opens the search palette, which lists recent searches; press Enter there to open a results page with one row for each catalog that supports the `search` extra. Rows fill in as addons reply. Esc closes the palette; Esc or the mouse's back button leaves a title or results page. Errors and notices show as cards in the bottom-right corner (top right, under the top bar, during playback).
 
+### Library and Home rows
+
+Select in the Library tab turns the saved titles into checkboxes. Pick some, or Select all for every title the filters show, then add them to a list, take them out of the open list, or remove them from the library. Titles stay picked when a filter hides them; the count says how many. Done leaves selection.
+
+Settings → Customize Home moves, hides, and renames the catalog rows on Home for the current profile. Saving an empty name, or Reset, restores the original title.
+
 ### Playing
 
 Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row.

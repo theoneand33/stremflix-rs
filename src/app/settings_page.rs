@@ -454,9 +454,10 @@ impl App {
         });
         caption(ui, "Sent to addons and for downloads. Empty uses the default. Torrent (librqbit) traffic is not covered.");
         row_title(ui, "Customize Home");
-        let (mut swap, mut toggle, mut reset) = (None, None, false);
+        let (mut swap, mut toggle, mut reset, mut renamed) = (None, None, false, false);
         let n = self.home_all.len();
-        for (i, (key, title)) in self.home_all.iter().enumerate() {
+        for (i, (key, default)) in self.home_all.iter().enumerate() {
+            let title = row_title_of(&self.home_titles, key, default);
             ui.horizontal(|ui| {
                 if ui.add_enabled_ui(i > 0, |ui| small_button(ui, "Up")).inner.clicked() {
                     swap = Some(i - 1);
@@ -468,14 +469,44 @@ impl App {
                 if small_button(ui, if hidden { "Show" } else { "Hide" }).clicked() {
                     toggle = Some(key.clone());
                 }
-                ui.add(egui::Label::new(if hidden { RichText::new(title).weak() } else { RichText::new(title) }).truncate());
+                let Some(edit) = self.home_rename.as_mut().filter(|r| r.key == *key) else {
+                    if small_button(ui, "Rename").clicked() {
+                        self.home_rename = Some(RowRename { key: key.clone(), text: title.clone(), focused: false });
+                    }
+                    let r = ui.add(egui::Label::new(if hidden { RichText::new(&title).weak() } else { RichText::new(&title) }).truncate());
+                    if title != *default {
+                        r.on_hover_text(default);
+                    }
+                    return;
+                };
+                let field = egui::TextEdit::singleline(&mut edit.text).hint_text(default).desired_width(280.0);
+                let r = ui.add(field).accessible_name("Row title");
+                if !std::mem::replace(&mut edit.focused, true) {
+                    r.request_focus();
+                }
+                let pressed = |k| r.lost_focus() && ui.input(|i| i.key_pressed(k));
+                let (enter, escape) = (pressed(egui::Key::Enter), pressed(egui::Key::Escape));
+                if small_button(ui, "Save").on_hover_text("Leave empty for the original title").clicked() || enter {
+                    rename_row(&mut self.home_titles, key.clone(), default, &edit.text);
+                    (self.home_rename, renamed) = (None, true);
+                } else if small_button(ui, "Cancel").clicked() || escape {
+                    self.home_rename = None;
+                }
             });
         }
         if self.home_all.is_empty() {
             muted(ui, "No catalog rows yet.");
         }
-        if small_button(ui, "Reset").on_hover_text("Addon order, nothing hidden").clicked() {
+        if small_button(ui, "Reset").on_hover_text("Addon order, original titles, nothing hidden").clicked() {
             reset = true;
+        }
+        if reset {
+            (renamed, self.home_rename) = (true, None);
+            self.home_titles.clear();
+        }
+        if renamed {
+            save.push(settings::HOME_TITLES.entry(&self.home_titles));
+            self.name_rows();
         }
         if swap.is_some() || toggle.is_some() || reset {
             // Show and Reset need a fetch, so they rebuild. Up, Down and Hide reorder or filter the loaded rows.

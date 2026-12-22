@@ -5,6 +5,7 @@ use crate::db::Db;
 use crate::player::{SPEEDS, SubStyle, VOLUME_MAX};
 use crate::torrent::Profile;
 use anyhow::Result;
+use std::collections::HashMap;
 
 /// One setting, or with `get_at`/`set_at` a family of them keyed `<key>:<suffix>`.
 pub struct Setting<T> {
@@ -120,6 +121,8 @@ pub const PROXY: [Setting<String>; 4] = [text("proxy_kind"), text("proxy_addr"),
 /// Custom Home row order and hidden rows (row keys).
 pub const HOME_ORDER: Setting<Vec<String>> = keys("home_order");
 pub const HOME_HIDDEN: Setting<Vec<String>> = keys("home_hidden");
+/// Home rows renamed by the user: row key to title.
+pub const HOME_TITLES: Setting<HashMap<String, String>> = Setting::new("home_titles", HashMap::new, |s| serde_json::from_str(s).ok(), |v| serde_json::to_string(v).unwrap_or_default());
 /// Addon priority per content type, at `addon_order:<type>`: addon URLs, first = highest.
 pub const ADDON_ORDER: Setting<Vec<String>> = keys("addon_order");
 /// `<series id>:<episode id>` keys already notified, plus a `<series id>:` marker per series.

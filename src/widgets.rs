@@ -2,7 +2,7 @@
 //! addon types: screens in `main.rs` compose these and own what they mean.
 
 use eframe::egui;
-use egui::{Align, Color32, Layout, RichText, Sense, pos2, vec2};
+use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
 use std::sync::Arc;
 
 /// Dark palette (warm "stone" grays): page, raised surface, hairline border, card year text.
@@ -751,6 +751,53 @@ pub fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> (egui::Response
     let s = ui.ctx().animate_value_with_time(r.id, target, 0.15);
     let poster = egui::Rect::from_min_size(slot.min, size * GROW);
     (r, egui::Rect::from_center_size(poster.center(), size * s))
+}
+
+/// Horizontally scrolling strip of `n` cards; `add` draws card `i` with `card` and returns its response.
+/// True when the strip is scrolled near its end.
+pub fn card_strip(ui: &mut egui::Ui, salt: &str, n: usize, mut add: impl FnMut(&mut egui::Ui, usize) -> egui::Response) -> bool {
+    if n == 0 {
+        return false;
+    }
+    // Cards past the viewport are not built at all; the spare ones keep Tab able to walk into the next card.
+    const SPARE: usize = 2;
+    let mut near_end = false;
+    let slot = CARD * GROW + vec2(0.0, CAPTION_H);
+    let step = slot.x + ui.spacing().item_spacing.x;
+    egui::ScrollArea::horizontal().id_salt(salt).show_viewport(ui, |ui, view| {
+        ui.set_width((step * n as f32 - ui.spacing().item_spacing.x).max(0.0));
+        ui.set_height(slot.y);
+        let origin = ui.max_rect().min;
+        let first = ((view.min.x / step).floor() as usize).saturating_sub(SPARE).min(n);
+        let last = ((view.max.x / step).ceil() as usize + SPARE).min(n);
+        // A child's widget ids depend on how many siblings came before it: count the skipped cards so focus and hover animations survive scrolling.
+        ui.skip_ahead_auto_ids(first);
+        for i in first..last {
+            let at = egui::Rect::from_min_size(origin + vec2(i as f32 * step, 0.0), slot);
+            ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+                let r = add(ui, i);
+                if r.gained_focus() {
+                    r.scroll_to_me(None);
+                }
+                // The scroll viewport clips, so a visible third-to-last card means near the end.
+                near_end |= i + 3 >= n && ui.is_rect_visible(r.rect);
+            });
+        }
+    });
+    near_end
+}
+
+/// Makes a painted card a checkbox: a round check in its top-left corner, and an accent ring when selected.
+pub fn card_check(ui: &egui::Ui, card: &egui::Response, rect: egui::Rect, label: &str, selected: bool) {
+    card.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, label));
+    let (p, accent, c) = (ui.painter(), accent(ui.ctx()), rect.left_top() + vec2(20.0, 20.0));
+    if selected {
+        p.rect_stroke(rect, 12, (3.0, accent), egui::StrokeKind::Inside);
+        p.circle_filled(c, 12.0, accent);
+        p.text(c, egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(15.0, phosphor()), Color32::WHITE);
+    } else {
+        p.circle(c, 12.0, Color32::from_black_alpha(140), (2.0, Color32::WHITE));
+    }
 }
 
 /// Title and a dim second line (year, progress …) under a `card`, truncated to its width.
