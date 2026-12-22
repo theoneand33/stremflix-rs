@@ -24,12 +24,20 @@ impl App {
                 kinds.push(&c.kind);
             }
         }
-        // Keep the pickers valid as addons change: fall back to the first type, catalog and required extras.
+        // Keep the pickers valid as addons change: fall back to the first type and catalog, and to each required extra's first option.
         if !kinds.contains(&d.kind.as_str()) {
             d.kind = kinds[0].into();
         }
         let in_kind: Vec<_> = cats.iter().filter(|(_, _, c)| c.kind == d.kind).collect();
-        let cur = *in_kind.iter().find(|(u, _, c)| **u == d.cat.0 && c.id == d.cat.1).unwrap_or(&in_kind[0]);
+        // After a type switch: the same catalog, else the addon's catalog of the same name, else the addon's first.
+        let shown = d.src.as_ref().and_then(|s| cats.iter().find(|(u, _, c)| **u == s.0 && c.kind == s.1 && c.id == s.2));
+        let name = shown.and_then(|(_, _, c)| c.name.as_ref());
+        let same_addon = || in_kind.iter().filter(|(u, _, _)| **u == d.cat.0);
+        let cur = **same_addon()
+            .find(|(_, _, c)| c.id == d.cat.1)
+            .or_else(|| same_addon().find(|(_, _, c)| name.is_some() && c.name.as_ref() == name))
+            .or_else(|| same_addon().next())
+            .unwrap_or(&in_kind[0]);
         d.cat = (cur.0.clone(), cur.2.id.clone());
         d.extras = cur.2.valid_extras(&d.extras);
         let src = (d.cat.0.clone(), d.kind.clone(), d.cat.1.clone(), d.extras.clone());

@@ -2190,6 +2190,56 @@ mod tests {
     }
 
     #[test]
+    fn discover_type_switch_keeps_addon_catalog_and_filters() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let addon = |url: &str, catalogs: serde_json::Value| {
+            let m = serde_json::json!({ "id": url, "version": "1.0.0", "name": url, "resources": ["catalog"], "types": ["movie", "series"], "catalogs": catalogs });
+            (url.to_string(), serde_json::from_value::<Manifest>(m).unwrap())
+        };
+        let cat = |kind: &str, id: &str, name: &str, genres: &[&str]| {
+            serde_json::json!({ "type": kind, "id": id, "name": name, "extra": [{ "name": "genre", "options": genres }, { "name": "sort", "options": ["New"] }] })
+        };
+        let (first, second) = ("http://127.0.0.1:9/a/manifest.json", "http://127.0.0.1:9/b/manifest.json");
+        app.addons = vec![
+            addon(first, serde_json::json!([cat("movie", "top", "Top", &["Drama"]), cat("series", "top", "Top", &["Drama"]), cat("tv", "live", "Live", &["Drama"])])),
+            addon(
+                second,
+                serde_json::json!([
+                    // Shares its id with the "New" films but not their name.
+                    cat("channel", "m.new", "Old", &["Drama"]),
+                    cat("movie", "top", "Top", &["Drama", "War"]),
+                    cat("movie", "m.new", "New", &["Drama"]),
+                    cat("movie", "m.only", "Only films", &["Drama"]),
+                    cat("series", "s.old", "Old", &["Drama"]),
+                    cat("series", "s.new", "New", &["Drama"]),
+                    cat("series", "top", "Top", &["Drama"]),
+                ]),
+            ),
+        ];
+        let show = |app: &mut App, kind: &str| {
+            app.discover.kind = kind.into();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.ui_discover(ui)).drop_without_applying_deltas();
+            app.discover.src.clone().unwrap()
+        };
+        let mut switch = |from: &str, genre: &str| {
+            let pick = |n: &str, v: &str| (n.to_string(), v.to_string());
+            app.discover = Discover { kind: "movie".into(), cat: pick(second, from), extras: vec![pick("genre", genre), pick("sort", "New")], ..Default::default() };
+            show(&mut app, "movie");
+            let (url, kind, id, extras) = show(&mut app, "series");
+            assert_eq!((url.as_str(), kind.as_str()), (second, "series"), "the addon is kept");
+            (id, extras.into_iter().map(|(_, v)| v).collect::<Vec<_>>().join(","))
+        };
+        assert_eq!(switch("top", "Drama"), ("top".into(), "Drama,New".into()), "same id");
+        assert_eq!(switch("top", "War"), ("top".into(), "New".into()), "only the filter the new catalog lacks is dropped");
+        assert_eq!(switch("m.new", "Drama"), ("s.new".into(), "Drama,New".into()), "same name under another id");
+        assert_eq!(switch("m.only", "Drama"), ("s.old".into(), "Drama,New".into()), "no counterpart: the addon's first catalog");
+        let (url, _, id, _) = show(&mut app, "tv");
+        assert_eq!((url.as_str(), id.as_str()), (first, "live"), "the addon has none of this type: the first that does");
+    }
+
+    #[test]
     fn addon_catalog_replies() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
