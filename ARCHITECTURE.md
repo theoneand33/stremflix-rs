@@ -5,6 +5,7 @@ src/addon.rs    Stremio addon protocol: types, sanitizing parsers, async HTTP cl
 src/api.rs      Local HTTP API (API.md) on loopback: Continue Watching, search, play; calls go to the UI thread over mpsc
 src/db.rs       SQLite (rusqlite, bundled): addons, library folders/items, settings, progress, download rows
 src/key.rs      Item keys: `<type>:<id>` (an episode's id is its video id), `file:<path>`, `btih:<hash>`
+src/lang.rs     Compares language tags (`en`, `eng`, `en-US`)
 src/settings.rs Every setting: its key, default and stored form (`Setting<T>`); what an export carries
 src/library.rs  Recursive media-file scan (walkdir)
 src/profile.rs  Household profiles: one data folder each, the active one named in `<data>/profile`

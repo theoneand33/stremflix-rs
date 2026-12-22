@@ -87,6 +87,8 @@ pub const UI_SCALE: Setting<f32> = Setting::new("ui_scale", || 1.0, |s| s.parse(
 pub const SUB_STYLE: Setting<SubStyle> = Setting::new("sub_style", SubStyle::default, |s| Some(SubStyle::decode(s)), SubStyle::encode);
 /// Videos start with subtitles off: `None` until chosen once (see [`subs_off`]).
 pub const SUB_OFF: Setting<Option<bool>> = Setting::new("sub_off", || None, |s| Some(Some(!matches!(s, "0" | ""))), |v| if *v == Some(true) { "1" } else { "0" }.into());
+/// Hide subtitles while the audio is in their language.
+pub const SUB_SMART: Setting<bool> = flag("sub_smart", || false);
 /// Preferred audio / subtitle languages (mpv `alang` / `slang`), already validated.
 pub const ALANG: Setting<String> = text("alang");
 pub const SLANG: Setting<String> = text("slang");
@@ -143,7 +145,7 @@ pub const BINGE_GROUP: Setting<Option<String>> = Setting::new("binge", || None, 
 pub const WATCHED_BITFIELD: Setting<Option<String>> = Setting::new("bitfield", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
 
 /// Settings an export carries. Not secrets (`stremio_auth`), local paths, or `external_player` (a command to run).
-pub const EXPORTED: [&str; 9] = [AUTOPLAY_NEXT.key, HWDEC.key, SUB_STYLE.key, SUB_OFF.key, TORRENT_CACHE.key, TORRENT_PROFILE.key, DEFAULT_SPEED.key, ALANG.key, SLANG.key];
+pub const EXPORTED: [&str; 10] = [AUTOPLAY_NEXT.key, HWDEC.key, SUB_STYLE.key, SUB_OFF.key, SUB_SMART.key, TORRENT_CACHE.key, TORRENT_PROFILE.key, DEFAULT_SPEED.key, ALANG.key, SLANG.key];
 
 /// Whether videos start with subtitles off: as last chosen, else off on a fresh install and on with a legacy `slang`.
 pub fn subs_off(db: &Db) -> Result<bool> {

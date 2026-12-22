@@ -551,6 +551,9 @@ impl App {
                                         }
                                     }
                                 });
+                                if kind == "sub" && p.player.subs_hidden() {
+                                    caption(ui, "Hidden: the audio is in this language. Pick the track again to show it.");
+                                }
                                 if kind == "audio" {
                                     style.audio_delay += stepper(ui, "Audio delay", &format!("{:+.1}s", style.audio_delay)) as f64 * 0.1;
                                     if style.audio_delay != 0.0 && link_button(ui, "Reset delay").clicked() {

@@ -398,6 +398,10 @@ impl App {
             if switch_row(ui, "Subtitles off by default", &mut off).changed() {
                 save.push(settings::SUB_OFF.entry(&Some(off)));
             }
+            let mut smart = settings::SUB_SMART.get(&self.db).unwrap_or_default();
+            if switch_row(ui, "Hide subtitles in the audio's language", &mut smart).changed() {
+                save.push(settings::SUB_SMART.entry(&smart));
+            }
             field_row(ui, "Default speed", |ui, _| {
                 chip_row(ui, |ui| {
                     for sp in SPEEDS {

@@ -5,6 +5,7 @@ pub mod diag;
 pub mod download;
 pub mod instance;
 pub mod key;
+pub mod lang;
 pub mod library;
 pub mod player;
 pub mod profile;

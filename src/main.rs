@@ -1208,11 +1208,12 @@ impl App {
                     .unwrap_or_default();
                 let lang = |s: &Setting<String>| s.get(&self.db).unwrap_or_default();
                 let subs_off = settings::subs_off(&self.db).unwrap_or(true);
+                let smart_subs = settings::SUB_SMART.get(&self.db).unwrap_or_default();
                 let headers = self.selected.as_ref().map(|(_, streams, _)| request_headers(streams, &source, &url)).unwrap_or_default();
                 let demuxer = self.selected.as_ref().and_then(|(_, streams, _)| own_stream(streams, &source, &url)).and_then(|s| s.hints.demuxer);
                 self.remember_episode_stream(&key, &source);
                 let (alang, slang) = (lang(&settings::ALANG), lang(&settings::SLANG));
-                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style };
+                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style };
                 match Player::launch(&url, &launch, gl_proc, Box::new(move || wake.request_repaint())) {
                     Ok(player) => {
                         let wake = ctx.clone();
