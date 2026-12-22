@@ -75,7 +75,7 @@ impl App {
             return self.play(ctx, key::file(input), name, input.into(), vec![]);
         }
         match parse_magnet_hash(input) {
-            Some(h) => self.play(ctx, key::magnet(&h), format!("Torrent {}", &h[..8]), input.into(), vec![]),
+            Some(h) => self.play(ctx, key::magnet(&h), stremflix_rs::addon::magnet_name(input).unwrap_or_else(|| format!("Torrent {}", &h[..8])), input.into(), vec![]),
             None => report(&mut self.error, "not a magnet link or .torrent file"),
         }
     }

@@ -114,6 +114,17 @@ pub(crate) fn release_awake(awake: Option<Option<keepawake::KeepAwake>>) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(awake)));
 }
 
+/// Width of the volume slider from `left`: 150 px, less when the Audio button (180 px from the window's `right` edge) is closer.
+pub(crate) fn volume_width(left: f32, right: f32) -> f32 {
+    (right - 180.0 - 28.0 - 12.0 - left).clamp(24.0, 150.0)
+}
+
+/// Whether Shift was down when `key` was pressed. Not `InputState::modifiers`: that is the state at the end of
+/// the frame, so a quick Shift+arrow within one slow frame would lose its Shift.
+pub(crate) fn shift_held(events: &[egui::Event], key: egui::Key) -> bool {
+    events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && modifiers.shift))
+}
+
 /// `<data>/screenshots/<title>-<unix secs>.png`, with the title reduced to filename-safe characters.
 pub(crate) fn screenshot_path(dir: &std::path::Path, title: &str, secs: u64) -> PathBuf {
     let t: String = title.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(60).collect();
@@ -129,7 +140,8 @@ pub(crate) fn fmt_time(s: f64) -> String {
 pub(crate) fn wheel_steps(acc: &mut f32, dy: f32, line: f32) -> i32 {
     if dy * *acc < 0.0 { *acc = 0.0; } // a direction change starts fresh
     *acc += dy;
-    let n = (*acc / line).trunc();
+    // egui spreads a notch over frames, and those parts can add up to just under a line.
+    let n = (*acc / line + 0.01_f32.copysign(*acc)).trunc();
     *acc -= n * line;
     n as i32
 }
@@ -253,6 +265,37 @@ mod tests {
         assert_eq!(media_action(E::SetPosition(MediaPosition(s(95)))), Some(MediaAction::Seek(95.0, false)));
         assert_eq!(media_action(E::Previous), None);
         assert_eq!(media_action(E::Quit), None);
+    }
+
+    #[test]
+    fn volume_slider_stops_short_of_the_audio_button() {
+        assert_eq!(volume_width(148.0, 1000.0), 150.0);
+        // 560 px, the smallest window, with a Next button before the speaker.
+        let left = 48.0 + 2.0 * 64.0 + 36.0;
+        assert!((24.0..150.0).contains(&volume_width(left, 560.0)) && left + volume_width(left, 560.0) < 560.0 - 180.0 - 28.0);
+    }
+
+    #[test]
+    fn a_smoothed_wheel_notch_is_one_step() {
+        // One notch as egui 0.37 delivered it, at 40 points a line: the sum rounds to just under 40.
+        for sign in [1.0, -1.0] {
+            let mut acc = 0.0;
+            let mut notch = |parts: &[f32]| parts.iter().map(|d| wheel_steps(&mut acc, d * sign, 40.0)).sum::<i32>();
+            assert_eq!(notch(&[25.0, 10.0, 4.9999]), sign as i32);
+            assert_eq!(notch(&[25.0, 10.0, 4.9999]), sign as i32, "nothing carries over");
+            assert_eq!(notch(&[20.0]), 0, "half a line is not a step");
+        }
+    }
+
+    #[test]
+    fn shift_is_read_from_the_key_press() {
+        use egui::{Event, Key, Modifiers};
+        let press = |key, pressed, modifiers| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        // Shift+Right pressed and let go within one frame.
+        let quick = [press(Key::ArrowRight, true, Modifiers::SHIFT), press(Key::ArrowRight, false, Modifiers::NONE)];
+        assert!(shift_held(&quick, Key::ArrowRight));
+        assert!(!shift_held(&quick, Key::ArrowLeft));
+        assert!(!shift_held(&[press(Key::ArrowRight, true, Modifiers::NONE), press(Key::ArrowRight, false, Modifiers::SHIFT)], Key::ArrowRight));
     }
 
     #[test]

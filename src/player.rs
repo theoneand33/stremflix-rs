@@ -136,6 +136,7 @@ fn api() -> &'static Mpv {
 
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_LOG_MESSAGE: c_int = 2;
+const EVENT_COMMAND_REPLY: c_int = 5;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
 const EVENT_PROPERTY_CHANGE: c_int = 22;
@@ -207,6 +208,13 @@ pub struct State {
     pub cache: f64,
     /// Set when the file failed to open/play.
     pub error: Option<String>,
+}
+
+/// A command whose outcome the viewer is told; mpv's replies to the others are ignored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Asked {
+    Screenshot = 1,
+    Subtitle = 2,
 }
 
 /// Subtitle appearance chosen in the player menu; persisted as one setting.
@@ -319,6 +327,8 @@ pub struct Player {
     alive: bool,
     /// Why yt-dlp failed, from mpv's `ytdl_hook` log; mpv itself then reports only "unrecognized file format".
     ytdl_error: Option<String>,
+    /// Finished [`Asked`] commands, oldest first; the error says why one failed.
+    pub done: Vec<(Asked, Result<(), String>)>,
     pub state: State,
 }
 
@@ -600,11 +610,12 @@ fn init_mpv(mpv: *mut c_void, opts: &[(String, String)]) -> Result<()> {
     Ok(())
 }
 
-fn command_on(mpv: *mut c_void, args: &[&str]) -> Result<()> {
+/// `reply` comes back as the `reply_userdata` of the command's `EVENT_COMMAND_REPLY`.
+fn command_on(mpv: *mut c_void, reply: u64, args: &[&str]) -> Result<()> {
     let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
     let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
     ptrs.push(std::ptr::null());
-    let rc = unsafe { mpv_command_async(mpv, 0, ptrs.as_ptr()) };
+    let rc = unsafe { mpv_command_async(mpv, reply, ptrs.as_ptr()) };
     if rc < 0 {
         bail!("mpv {}: {}", args[0], err_text(rc));
     }
@@ -766,7 +777,7 @@ fn thumb_loop(source: &str, opts: &[(String, String)], feed: Option<&thumb_strea
         if rc < 0 {
             bail!("mpv render context: {}", err_text(rc));
         }
-        command_on(mpv.0, &["loadfile", source])?;
+        command_on(mpv.0, 0, &["loadfile", source])?;
         // Waits up to `secs` for event `want`, or just drains queued ones (`secs` 0). mpv holds a new frame back until it is
         // rendered and drops it after 200 ms, so each lands in `shot` as soon as it shows up; `NEW_FRAME` waits for one.
         // Ok(false) on timeout; Err ends this mpv: dropped, bytes missing, mpv shut down, or the file failed.
@@ -814,7 +825,7 @@ fn thumb_loop(source: &str, opts: &[(String, String)], feed: Option<&thumb_strea
             gate.begin(job.id);
             // A restart left over from a timed-out seek must not stand in for this one.
             wait(0, 0.0, job.size, &mut None)?;
-            command_on(mpv.0, &["seek", &format!("{:.1}", job.time), "absolute+keyframes"])?;
+            command_on(mpv.0, 0, &["seek", &format!("{:.1}", job.time), "absolute+keyframes"])?;
         }
     })();
     unsafe {
@@ -877,7 +888,7 @@ impl Player {
         if mpv.is_null() {
             bail!("failed to create mpv instance");
         }
-        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), source: source.to_string(), loaded: false, alive: true, ytdl_error: None, state: State::default() };
+        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), source: source.to_string(), loaded: false, alive: true, ytdl_error: None, done: vec![], state: State::default() };
         let socket = ipc_socket_path();
         let _ = std::fs::remove_file(&socket);
         let mut opts: Vec<(String, String)> = [
@@ -944,7 +955,7 @@ impl Player {
         if let ["set", "sid", v] = args {
             self.subs_off.set(*v == "no");
         }
-        command_on(self.mpv, args)
+        command_on(self.mpv, 0, args)
     }
 
     /// Seeks to `to` seconds, or by `to` if `relative`. mpv runs a seek only after the stream read in
@@ -967,9 +978,14 @@ impl Player {
         Ok(())
     }
 
-    /// Adds a subtitle from `url` and selects it; kept so a reload re-adds it.
+    /// Saves the current frame, without subtitles, to `path`; the outcome lands in [`done`](Self::done).
+    pub fn screenshot(&self, path: &str) -> Result<()> {
+        command_on(self.mpv, Asked::Screenshot as u64, &["screenshot-to-file", path, "video"])
+    }
+
+    /// Adds a subtitle from `url` and selects it; kept so a reload re-adds it. The outcome lands in [`done`](Self::done).
     pub fn add_sub(&mut self, url: &str, lang: &str) -> Result<()> {
-        self.command(&["sub-add", url, "select", "", lang])?;
+        command_on(self.mpv, Asked::Subtitle as u64, &["sub-add", url, "select", "", lang])?;
         self.subs.push((url.into(), lang.into()));
         self.subs_off.set(false);
         Ok(())
@@ -1005,6 +1021,11 @@ impl Player {
                     let pick = if self.subs_off.get() { None } else if self.slang.is_empty() { Some(0) } else { pick_sub(&self.subs, &self.slang) };
                     for (i, (url, lang)) in self.subs.iter().enumerate() {
                         let _ = self.command(&["sub-add", url, if Some(i) == pick { "select" } else { "auto" }, "", lang]);
+                    }
+                }
+                EVENT_COMMAND_REPLY => {
+                    if let Some(asked) = [Asked::Screenshot, Asked::Subtitle].into_iter().find(|a| *a as u64 == ev.reply_userdata) {
+                        self.done.push((asked, if ev.error < 0 { Err(err_text(ev.error)) } else { Ok(()) }));
                     }
                 }
                 EVENT_END_FILE => {

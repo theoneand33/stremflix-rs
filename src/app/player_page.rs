@@ -80,6 +80,15 @@ impl App {
             self.stop_player();
             return;
         }
+        for (asked, res) in std::mem::take(&mut p.player.done) {
+            match (asked, res) {
+                (Asked::Screenshot, Ok(())) => p.flash = Some(("Screenshot saved".into(), ctx.input(|i| i.time) + 2.0)),
+                (Asked::Screenshot, Err(e)) => report(&mut self.error, format!("saving the screenshot: {e}")),
+                (Asked::Subtitle, Ok(())) => {}
+                // mpv's reason is only ever "error running command".
+                (Asked::Subtitle, Err(_)) => report(&mut self.error, "couldn't load that subtitle"),
+            }
+        }
         if self.sleep.is_some_and(|(t, _)| Instant::now() >= t) {
             self.sleep = None;
             self.timer_paused = Some(false);
@@ -199,6 +208,7 @@ impl App {
         let mut cmd = |a: &[&str]| cmds.push(a.iter().map(|s| s.to_string()).collect());
         let (mut back, mut toggle_fs, mut external) = (false, false, false);
         let mut seek: Option<(f64, bool)> = None;
+        let mut shot: Option<PathBuf> = None;
         let (mut search_req, mut sub_act): (bool, Option<(bool, SubFound)>) = (false, None);
         let mut style = self.sub_style;
         ui.painter().rect_filled(rect, 0, Color32::BLACK);
@@ -252,6 +262,17 @@ impl App {
             ui.painter().rect_filled(r, 16, Color32::from_black_alpha(160));
             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "2x", egui::FontId::new(17.0, bold()), Color32::WHITE);
         }
+        if let Some((text, until)) = &p.flash {
+            if now < *until {
+                let g = ui.painter().layout_no_wrap(text.clone(), egui::FontId::new(17.0, bold()), Color32::WHITE);
+                let r = egui::Rect::from_center_size(pos2(rect.center().x, rect.top() + 172.0), g.size() + vec2(32.0, 14.0));
+                ui.painter().rect_filled(r, 16, Color32::from_black_alpha(160));
+                ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+            } else {
+                p.flash = None;
+            }
+        }
         if bg.clicked() && !long {
             if p.menu.is_some() { p.menu = None } else { cmd(&["cycle", "pause"]) }
         }
@@ -272,9 +293,9 @@ impl App {
             // Space activates a focused popover control, so it must not also toggle pause.
             // A short Space press pauses on release; a hold is 2x speed, like the mouse.
             if (i.key_released(Space) && focused.is_none() && !long) || k(K) { cmd(&["cycle", "pause"]) }
-            let step = self.seek_steps[i.modifiers.shift as usize] as f64;
-            if k(ArrowLeft) { seek = Some((-step, true)) }
-            if k(ArrowRight) { seek = Some((step, true)) }
+            let step = |key| self.seek_steps[shift_held(&i.events, key) as usize] as f64;
+            if k(ArrowLeft) { seek = Some((-step(ArrowLeft), true)) }
+            if k(ArrowRight) { seek = Some((step(ArrowRight), true)) }
             if k(ArrowUp) { p.volume += 5.0 }
             if k(ArrowDown) { p.volume -= 5.0 }
             if k(M) { cmd(&["cycle", "mute"]) }
@@ -282,7 +303,7 @@ impl App {
                 let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 let path = screenshot_path(&self.data_dir, &p.title, secs);
                 let _ = path.parent().map(std::fs::create_dir_all);
-                cmd(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
+                shot = Some(path);
             }
             if k(I) && focused.is_none() { p.stats = !p.stats }
             // mpv pauses on its own after a frame step.
@@ -441,7 +462,7 @@ impl App {
                 cmd(&["cycle", "mute"]);
             }
             // Volume slider next to the speaker.
-            let vbar = egui::Rect::from_min_size(pos2(vx + 36.0, y - 12.0), vec2(150.0, 24.0));
+            let vbar = egui::Rect::from_min_size(pos2(vx + 36.0, y - 12.0), vec2(volume_width(vx + 36.0, rect.right()), 24.0));
             let vr = ui.interact(vbar, vol_id, Sense::CLICK | Sense::DRAG);
             vr.widget_info(|| egui::WidgetInfo::slider(true, p.volume, "Volume"));
             // Not `dragged`: that waits for egui's click-or-drag decision, so a press did nothing until release or 6 px.
@@ -838,6 +859,11 @@ impl App {
         }
         if let Some((to, relative)) = seek
             && let Err(e) = p.player.seek(to, relative)
+        {
+            report(&mut self.error, e);
+        }
+        if let Some(path) = shot
+            && let Err(e) = p.player.screenshot(&path.to_string_lossy())
         {
             report(&mut self.error, e);
         }

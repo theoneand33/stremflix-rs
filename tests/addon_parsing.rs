@@ -267,6 +267,9 @@ fn stream_parsing_and_targets() {
     assert_eq!(parse_magnet_hash("magnet:?xt=urn:btih:MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43"), None);
     assert_eq!(parse_magnet_hash("magnet:?xt=urn:btih:MFRGGZDFMZTWQ2LKNNWG23TPOBYXE431"), None, "1 is not base32");
     assert_eq!((parse_magnet_hash(hash), parse_magnet_hash(b32)), (None, None), "a bare hash is not a magnet");
+    let name = |dn: &str| magnet_name(&format!("magnet:?xt=urn:btih:{hash}{dn}"));
+    assert_eq!(name("&dn=Big%20Buck+Bunny%0A%1B%5B31m").as_deref(), Some("Big Buck Bunny [31m"));
+    assert_eq!((name(""), name("&dn="), name("&dn=%0A")), (None, None, None));
     assert_eq!(parse_magnet_hash(&format!("magnet:?xt=urn:btih:{}", hash.to_uppercase())).as_deref(), Some(hash));
     let hybrid = format!("magnet:?xt=urn:btih:{hash}&xt=urn:btmh:1220{}", "ab".repeat(32));
     assert_eq!(parse_magnet_hash(&hybrid).as_deref(), Some(hash), "hybrid v1/v2 magnets keep the btih");

@@ -620,6 +620,15 @@ pub fn parse_magnet_hash(m: &str) -> Option<String> {
     Some(if last.len() == "urn:btih:".len() + 32 { data_encoding::BASE32.encode(&id.0) } else { id.as_string() })
 }
 
+/// The display name (`dn`) of a magnet link, sanitized; `None` without one.
+pub fn magnet_name(m: &str) -> Option<String> {
+    let u = Url::parse(m.trim()).ok()?;
+    let (_, name) = u.query_pairs().find(|(k, _)| k == "dn")?;
+    // One line: it becomes the player's title.
+    let name = sanitize_text(&name, MAX_TEXT).split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then_some(name)
+}
+
 /// Peer hints (`x.pe=host:port`) embedded in a magnet link.
 pub fn magnet_peers(m: &str) -> Vec<std::net::SocketAddr> {
     Url::parse(m)
