@@ -18,13 +18,14 @@ use stremflix_rs::library::{LibraryItem, is_media, scan};
 use eframe::glow;
 use stremflix_rs::profile;
 use stremflix_rs::player::{self, Asked, chapter_skips, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, prefer_lang, valid_langs, zoom_value};
+use stremflix_rs::stremio_account::{Account, Synced};
 use stremflix_rs::stremio_import::{self, Import};
 use stremflix_rs::torrent::{NetStats, Profile, SeedLimit, TorrentEngine, fmt_rate};
 use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{catalog::*, cli::*, episodes::*, geo::*, playback::*, posters::*, saved::*, streams::*, video::*};
+use app::{account::*, catalog::*, cli::*, episodes::*, geo::*, playback::*, posters::*, saved::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -116,10 +117,8 @@ enum Msg {
     Imported(Import),
     /// Stremio account email, and its auth key or the sign-in error.
     SignedIn(String, Result<String, String>),
-    /// Account auth key a sync ran with, and what it pulled or the error.
-    Synced(String, Result<Import, String>),
-    /// Account auth key an upload ran with, and its summary or the error.
-    Uploaded(String, Result<String, String>),
+    /// Account auth key a sync ran with, what the account holds now or the error, and whether the user asked for it.
+    Synced(String, Result<Synced, String>, bool),
     /// Library folder and its scanned media files.
     /// Folder, whether it was a rescan of a listed folder (dropped if the folder was removed meanwhile), items.
     Scanned(PathBuf, bool, Result<Vec<LibraryItem>, String>),
@@ -424,9 +423,8 @@ struct App {
     account: Option<String>,
     /// A sign-in or sync is running.
     account_busy: bool,
-    /// "Upload to account" was clicked and waits for confirmation.
-    confirm_upload: bool,
-    /// Result of the last upload.
+    auto_sync: AutoSync,
+    /// Result of the last sync.
     account_note: Option<String>,
     /// Addon whose details are shown in the Addons tab.
     addon_details: Option<String>,
@@ -605,7 +603,7 @@ impl App {
                 None => None,
             },
             account_busy: false,
-            confirm_upload: false,
+            auto_sync: AutoSync::default(),
             account_note: None,
             addon_details: None,
             torrent_dir: settings::TORRENT_DIR.get(&db)?,
@@ -728,11 +726,6 @@ impl App {
             Err(e) => report(&mut app.error, format!("proxy setting ignored: {e}")),
         }
         Ok(app)
-    }
-
-    /// Auth key of the signed-in Stremio account.
-    fn account_key(&self) -> Option<String> {
-        settings::STREMIO_AUTH.get(&self.db).ok().flatten()
     }
 
     fn spawn<F: Future<Output = anyhow::Result<Msg>> + Send + 'static>(&self, ctx: &egui::Context, f: F) {
@@ -1055,26 +1048,12 @@ impl App {
                 }
             }
             // Dropped if signed out (or into another account) while it ran.
-            Msg::Synced(key, imp) => {
-                if self.account_key().as_ref() == Some(&key) {
-                    // Only for the current key: a stale sync mustn't clear a newer sign-in's flag.
-                    self.account_busy = false;
-                    match imp {
-                        Ok(imp) => self.handle(ctx, Msg::Imported(imp)),
-                        Err(e) => report(&mut self.error, e),
-                    }
+            Msg::Synced(key, res, asked) => {
+                if self.account().is_some_and(|a| a.auth_key == key) {
+                    self.synced(ctx, res, asked);
                 }
             }
-            Msg::Uploaded(key, r) => {
-                if self.account_key().as_ref() == Some(&key) {
-                    self.account_busy = false;
-                    match r {
-                        Ok(note) => self.account_note = Some(note),
-                        Err(e) => report(&mut self.error, e),
-                    }
-                }
-            }
-            // A sync or import that was running when the profile was locked.
+            // An import that was running when the profile was locked.
             Msg::Imported(_) if self.locked() => {}
             Msg::Imported(imp) => {
                 if let Err(e) = imp.save(&self.db) {
@@ -1094,6 +1073,7 @@ impl App {
                     Err(e) => return report(&mut self.error, e),
                 };
                 let saved = self.db.transaction(|| {
+                    self.db.start_account()?;
                     settings::STREMIO_AUTH.set(&self.db, &Some(key))?;
                     settings::STREMIO_EMAIL.set(&self.db, &email)
                 });
@@ -1101,7 +1081,7 @@ impl App {
                     Ok(()) => {
                         self.account = Some(email);
                         self.login = Default::default();
-                        self.sync_account(ctx);
+                        self.sync_account(ctx, true);
                     }
                     Err(e) => report(&mut self.error, format!("saving sign-in: {e:#}")),
                 }
@@ -1253,6 +1233,7 @@ impl App {
             Ok(marked) => self.watched_keys.extend(marked),
             Err(e) => report(&mut self.error, format!("saving watched episodes: {e:#}")),
         }
+        self.merge_watched(series, videos);
     }
 
     /// Re-read Continue Watching, Watch It Again and the watched marks after any of them changed.
@@ -1293,7 +1274,10 @@ impl App {
             if !self.watched_keys.contains(&p.key) || self.recent.iter().any(|r| r.key == p.key) {
                 if let Some((series, next)) = next.filter(|(_, n)| !self.watched_keys.contains(&n.key)) {
                     match self.db.finish_episode(&p.key, &next, &series) {
-                        Ok(()) => self.reload_history(),
+                        Ok(()) => {
+                            self.reload_history();
+                            self.merge_open_series();
+                        }
                         Err(e) => report(&mut self.error, format!("saving next episode: {e:#}")),
                     }
                 } else {
@@ -1313,8 +1297,14 @@ impl App {
     }
 
     fn set_watched_many(&mut self, keys: &[String], on: bool) {
+        if on {
+            keys.iter().for_each(|k| self.remember_movie(k));
+        }
         match self.db.set_watched_many(keys, on) {
-            Ok(()) => self.reload_history(),
+            Ok(()) => {
+                self.reload_history();
+                self.merge_open_series();
+            }
             Err(e) => report(&mut self.error, format!("saving watched state: {e:#}")),
         }
     }
@@ -1426,6 +1416,7 @@ impl eframe::App for App {
         // Wake for the next check; with a player (or sleep timer) running, the 500 ms tick below is sooner.
         ctx.request_repaint_after(NOTIFY_EVERY.saturating_sub(self.notify_check.elapsed()));
         self.poll_player(ctx);
+        self.auto_sync(ctx);
         self.publish_media();
         // Hidden, `ui` doesn't run and mpv's frames aren't rendered, which stalls its core: play audio only meanwhile.
         // A minimized Wayland window is no different from one minimized by hand, so it keeps its video.
@@ -1567,6 +1558,7 @@ impl eframe::App for App {
         let _ = WINDOW.set(&self.db, &self.window);
         let _ = TAB.set(&self.db, &self.tab);
         self.stop_player();
+        self.sync_before_exit();
         let _ = self.db.end_session();
     }
 }
@@ -1644,7 +1636,7 @@ fn main() -> eframe::Result {
         app.media = media_controls(cc, app.tx.clone());
         app.build_rows(&cc.egui_ctx);
         app.fetch_recent_posters(&cc.egui_ctx);
-        app.sync_account(&cc.egui_ctx);
+        app.sync_account(&cc.egui_ctx, false);
         let client = app.client.clone();
         // A failed check (offline, rate limit) only logs: it shouldn't show as an error.
         app.spawn(&cc.egui_ctx, async move {
@@ -2623,7 +2615,7 @@ mod tests {
         assert_eq!(urls(&app), [u("ok")]);
         assert!(app.selected.is_none() && app.nav > nav, "an open title closes and in-flight replies are dropped");
         app.handle(&ctx, Msg::Installed(u("new"), m(""), None));
-        app.handle(&ctx, Msg::Imported(Import { addons: vec![(u("imported"), m(""))], progress: vec![], watched: vec![], bitfields: vec![], saved: vec![] }));
+        app.handle(&ctx, Msg::Imported(Import { addons: vec![(u("imported"), m(""))], ..Default::default() }));
         assert_eq!((urls(&app), app.db.addons().unwrap().len()), (vec![u("ok")], 2), "nothing installed while locked");
         // The lock is the profile's own and survives a restart; the default profile has neither it nor the addons.
         drop(app);

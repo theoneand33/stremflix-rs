@@ -40,6 +40,15 @@ impl<T> Setting<T> {
         db.set_setting(&self.key_at(suffix), &(self.encode)(v))
     }
 
+    pub fn clear_at(&self, db: &Db, suffix: &str) -> Result<()> {
+        db.remove_setting(&self.key_at(suffix))
+    }
+
+    /// Every valid member of the family: suffix and value.
+    pub fn all(&self, db: &Db) -> Result<Vec<(String, T)>> {
+        Ok(db.settings_under(&self.key_at(""))?.into_iter().filter_map(|(k, v)| Some((k, (self.decode)(&v)?))).collect())
+    }
+
     /// The settings-table key of family member `suffix`.
     pub fn key_at(&self, suffix: &str) -> String {
         format!("{}:{suffix}", self.key)
@@ -146,7 +155,19 @@ pub const STREMIO_EMAIL: Setting<String> = text("stremio_email");
 pub const EPISODE_SERIES: Setting<Option<String>> = Setting::new("series", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
 /// At `binge:<series key>`: the binge group the series last played from; `None` if none.
 pub const BINGE_GROUP: Setting<Option<String>> = Setting::new("binge", || None, |s| Some(Some(s.to_owned()).filter(|g| !g.is_empty())), |v| v.clone().unwrap_or_default());
-/// At `bitfield:<series key>`: episodes imported as watched from Stremio, until applied as local marks.
+/// Addon URLs the Stremio account held after the last sync: one missing there now was removed there.
+pub const ACCOUNT_ADDONS: Setting<Vec<String>> = keys("account_addons");
+/// When the addon order was last changed here (unix ms).
+pub const ADDONS_REORDERED: Setting<i64> = number!("addons_reordered", i64, 0);
+/// At `account_episodes:<series key>`: the watched-episodes bitfield the account held at the last sync.
+pub const ACCOUNT_EPISODES: Setting<Option<String>> = Setting::new("account_episodes", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
+/// At `episodes_base:<series key>`: the account's bitfield the local episode marks were last merged with.
+pub const EPISODES_BASE: Setting<Option<String>> = Setting::new("episodes_base", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
+/// At `episodes_upload:<series key>`: the bitfield to send, when the local marks differ from the account's.
+pub const EPISODES_UPLOAD: Setting<Option<String>> = Setting::new("episodes_upload", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
+/// At `title:<key>`: name and poster of a title with history here, to add it to the account.
+pub const HISTORY_TITLE: Setting<Option<(String, Option<String>)>> = Setting::new("title", || None, |s| serde_json::from_str(s).ok(), |v| serde_json::to_string(v).unwrap_or_default());
+/// At `bitfield:<series key>`: episodes imported as watched from a local Stremio, until applied as local marks.
 pub const WATCHED_BITFIELD: Setting<Option<String>> = Setting::new("bitfield", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
 
 /// Settings an export carries. Not secrets (`stremio_auth`), local paths, or `external_player` (a command to run).

@@ -45,6 +45,7 @@ cargo test
 | `STREMFLIX_RS_IPC` | mpv IPC endpoint. Default: `$TMPDIR/stremflix-rs-mpv.sock`, or `\\.\pipe\stremflix-rs-mpv` on Windows; with `STREMFLIX_RS_DATA` set, `<data>/mpv.sock` (pipe `stremflix-rs-mpv-<data path, non-alphanumerics hex-escaped>`) |
 | `STREMFLIX_RS_NO_DHT` | Disable the BitTorrent DHT (offline/CI) |
 | `STREMFLIX_RS_API` | Address of the [local API](API.md) for other apps. Default: `127.0.0.1:11471`; `off` disables it |
+| `STREMFLIX_RS_STREMIO_API` | Base URL of the Stremio account API, for testing against a local server. Default: `https://api.strem.io/api/` |
 
 ## Usage
 
@@ -120,7 +121,11 @@ Only the Linux Flatpak (Stremio 5) is tested against a real install; fixtures co
 
 ### Stremio account
 
-Settings → Stremio account signs in to api.strem.io and copies the account's addons, library (as saved titles), and watched titles, on sign-in, at startup, and with Sync. Sync is one-way: nothing is uploaded, already installed addons are kept, and deletions on the account aren't removed here. Addons and library titles you remove here, and titles or episodes you mark unwatched, stay that way after a sync or import. The auth key is stored in the local DB (owner-only on Linux and macOS); Sign out clears it there and tries to sign the key out on the server. Account progress needs the stream that was playing, which the account doesn't hold, so it isn't copied.
+Settings → Stremio account signs in to api.strem.io and keeps addons, library (saved titles), watched marks and resume points in sync with it, like Stremio's own apps. A sync uploads what changed here, then downloads the rest. It runs at startup, a few seconds after a change, every 5 minutes while playing and when playback ends, before quitting, and with Sync now.
+
+Where both sides changed the same title, the newer change wins, including removals. Addons added or removed on either side are added or removed on the other, in the order changed last; Stremio's protected addons can be removed here but stay on the account. Signing in merges both sides: what you removed here before that stays hidden here and is not removed from the account.
+
+The account doesn't hold streams, so a resume point from another device asks for a stream first (its play button picks one) and then starts at the saved position. Watched episodes are merged when the series' episode list loads. The auth key is stored in the local DB (owner-only on Linux and macOS); Sign out clears it there and tries to sign the key out on the server.
 
 ## Comparison with Stremio
 

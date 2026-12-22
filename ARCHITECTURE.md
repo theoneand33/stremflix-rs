@@ -14,9 +14,10 @@ src/player.rs   libmpv (FFI) in-process: OpenGL-rendered frames, observed proper
 src/torrent.rs  librqbit session + its HTTP streaming API on 127.0.0.1; releases run in the background, ordered before later streams
 src/tray.rs     Tray icon (Show/Hide, Play/Pause, Quit): ksni StatusNotifierItem over D-Bus on Linux (no GTK), tray-icon on Windows/macOS
 src/update.rs   Self-update: checks GitHub releases, picks this platform's asset, unpacks it with the system tar, swaps it in for the install
-src/stremio_import.rs  Reads a local Stremio's localStorage (WebKit SQLite or Chromium LevelDB via rusty-leveldb); Stremio account sync (api.strem.io)
+src/stremio_import.rs  Reads a local Stremio's localStorage (WebKit SQLite or Chromium LevelDB via rusty-leveldb); library items and watched-episode bitfields
+src/stremio_account.rs  Two-way sync with a Stremio account (api.strem.io)
 src/main.rs     The GUI binary: `App` state, the message loop (`handle`), `logic`/`ui`, startup
-src/app/        One file per GUI feature. Rules without egui: cli, catalog (rows, paging), episodes (watch order, new/upcoming,
+src/app/        One file per GUI feature. account decides when the Stremio account syncs. Rules without egui: cli, catalog (rows, paging), episodes (watch order, new/upcoming,
                 notified), playback (minimize pause, sleep timer, autoplay), posters (image cache), saved (Library sort/filter/selection),
                 streams (autoplay pick, headers, hash-matched subtitles), geo, video (mpv framebuffer). Pages as `impl App`:
                 home_page, discover_page, addons_page, library_page, settings_page, player_page, header, navigation, images
@@ -50,7 +51,9 @@ test-addon/     Std-only HTTP addon server (lib + bin). The bin can also seed vi
 - `fileIdx` is carried through saved progress as BEP 53 `&so=<idx>`.
 - Series: `meta.videos` gives the episode list and streams are requested with the episode id (`tt…:S:E`), so each episode resumes on its own. `behaviorHints.bingeGroup` marks streams from the same source, and the player autoplays the next episode from the same group. With autoplay on (and no loop), the next episode's streams and subtitles are fetched in the last 2 minutes, so it starts without waiting on addons.
 - Search uses the catalog `search` extra (`<base>/catalog/<type>/<id>/search=<query>.json`) and only targets catalogs whose required extras are satisfied.
-- Stremio account (`api.strem.io`): sync pulls `addonCollectionGet` and `datastoreGet` of `libraryItem`. Upload (Settings) sends `addonCollectionSet` with the local addon order as `{transportUrl, transportName, manifest, flags}` (account-only addons kept last, account flags kept) and `datastorePut` of only the changed `libraryItem`s with `_mtime` set to now. Account-only items are never deleted, and saved titles already on the account (even removed) are not touched; progress replaces the account's only when newer than its `lastWatched`.
+- Stremio account (`api.strem.io`): a sync reads `addonCollectionGet` and `datastoreGet` of `libraryItem`, uploads what is newer here, and saves the merged result. Library items are last-writer-wins: a local save, removal or watched mark is compared with the item's `_mtime`, a resume point with its `lastWatched`, and `datastorePut` sends only changed items with `_mtime` set to when the change was made. Removing a title sets `removed`; items are never deleted. Addons (`addonCollectionSet`, sent only when the list differs) are a three-way merge with the URLs the account held at the last sync (`account_addons` setting), because the account has one `lastModified` for the whole list; that time only decides whose order wins. The account's manifests are kept, since the local ones are lossy.
+- Watched episodes are a bitfield over the series' episode list, so they merge only where that list is known (`merge_episodes`): the account's field (`account_episodes:<series key>`) and the local marks against the field of the last merge (`episodes_base:`). A result the account lacks waits in `episodes_upload:` and is sent only while the account still holds the base; otherwise it is merged again first.
+- Removals and watched marks are settings (`db::Mark`: `unaddon:`, `unsaved:`, `unprogress:`, `watched:`, `unwatched:`) whose value is the unix time. `1` is a mark without a known time (from before times were kept, or before signing in): it keeps its effect here and never removes anything on the account.
 
 ## Untrusted addon output
 

@@ -3,40 +3,6 @@
 use crate::*;
 
 impl App {
-    /// Pull the signed-in Stremio account's addons and library into the local DB.
-    pub(crate) fn sync_account(&mut self, ctx: &egui::Context) {
-        // A locked profile keeps the addons it was locked with.
-        if self.account_busy || self.locked() {
-            return;
-        }
-        let Some(key) = self.account_key() else { return };
-        self.account_busy = true;
-        let client = self.client.clone();
-        self.spawn(ctx, async move {
-            let imp = stremio_import::pull(&client, &key).await.map_err(|e| format!("Stremio account sync: {e:#}"));
-            Ok(Msg::Synced(key, imp))
-        });
-    }
-
-    /// Push local addons and library to the signed-in Stremio account.
-    pub(crate) fn upload_account(&mut self, ctx: &egui::Context) {
-        if self.account_busy {
-            return;
-        }
-        let Some(key) = self.account_key() else { return };
-        let up = match stremio_import::Upload::read(&self.db) {
-            Ok(up) => up,
-            Err(e) => return report(&mut self.error, format!("reading library: {e:#}")),
-        };
-        (self.account_busy, self.account_note) = (true, None);
-        let client = self.client.clone();
-        self.spawn(ctx, async move {
-            let r = stremio_import::push(&client, &key, &up).await;
-            let r = r.map(|(a, l)| format!("Uploaded {a} addons and {l} changed library items.")).map_err(|e| format!("Stremio account upload: {e:#}"));
-            Ok(Msg::Uploaded(key, r))
-        });
-    }
-
     /// Profile switcher and the child-safe lock. True while the profile is locked: the rest of Settings stays hidden.
     pub(crate) fn ui_profile(&mut self, ui: &mut egui::Ui) -> bool {
         let shown = |p: &str| if p.is_empty() { "Default".to_string() } else { p.to_string() };
@@ -154,42 +120,29 @@ impl App {
                 ui.set_min_height(32.0);
                 ui.label(format!("Signed in as {email}"));
                 let busy = self.account_busy;
-                if ui.add_enabled_ui(!busy, |ui| primary_button(ui, "Sync")).inner.on_hover_text("Copy the account's addons and library here").clicked() {
-                    self.sync_account(&ctx);
-                }
-                if ui.add_enabled_ui(!busy, |ui| small_button(ui, "Upload to account")).inner.on_hover_text("Copy addons and library from here to the account").clicked() {
-                    self.confirm_upload = true;
+                if ui.add_enabled_ui(!busy, |ui| primary_button(ui, "Sync now")).inner.on_hover_text("Upload changes made here, then download the account's").clicked() {
+                    self.sync_account(&ctx, true);
                 }
                 if busy {
                     ui.spinner();
                 }
                 if small_button(ui, "Sign out").clicked() {
-                    let key = self.account_key().unwrap_or_default();
+                    let account = self.account();
                     let cleared = self.db.transaction(|| settings::STREMIO_AUTH.clear(&self.db).and_then(|()| settings::STREMIO_EMAIL.clear(&self.db)));
                     match cleared {
                         Ok(()) => {
                             // A running sync for this key is dropped when it ends.
-                            (self.account, self.account_busy, self.confirm_upload, self.account_note) = (None, false, false, None);
-                            let client = self.client.clone();
+                            (self.account, self.account_busy, self.account_note) = (None, false, None);
                             // Best effort: the key is already forgotten locally.
-                            self.rt.spawn(async move { stremio_import::logout(&client, &key).await.inspect_err(|e| stremflix_rs::elog!("Stremio sign-out: {e:#}")) });
+                            if let Some(account) = account {
+                                self.rt.spawn(async move { account.logout().await.inspect_err(|e| stremflix_rs::elog!("Stremio sign-out: {e:#}")) });
+                            }
                         }
                         Err(e) => report(&mut self.error, format!("signing out: {e:#}")),
                     }
                 }
             });
-            if self.confirm_upload {
-                caption(ui, "Overwrites the account's addon list with this order (addons only on the account are kept, last). Saved titles missing on the account are added (ones it has, even removed, stay as they are), and progress is updated only where it is newer there. Nothing is deleted.");
-                ui.horizontal(|ui| {
-                    if primary_button(ui, "Upload").clicked() {
-                        self.confirm_upload = false;
-                        self.upload_account(&ctx);
-                    }
-                    if small_button(ui, "Cancel").clicked() {
-                        self.confirm_upload = false;
-                    }
-                });
-            }
+            caption(ui, "Addons, library, watched marks and resume points sync by themselves, both ways. Where both sides changed, the newer change wins.");
             if let Some(note) = &self.account_note {
                 caption(ui, note);
             }
@@ -207,14 +160,14 @@ impl App {
                     ui.spinner();
                 }
             });
-            caption(ui, "Copies your addons, library and watched titles from api.strem.io. Settings can upload them back after signing in.");
+            caption(ui, "Merges your addons, library, watched marks and resume points with the account, then keeps both in sync.");
             let email = self.login.0.trim().to_string();
             if go && !email.is_empty() && !self.login.1.is_empty() {
                 // Not kept after use, even if signing in fails.
                 let (client, password) = (self.client.clone(), std::mem::take(&mut self.login.1));
                 self.account_busy = true;
                 self.spawn(&ctx, async move {
-                    let key = stremio_import::login(&client, &email, &password).await.map_err(|e| format!("Stremio sign-in: {e:#}"));
+                    let key = Account::login(&client, &account_api(), &email, &password).await.map_err(|e| format!("Stremio sign-in: {e:#}"));
                     Ok(Msg::SignedIn(email, key))
                 });
             }

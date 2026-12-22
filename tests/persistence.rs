@@ -154,7 +154,7 @@ fn custom_lists() {
     db.set_many_in_list(b, &[movie.clone(), show.clone()], true).unwrap();
     db.remove_saved_titles(&[movie.key.clone(), show.key.clone()]).unwrap();
     assert!(db.saved_titles().unwrap().is_empty() && db.lists().unwrap()[1].keys.is_empty());
-    assert_eq!(db.setting("unsaved:series:tt2").unwrap().as_deref(), Some("1"), "a sync must not bring it back");
+    assert!(db.setting("unsaved:series:tt2").unwrap().is_some(), "an import must not bring it back");
     // Unsaving removes the title from every list.
     db.set_in_list(a, &movie, true).unwrap();
     db.remove_saved_title("movie:tt1").unwrap();

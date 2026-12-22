@@ -12,5 +12,6 @@ pub mod profile;
 pub mod settings;
 pub mod torrent;
 pub mod tray;
+pub mod stremio_account;
 pub mod stremio_import;
 pub mod update;

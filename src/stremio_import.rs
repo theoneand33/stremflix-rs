@@ -1,5 +1,5 @@
 //! Import addons, library titles, watch progress and watched titles from a local Stremio installation
-//! or (via [`from_account`]) a Stremio account.
+//! or (via [`crate::stremio_account`]) a Stremio account.
 //!
 //! Stremio 5 (stremio-web + stremio-core) keeps its state as JSON in the webview's localStorage
 //! under the keys `profile` (addons), `library`/`library_recent` (titles + progress) and `streams`
@@ -7,7 +7,7 @@
 //! Chromium (Windows WebView2, Stremio 4's QtWebEngine) as a LevelDB. Both are read from a copy,
 //! so a running Stremio is never locked or modified.
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde::Deserialize;
 use crate::{key, settings};
@@ -18,14 +18,16 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use walkdir::WalkDir;
 
-use crate::addon::{AddonClient, Manifest, Stream, Video, addon_base, parse_manifest, safe_http_url, sanitize_text, valid_id};
-use crate::db::{Db, Progress, SavedTitle, Watched};
+use crate::addon::{Manifest, Stream, Video, addon_base, parse_manifest, safe_http_url, sanitize_text, valid_id};
+use crate::db::{Db, Mark, Progress, SavedTitle, Watched};
 
 #[derive(Debug, Default)]
 pub struct Import {
     pub addons: Vec<(String, Manifest)>,
     /// Progress and when it was last watched (ISO 8601).
     pub progress: Vec<(Progress, String)>,
+    /// Progress key of an episode and its series id.
+    pub series: Vec<(String, String)>,
     pub watched: Vec<(Watched, String)>,
     /// Series key (`<type>:<id>`) and its raw watched-episodes bitfield, mapped to episodes once their list loads.
     pub bitfields: Vec<(String, String)>,
@@ -36,23 +38,28 @@ pub struct Import {
 impl Import {
     /// Save into the app DB. Already installed addons are kept as they are.
     pub fn save(&self, db: &Db) -> Result<()> {
+        db.touch();
         db.transaction(|| self.save_rows(db))
     }
 
-    fn save_rows(&self, db: &Db) -> Result<()> {
+    /// [`Import::save`] inside the caller's transaction.
+    pub(crate) fn save_rows(&self, db: &Db) -> Result<()> {
         let have: Vec<String> = db.addons()?.into_iter().map(|(u, _)| u).collect();
         for (u, m) in self.addons.iter().filter(|(u, _)| !have.contains(u)) {
-            if db.setting(&format!("unaddon:{u}"))?.is_none() {
-                db.add_addon(u, m)?;
+            if db.setting(&Mark::Unaddon.key(u))?.is_none() {
+                db.import_addon(u, m)?;
             }
         }
         for (p, at) in &self.progress {
             db.import_progress(p, at)?;
         }
+        for (key, series) in &self.series {
+            settings::EPISODE_SERIES.set_at(db, key, &Some(series.clone()))?;
+        }
         // Titles unwatched or removed here stay that way.
-        let kept = |kind: &str, key: &str| db.setting(&format!("{kind}:{key}")).map(|v| v.is_none());
+        let kept = |mark: Mark, key: &str| db.setting(&mark.key(key)).map(|v| v.is_none());
         for (w, at) in &self.watched {
-            if kept("unwatched", &w.key)? {
+            if kept(Mark::Unwatched, &w.key)? {
                 db.save_watched(w, at)?;
             }
         }
@@ -61,7 +68,7 @@ impl Import {
             settings::WATCHED_BITFIELD.set_at(db, key, &Some(field.clone()))?;
         }
         for (t, at) in &self.saved {
-            if kept("unsaved", &t.key)? {
+            if kept(Mark::Unsaved, &t.key)? {
                 db.import_saved_title(t, at)?;
             }
         }
@@ -300,14 +307,35 @@ pub fn apply_watched(db: &Db, kind: &str, id: &str, videos: &[Video]) -> Result<
     db.apply_watched_bitfield(&series, &keys)
 }
 
-/// Ids of `videos` marked watched in a stremio-core bitfield. Like stremio-core, bits follow the videos
-/// sorted by (season, episode) with specials (season 0) last, then unnumbered videos by release date,
-/// re-aligned on the anchor; an unknown anchor marks nothing.
-pub fn watched_videos(field: &str, videos: &[Video]) -> Vec<String> {
-    let Some((anchor, len, bits)) = decode_bitfield(field) else { return Vec::new() };
+/// `videos` in the order of a bitfield's bits. Like stremio-core: by (season, episode) with specials (season 0) last,
+/// then unnumbered videos by release date.
+pub(crate) fn ordered_videos(videos: &[Video]) -> Vec<&Video> {
     let mut ids: Vec<&Video> = videos.iter().collect();
     ids.sort_by_key(|v| (v.season.zip(v.episode).map(|(s, e)| (s == 0, s, e)).ok_or(()), v.released.is_none(), v.released.as_deref()));
     ids.dedup_by(|a, b| a.id == b.id);
+    ids
+}
+
+/// The stremio-core bitfield string of the `videos` that are `watched`, anchored on the last of them; `None` without videos.
+pub fn encode_bitfield(videos: &[Video], watched: impl Fn(&Video) -> bool) -> Option<String> {
+    use std::io::Write;
+    let ids = ordered_videos(videos);
+    let mut bits = vec![0u8; ids.len().div_ceil(8)];
+    let mut last = 0;
+    for (i, _) in ids.iter().enumerate().filter(|(_, v)| watched(v)) {
+        bits[i / 8] |= 1 << (i % 8);
+        last = i;
+    }
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&bits).ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(z.finish().ok()?);
+    Some(format!("{}:{}:{b64}", ids.get(last)?.id, last + 1))
+}
+
+/// Ids of `videos` marked watched in a stremio-core bitfield, re-aligned on its anchor; an unknown anchor marks nothing.
+pub fn watched_videos(field: &str, videos: &[Video]) -> Vec<String> {
+    let Some((anchor, len, bits)) = decode_bitfield(field) else { return Vec::new() };
+    let ids = ordered_videos(videos);
     let Some(at) = ids.iter().position(|v| v.id == anchor) else { return Vec::new() };
     // Bit `i + offset` of the stored field is video `i` now (episodes may have been added since).
     let offset = len as isize - at as isize - 1;
@@ -367,15 +395,19 @@ pub fn parse(kv: &HashMap<String, String>) -> Result<Import> {
             imp.saved.push((SavedTitle { key: key.clone(), title: title.clone(), kind: it.kind.clone(), poster: poster.clone(), year: None, rating: None, last_watched: None }, added));
         }
         let video = s.video_id.clone().unwrap_or(it.id.clone());
-        if s.time_offset > 0
-            && let Some(source) = streams.get(&(it.id.clone(), video.clone()))
-            && valid_id(&video)
-        {
+        if s.time_offset > 0 && valid_id(&video) {
+            // `<type>:<video id>` like local progress, so a series' episode resumes on its own.
+            let progress_key = key::item(&it.kind, &video);
+            if video != it.id {
+                imp.series.push((progress_key.clone(), it.id.clone()));
+            }
+            // `<series id>:<season>:<episode>`, for the title of an episode.
+            let numbers = video.strip_prefix(&it.id).and_then(|v| v.strip_prefix(':')).and_then(|v| v.split_once(':'));
             let p = Progress {
-                // `<type>:<video id>` like local progress, so a series' episode resumes on its own.
-                key: key::item(&it.kind, &video),
-                title: title.clone(),
-                source: source.clone(),
+                key: progress_key,
+                title: numbers.map_or(title.clone(), |(s, e)| format!("{title} S{s}E{e}")),
+                // Without its stream (an account never has it) it still resumes, once a stream is picked.
+                source: streams.get(&(it.id.clone(), video)).cloned().unwrap_or_default(),
                 position: s.time_offset as f64 / 1000.0,
                 duration: s.duration as f64 / 1000.0,
                 poster: poster.clone(),
@@ -392,210 +424,4 @@ pub fn parse(kv: &HashMap<String, String>) -> Result<Import> {
         }
     }
     Ok(imp)
-}
-
-/// Build an import from Stremio account API results: `addonCollectionGet` and `datastoreGet` of `libraryItem`.
-/// Shaped like localStorage and parsed by [`parse`], so it gets the same validation.
-pub fn from_account(addons: &Value, library: &Value) -> Result<Import> {
-    // An unexpected shape must fail, not sync as empty.
-    if !addons["addons"].is_array() || !library.is_array() {
-        bail!("Stremio API: unexpected addon or library response");
-    }
-    let list = library.as_array().into_iter().flatten();
-    let items: serde_json::Map<String, Value> = list.filter_map(|it| Some((it["_id"].as_str()?.to_string(), it.clone()))).collect();
-    if items.is_empty() && library.as_array().is_some_and(|l| !l.is_empty()) {
-        bail!("Stremio API: unexpected library item shape");
-    }
-    let kv = HashMap::from([
-        ("profile".to_string(), serde_json::json!({ "addons": addons["addons"] }).to_string()),
-        ("library".to_string(), serde_json::json!({ "items": items }).to_string()),
-    ]);
-    parse(&kv)
-}
-
-/// Local state to upload to a Stremio account, read from the DB before the requests run.
-#[derive(Debug, Default)]
-pub struct Upload {
-    pub addons: Vec<(String, Manifest)>,
-    pub saved: Vec<SavedTitle>,
-    /// Resume points and when each was saved (ISO 8601).
-    pub progress: Vec<(Progress, String)>,
-    /// Keys marked watched here or imported (see [`Db::watched_keys`]).
-    pub watched: std::collections::HashSet<String>,
-    /// `_mtime` of every changed item (ISO 8601).
-    pub now: String,
-}
-
-impl Upload {
-    pub fn read(db: &Db) -> Result<Self> {
-        let (addons, saved, progress) = (db.addons()?, db.saved_titles()?, db.progress_times()?);
-        Ok(Upload { addons, saved, progress, watched: db.watched_keys()?, now: db.now_iso()? })
-    }
-}
-
-/// `addons` for `addonCollectionSet`: local addons in local order as `{transportUrl, transportName, manifest, flags}`,
-/// then the account's addons missing here, unchanged (they are never deleted). A local addon keeps the
-/// account's flags and manifest as is; local fields only fill keys the account lacks (new addons).
-pub fn addon_collection(local: &[(String, Manifest)], remote: &Value) -> Result<Vec<Value>> {
-    let remote = remote["addons"].as_array().context("Stremio API: unexpected addon response")?;
-    let find = |u: &str| remote.iter().find(|a| a["transportUrl"] == u);
-    let mut out = Vec::new();
-    for (url, m) in local {
-        let old = find(url);
-        let mut manifest = old.map(|a| a["manifest"].clone()).filter(Value::is_object).unwrap_or_else(|| serde_json::json!({}));
-        // The account's manifest wins: the local one is lossy, so it only fills keys the account lacks.
-        if let (Some(o), Value::Object(l)) = (manifest.as_object_mut(), serde_json::to_value(m)?) {
-            for (k, v) in l.into_iter().filter(|(_, v)| !v.is_null()) {
-                o.entry(k).or_insert(v);
-            }
-        }
-        let flags = old.map(|a| a["flags"].clone()).filter(Value::is_object);
-        out.push(serde_json::json!({
-            "transportUrl": url, "transportName": "", "manifest": manifest,
-            "flags": flags.unwrap_or_else(|| serde_json::json!({"official": false, "protected": false})),
-        }));
-    }
-    let is_local = |a: &Value| local.iter().any(|(u, _)| a["transportUrl"] == u.as_str());
-    out.extend(remote.iter().filter(|a| !is_local(a)).cloned());
-    Ok(out)
-}
-
-/// A new history-only `libraryItem` in stremio-core's full shape, which its clients need to read it.
-fn new_item(kind: &str, id: &str, name: &str, poster: &Option<String>, now: &str) -> Value {
-    serde_json::json!({
-        "_id": id, "name": name, "type": kind, "poster": poster, "posterShape": "poster",
-        "removed": true, "temp": true, "_ctime": now, "_mtime": now,
-        "state": {"lastWatched": null, "timeWatched": 0, "timeOffset": 0, "overallTimeWatched": 0, "timesWatched": 0,
-                  "flaggedWatched": 0, "duration": 0, "video_id": null, "watched": null, "noNotif": false},
-        "behaviorHints": {"defaultVideoId": null, "featuredVideoId": null, "hasScheduledVideos": false},
-    })
-}
-
-/// `changes` for `datastorePut` on `libraryItem`: only items that differ from the account's `remote` items,
-/// each with `_mtime` = `now`. Account-only items aren't sent, so nothing is deleted there.
-/// Progress newer than the account's `lastWatched` wins; saved titles missing on the account are added (ones already there, even removed, are left alone); movies watched here are flagged.
-/// shortcut: episodes watched here aren't written to the series' `watched` bitfield; upgrade when one is built locally.
-pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
-    let mut items: std::collections::BTreeMap<String, Value> = remote
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|it| it["state"].is_object())
-        .filter_map(|it| Some((key::item(it["type"].as_str()?, it["_id"].as_str()?), it.clone())))
-        .collect();
-    let mut changed = std::collections::BTreeSet::new();
-    for t in &up.saved {
-        let Some(id) = key::id_of(&t.key, &t.kind) else { continue };
-        if items.contains_key(&t.key) {
-            continue;
-        }
-        let mut it = new_item(&t.kind, id, &t.title, &t.poster, &up.now);
-        (it["removed"], it["temp"]) = (false.into(), false.into());
-        items.insert(t.key.clone(), it);
-        changed.insert(t.key.clone());
-    }
-    for (p, at) in &up.progress {
-        // The title it belongs to: an episode's key is `<series key>:<season>:<episode>`.
-        // Longest prefix of the progress key (cut at a `:`) that is a title.
-        let known = p.key.match_indices(':').map(|(i, _)| &p.key[..i]).chain([p.key.as_str()]).rfind(|k| items.contains_key(*k)).map(String::from);
-        let key = match known {
-            Some(k) => k,
-            // An episode's progress title is the episode's, so only movies are added from progress.
-            None => match key::id_of(&p.key, "movie").filter(|id| valid_id(id)) {
-                Some(id) => {
-                    items.insert(p.key.clone(), new_item("movie", id, &p.title, &p.poster, &up.now));
-                    p.key.clone()
-                }
-                None => continue,
-            },
-        };
-        let it = items.get_mut(&key).expect("found or inserted above");
-        let Some(video) = key::id_of(&p.key, it["type"].as_str().unwrap_or_default()) else { continue };
-        let video = video.to_string();
-        let s = &mut it["state"];
-        if p.position <= 0.0 || s["lastWatched"].as_str().is_some_and(|l| l >= at.as_str()) {
-            continue;
-        }
-        s["timeOffset"] = ((p.position * 1000.0) as u64).into();
-        s["duration"] = ((p.duration * 1000.0) as u64).into();
-        s["lastWatched"] = at.as_str().into();
-        s["video_id"] = video.into();
-        changed.insert(key);
-    }
-    for k in up.watched.iter().filter(|k| key::id_of(k, "movie").is_some()) {
-        let Some(s) = items.get_mut(k).map(|it| &mut it["state"]) else { continue };
-        if s["flaggedWatched"].as_u64().unwrap_or(0) == 0 && s["timesWatched"].as_u64().unwrap_or(0) == 0 {
-            (s["flaggedWatched"], s["timesWatched"]) = (1.into(), 1.into());
-            changed.insert(k.clone());
-        }
-    }
-    changed
-        .into_iter()
-        .filter_map(|k| items.remove(&k))
-        .map(|mut it| {
-            it["_mtime"] = up.now.as_str().into();
-            it
-        })
-        .collect()
-}
-
-// ---------- Stremio account (api.strem.io) ----------
-
-const STREMIO_API: &str = "https://api.strem.io/api/";
-const MAX_API_BODY: usize = 64 * 1024 * 1024;
-
-/// `result` of a Stremio API response body, or an error with its (sanitized) message.
-pub fn api_result(body: &[u8]) -> Result<Value> {
-    let mut v: Value = serde_json::from_slice(body).context("Stremio API: invalid response")?;
-    if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
-        bail!("Stremio API: {}", sanitize_text(e["message"].as_str().unwrap_or("request failed"), 200));
-    }
-    v.get_mut("result").map(Value::take).filter(|r| !r.is_null()).context("Stremio API: no result")
-}
-
-/// POST `body` to Stremio API `method`; its `result`, or its `error` message. Errors come back as JSON whatever the status.
-async fn api(client: &AddonClient, method: &str, body: Value) -> Result<Value> {
-    // A whole library takes longer than the client's 15 s default.
-    let (status, out) = client.post_json(&format!("{STREMIO_API}{method}"), &body, std::time::Duration::from_secs(120), MAX_API_BODY).await.context("Stremio API")?;
-    api_result(&out).with_context(|| format!("HTTP {status}"))
-}
-
-fn addon_collection_get(auth_key: &str, update: bool) -> Value {
-    serde_json::json!({"type": "AddonCollectionGet", "authKey": auth_key, "update": update})
-}
-
-fn library_get(auth_key: &str) -> Value {
-    serde_json::json!({"authKey": auth_key, "collection": "libraryItem", "ids": [], "all": true})
-}
-
-/// Sign in to a Stremio account; returns its auth key.
-pub async fn login(client: &AddonClient, email: &str, password: &str) -> Result<String> {
-    let r = api(client, "login", serde_json::json!({"type": "Login", "email": email, "password": password, "facebook": false})).await?;
-    r["authKey"].as_str().filter(|k| !k.is_empty()).map(String::from).context("Stremio API: no auth key")
-}
-
-pub async fn logout(client: &AddonClient, auth_key: &str) -> Result<()> {
-    api(client, "logout", serde_json::json!({"type": "Logout", "authKey": auth_key})).await.map(drop)
-}
-
-/// The account's addons and library, validated like a local Stremio import.
-pub async fn pull(client: &AddonClient, auth_key: &str) -> Result<Import> {
-    let addons = api(client, "addonCollectionGet", addon_collection_get(auth_key, true)).await?;
-    let library = api(client, "datastoreGet", library_get(auth_key)).await?;
-    from_account(&addons, &library)
-}
-
-/// Upload `up` to the account: its addon list becomes the local one (account-only addons kept at the end),
-/// and changed library items are put. Returns the number of addons and library items sent.
-pub async fn push(client: &AddonClient, auth_key: &str, up: &Upload) -> Result<(usize, usize)> {
-    let remote = api(client, "addonCollectionGet", addon_collection_get(auth_key, false)).await?;
-    let library = api(client, "datastoreGet", library_get(auth_key)).await?;
-    ensure!(library.is_array(), "Stremio API: unexpected library response");
-    let addons = addon_collection(&up.addons, &remote)?;
-    let changes = library_changes(up, &library);
-    api(client, "addonCollectionSet", serde_json::json!({"type": "AddonCollectionSet", "authKey": auth_key, "addons": addons})).await?;
-    if !changes.is_empty() {
-        api(client, "datastorePut", serde_json::json!({"authKey": auth_key, "collection": "libraryItem", "changes": changes})).await?;
-    }
-    Ok((addons.len(), changes.len()))
 }

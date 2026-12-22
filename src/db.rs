@@ -2,6 +2,8 @@
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::addon::{Manifest, MetaPreview, addon_base, parse_magnet_hash, parse_manifest, safe_http_url, sanitize_text, valid_id};
@@ -26,23 +28,60 @@ pub struct QueuedDownload {
 const EXPORT_FORMAT: &str = "stremflix-rs-export";
 pub const MAX_IMPORT_BYTES: u64 = 16 << 20;
 
-/// Keep web URLs, magnets and unstarted series episodes, never local paths.
+/// Keep web URLs, magnets and addon titles without a stream yet, never local paths.
 fn resumable_source(key: &str, source: &str) -> bool {
     if source.is_empty() {
-        return key::id_of(key, "series").is_some_and(valid_id);
+        return key::addon_item(key).is_some_and(|(_, id)| valid_id(id));
     }
     key::split(key).is_none_or(|(k, _)| k != key::FILE) && (safe_http_url(source).is_some() || parse_magnet_hash(source).is_some())
 }
 
+/// What the user did last to a title or addon, remembered in the settings table at `<mark>:<key>` with the unix
+/// time it happened. `1` means the time is unknown: marks from before times were kept, or from before signing in.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    /// Addon removed, by transport URL.
+    Unaddon,
+    /// Title removed from the library.
+    Unsaved,
+    /// Resume point removed or finished.
+    Unprogress,
+    /// Movie or episode marked watched.
+    Watched,
+    Unwatched,
+}
+
+impl Mark {
+    fn family(self) -> &'static str {
+        match self {
+            Mark::Unaddon => "unaddon",
+            Mark::Unsaved => "unsaved",
+            Mark::Unprogress => "unprogress",
+            Mark::Watched => "watched",
+            Mark::Unwatched => "unwatched",
+        }
+    }
+
+    pub fn key(self, key: &str) -> String {
+        format!("{}:{key}", self.family())
+    }
+}
+
+/// Marked keys and when (unix ms); `None` when the time is unknown.
+pub type Marks = HashMap<String, Option<i64>>;
+
 pub struct Db {
     conn: Connection,
+    /// See [`Db::take_changed`].
+    changed: Cell<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Progress {
     pub key: String,
     pub title: String,
-    /// What to reopen: http URL, magnet, or local file path. Empty for an episode awaiting stream selection.
+    /// What to reopen: http URL, magnet, or local file path. Empty until a stream is picked here
+    /// (the next episode, or a resume point from the Stremio account).
     pub source: String,
     pub position: f64,
     pub duration: f64,
@@ -180,7 +219,17 @@ impl Db {
                 conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col}"), [])?;
             }
         }
-        Ok(Self { conn })
+        Ok(Self { conn, changed: Cell::new(false) })
+    }
+
+    /// Whether the user changed anything a Stremio account holds (addons, library, progress, watched) since the last call.
+    pub fn take_changed(&self) -> bool {
+        self.changed.take()
+    }
+
+    /// Note a change for [`Db::take_changed`].
+    pub(crate) fn touch(&self) {
+        self.changed.set(true);
     }
 
     /// Run `f` in one transaction: all of it is saved, or none (and one fsync instead of many).
@@ -193,7 +242,13 @@ impl Db {
 
     /// Also lets Stremio imports add it again (see [`Db::remove_addon`]).
     pub fn add_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
-        self.conn.execute("DELETE FROM settings WHERE key = ?1", [format!("unaddon:{transport_url}")])?;
+        self.clear_mark(Mark::Unaddon, transport_url)?;
+        self.touch();
+        self.import_addon(transport_url, manifest)
+    }
+
+    /// An addon from an import: not a change made here.
+    pub fn import_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
         self.conn.execute(
             // A reinstall keeps its priority; a new addon goes last.
             "INSERT INTO addons (transport_url, manifest, position) VALUES (?1, ?2, (SELECT coalesce(max(position), 0) + 1 FROM addons))
@@ -203,22 +258,94 @@ impl Db {
         Ok(())
     }
 
-    /// Remembered (`unaddon:<url>`), so an account sync or import doesn't reinstall it.
+    /// Remembered ([`Mark::Unaddon`]), so an import doesn't reinstall it and an account sync removes it there.
     pub fn remove_addon(&self, transport_url: &str) -> Result<()> {
+        self.touch();
         self.transaction(|| {
-            self.conn.execute("DELETE FROM addons WHERE transport_url = ?1", [transport_url])?;
-            self.set_setting(&format!("unaddon:{transport_url}"), "1")
+            self.drop_addon(transport_url)?;
+            self.mark(Mark::Unaddon, transport_url)
         })
+    }
+
+    /// Uninstall without remembering it, for an addon removed on the account.
+    pub fn drop_addon(&self, transport_url: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM addons WHERE transport_url = ?1", [transport_url])?;
+        Ok(())
     }
 
     /// Store `urls` (installed addon transport URLs) as the addon priority order, first = highest.
     pub fn reorder_addons(&self, urls: &[String]) -> Result<()> {
+        self.touch();
         self.transaction(|| {
-            for (i, u) in urls.iter().enumerate() {
-                self.conn.execute("UPDATE addons SET position = ?2 WHERE transport_url = ?1", params![u, i as i64])?;
-            }
-            Ok(())
+            self.set_addon_positions(urls)?;
+            crate::settings::ADDONS_REORDERED.set(self, &self.now_ms()?)
         })
+    }
+
+    /// [`Db::reorder_addons`] for an order that comes from the account: not a change made here.
+    pub fn set_addon_positions(&self, urls: &[String]) -> Result<()> {
+        for (i, u) in urls.iter().enumerate() {
+            self.conn.execute("UPDATE addons SET position = ?2 WHERE transport_url = ?1", params![u, i as i64])?;
+        }
+        Ok(())
+    }
+
+    /// When each addon was installed (unix ms).
+    pub fn addon_times(&self) -> Result<HashMap<String, i64>> {
+        self.times("SELECT transport_url, installed_at FROM addons")
+    }
+
+    /// When each title was saved (unix ms).
+    pub fn saved_times(&self) -> Result<HashMap<String, i64>> {
+        self.times("SELECT key, saved_at FROM saved_titles")
+    }
+
+    /// When each title of the Watch It Again row was last watched (unix ms).
+    pub fn watched_times(&self) -> Result<HashMap<String, i64>> {
+        self.times("SELECT key, watched_at FROM watched")
+    }
+
+    /// Keys and unix ms of `sql`'s rows (key, unix seconds).
+    fn times(&self, sql: &str) -> Result<HashMap<String, i64>> {
+        let mut st = self.conn.prepare(sql)?;
+        Ok(st.query_map([], |r| Ok((r.get(0)?, ms(r.get(1)?))))?.filter_map(logged).collect())
+    }
+
+    /// All marks of one kind.
+    pub fn marks(&self, mark: Mark) -> Result<Marks> {
+        let at = |v: String| v.parse::<f64>().ok().filter(|at| *at > 1.0).map(ms);
+        Ok(self.settings_under(&mark.key(""))?.into_iter().map(|(k, v)| (k, at(v))).collect())
+    }
+
+    /// Mark `key` now.
+    fn mark(&self, mark: Mark, key: &str) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, CAST(unixepoch('subsec') AS TEXT))", [mark.key(key)])?;
+        Ok(())
+    }
+
+    /// Mark `key` as of unix ms `at`.
+    pub fn mark_at(&self, mark: Mark, key: &str, at: i64) -> Result<()> {
+        self.set_setting(&mark.key(key), &(at as f64 / 1000.0).to_string())
+    }
+
+    pub fn clear_mark(&self, mark: Mark, key: &str) -> Result<()> {
+        self.remove_setting(&mark.key(key))
+    }
+
+    /// Forget when things were removed or marked and what the last account held, so signing in merges both sides
+    /// and deletes nothing on the account.
+    pub fn start_account(&self) -> Result<()> {
+        for m in [Mark::Unaddon, Mark::Unsaved, Mark::Watched, Mark::Unwatched] {
+            let prefix = m.key("");
+            self.conn.execute("UPDATE settings SET value = '1' WHERE substr(key, 1, length(?1)) = ?1", [prefix])?;
+        }
+        use crate::settings::{ACCOUNT_ADDONS, ACCOUNT_EPISODES, EPISODES_BASE};
+        ACCOUNT_ADDONS.clear(self)?;
+        for f in [&ACCOUNT_EPISODES, &EPISODES_BASE] {
+            let prefix = f.key_at("");
+            self.conn.execute("DELETE FROM settings WHERE substr(key, 1, length(?1)) = ?1", [prefix])?;
+        }
+        Ok(())
     }
 
     /// Installed addons in priority order; stored manifests are re-validated and corrupt rows skipped.
@@ -289,9 +416,10 @@ impl Db {
     /// Re-adding a saved title keeps its original `saved_at`, so the library order is stable.
     /// It also lets Stremio imports add it again (see [`Db::remove_saved_title`]).
     pub fn add_saved_title(&self, t: &SavedTitle) -> Result<()> {
-        self.conn.execute("DELETE FROM settings WHERE key = ?1", [format!("unsaved:{}", t.key)])?;
+        self.clear_mark(Mark::Unsaved, &t.key)?;
+        self.touch();
         self.conn.execute(
-            "INSERT INTO saved_titles (key, title, kind, poster, year, rating) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO saved_titles (key, title, kind, poster, year, rating, saved_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch('subsec'))
              ON CONFLICT(key) DO UPDATE SET title = excluded.title, poster = coalesce(excluded.poster, poster),
                  year = coalesce(excluded.year, year), rating = coalesce(excluded.rating, rating)",
             params![t.key, t.title, t.kind, t.poster, t.year, t.rating],
@@ -318,20 +446,28 @@ impl Db {
         Ok(())
     }
 
-    /// Remembered (`unsaved:<key>`), so an account sync or import doesn't bring it back.
+    /// Remembered ([`Mark::Unsaved`]), so an import doesn't bring it back and an account sync removes it there.
     pub fn remove_saved_title(&self, key: &str) -> Result<()> {
         self.remove_saved_titles(&[key.to_string()])
     }
 
     /// [`Db::remove_saved_title`] for many keys, in one transaction.
     pub fn remove_saved_titles(&self, keys: &[String]) -> Result<()> {
+        self.touch();
         self.transaction(|| {
             keys.iter().try_for_each(|key| {
-                self.conn.execute("DELETE FROM saved_titles WHERE key = ?1", [key])?;
-                self.conn.execute("DELETE FROM list_items WHERE title_key = ?1", [key])?;
-                self.set_setting(&format!("unsaved:{key}"), "1")
+                self.drop_saved_title(key, i64::MAX)?;
+                self.mark(Mark::Unsaved, key)
             })
         })
+    }
+
+    /// Remove a title saved at or before unix ms `until`, without remembering it: for one removed on the account.
+    pub fn drop_saved_title(&self, key: &str, until: i64) -> Result<()> {
+        if self.conn.execute("DELETE FROM saved_titles WHERE key = ?1 AND round(saved_at * 1000) <= ?2", params![key, until])? > 0 {
+            self.conn.execute("DELETE FROM list_items WHERE title_key = ?1", [key])?;
+        }
+        Ok(())
     }
 
     /// Saved titles, newest first; rows with a malformed key or type are skipped.
@@ -494,7 +630,7 @@ impl Db {
             Ok(self.conn.prepare(sql)?.query_map([], f)?.collect::<rusqlite::Result<_>>()?)
         };
         let addons: Vec<Value> = self.addons()?.into_iter().map(|(url, m)| json!({"url": url, "manifest": m})).collect();
-        let saved = rows("SELECT key, title, kind, poster, saved_at FROM saved_titles ORDER BY saved_at, rowid", |r| {
+        let saved = rows("SELECT key, title, kind, poster, CAST(saved_at AS INTEGER) FROM saved_titles ORDER BY saved_at, rowid", |r| {
             Ok(json!({"key": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "poster": r.get::<_, Option<String>>(3)?, "saved_at": r.get::<_, i64>(4)?}))
         })?;
         // Same rule as import: local-file rows (download resume points, `file:` keys) are left out.
@@ -588,6 +724,7 @@ impl Db {
             }
             Ok(())
         })?;
+        self.touch();
         let merged = addons + saved + progress + watched;
         Ok(format!("Imported {addons} addons, {saved} saved titles, {progress} progress, {watched} watched, {settings} settings; skipped {} invalid", total - merged.min(total)))
     }
@@ -636,11 +773,18 @@ impl Db {
         Ok(())
     }
 
+    /// Settings whose key starts with `prefix`: the rest of the key, and the value.
+    pub fn settings_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare("SELECT substr(key, length(?1) + 1), value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
+        Ok(st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(logged).collect())
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
     pub fn save_progress(&self, p: &Progress) -> Result<()> {
+        self.touch();
         self.conn.execute(
             "INSERT OR REPLACE INTO progress (key, title, source, position, duration, poster, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch('subsec'))",
@@ -656,16 +800,18 @@ impl Db {
     }
 
     /// Drop a resume point without marking it watched (removes it from Continue Watching).
-    /// Remembered (`unprogress:<key>` = unix time), so an account sync doesn't bring back a resume point that is not newer.
+    /// Remembered ([`Mark::Unprogress`]), so an account sync doesn't bring back a resume point that is not newer.
     pub fn remove_progress(&self, key: &str) -> Result<()> {
+        self.touch();
         self.transaction(|| {
             self.conn.execute("DELETE FROM progress WHERE key = ?1", [key])?;
-            self.mark_unprogress(key)
+            self.mark(Mark::Unprogress, key)
         })
     }
 
-    fn mark_unprogress(&self, key: &str) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('unprogress:' || ?1, CAST(unixepoch('subsec') AS TEXT))", [key])?;
+    /// Drop a started resume point saved at or before unix ms `until`: it was finished or removed on another device.
+    pub fn drop_progress(&self, key: &str, until: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM progress WHERE key = ?1 AND position > 0 AND round(updated_at * 1000) <= ?2", params![key, until])?;
         Ok(())
     }
 
@@ -692,7 +838,9 @@ impl Db {
         self.conn.execute(
             "INSERT INTO progress (key, title, source, position, duration, poster, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(key) DO UPDATE SET title = excluded.title, source = excluded.source, position = excluded.position,
+             -- Without a stream it comes from the account, which knows neither the stream nor the episode's title: keep ours.
+             ON CONFLICT(key) DO UPDATE SET title = CASE excluded.source WHEN '' THEN title ELSE excluded.title END,
+                 source = CASE excluded.source WHEN '' THEN source ELSE excluded.source END, position = excluded.position,
                  duration = excluded.duration, poster = coalesce(excluded.poster, poster), updated_at = excluded.updated_at
              WHERE excluded.updated_at > progress.updated_at",
             params![p.key, p.title, p.source, p.position, p.duration, p.poster, when],
@@ -729,7 +877,7 @@ impl Db {
 
     /// Mark a movie or episode (`<type>:<id>`) watched or not. Watching also drops its resume point,
     /// so it leaves Continue Watching. Kept in `settings` so the Watch It Again row stays Stremio-only.
-    /// Unwatching is remembered (`unwatched:<key>`), so an account sync or import doesn't undo it.
+    /// Unwatching is remembered ([`Mark::Unwatched`]), so an import doesn't undo it.
     /// Unwatching an episode also drops its imported series (`<series key>:...`) from Watch It Again,
     /// as its imported count no longer holds; watching one of its episodes lets a sync bring it back.
     pub fn set_watched(&self, key: &str, on: bool) -> Result<()> {
@@ -742,25 +890,32 @@ impl Db {
     }
 
     fn set_watched_one(&self, key: &str, on: bool) -> Result<()> {
-        let k = format!("watched:{key}");
+        self.touch();
         {
             if on {
-                self.set_setting(&k, "1")?;
+                self.mark(Mark::Watched, key)?;
                 self.conn.execute("DELETE FROM progress WHERE key = ?1", [key])?;
-                self.mark_unprogress(key)?;
-                self.conn.execute("DELETE FROM settings WHERE key = ?1", [format!("unwatched:{key}")])?;
+                self.mark(Mark::Unprogress, key)?;
+                self.clear_mark(Mark::Unwatched, key)?;
                 // The series' tombstone, `unwatched:<series key>` (10-char prefix).
                 self.conn.execute("DELETE FROM settings WHERE key LIKE 'unwatched:%' AND substr(?1, 1, length(key) - 9) = substr(key, 11) || ':'", [key])?;
             } else {
-                self.conn.execute("DELETE FROM settings WHERE key = ?1", [&k])?;
-                self.set_setting(&format!("unwatched:{key}"), "1")?;
+                self.clear_mark(Mark::Watched, key)?;
+                self.mark(Mark::Unwatched, key)?;
                 // Also clears a title imported from Stremio, or the series an episode belongs to.
                 let parent = "(key = ?1 OR substr(?1, 1, length(key) + 1) = key || ':')";
-                self.conn.execute(&format!("INSERT OR REPLACE INTO settings (key, value) SELECT 'unwatched:' || key, '1' FROM watched WHERE {parent}"), [key])?;
+                self.conn.execute(&format!("INSERT OR REPLACE INTO settings (key, value) SELECT 'unwatched:' || key, CAST(unixepoch('subsec') AS TEXT) FROM watched WHERE {parent}"), [key])?;
                 self.conn.execute(&format!("DELETE FROM watched WHERE {parent}"), [key])?;
             }
             Ok(())
         }
+    }
+
+    /// Forget that a movie was watched at or before unix ms `until`, or that a series was, for one unwatched on the account.
+    pub fn drop_watched(&self, key: &str, until: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM watched WHERE key = ?1 AND round(watched_at * 1000) <= ?2", params![key, until])?;
+        self.conn.execute("DELETE FROM settings WHERE key = ?1 AND round(CAST(value AS REAL) * 1000) <= ?2", params![Mark::Watched.key(key), until])?;
+        Ok(())
     }
 
     /// Mark episodes `keys` watched, except ones unwatched here, and drop the imported bitfield setting
@@ -803,10 +958,15 @@ impl Db {
         Ok(st.query_map([], |r| Ok((row_progress(r)?, r.get(6)?)))?.filter_map(logged).collect())
     }
 
-    /// The current time, in the same form as [`Db::progress_times`].
-    pub fn now_iso(&self) -> Result<String> {
-        Ok(self.conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| r.get(0))?)
+    /// The current time (unix ms), from the same clock as every saved time.
+    pub fn now_ms(&self) -> Result<i64> {
+        Ok(ms(self.conn.query_row("SELECT unixepoch('subsec')", [], |r| r.get(0))?))
     }
+}
+
+/// Unix ms of SQLite's unix seconds.
+fn ms(secs: f64) -> i64 {
+    (secs * 1000.0).round() as i64
 }
 
 /// A row, or `None` (logged) when it can't be read, so one bad row doesn't hide the rest of a list.

@@ -169,6 +169,7 @@ impl App {
             return;
         }
         let _ = settings::EPISODE_SERIES.set_at(&self.db, key, &Some(m.id.clone()));
+        let _ = settings::HISTORY_TITLE.set_at(&self.db, &key::item(&m.kind, &m.id), &Some((m.name.clone(), m.poster.clone())));
         // A resume has no stream list; it must not erase the group it is still playing from.
         if let Some(s) = streams.iter().find(|s| s.source().as_deref() == Some(source)) {
             let _ = settings::BINGE_GROUP.set_at(&self.db, &key::item(&m.kind, &m.id), &s.hints.binge_group);
@@ -207,7 +208,8 @@ impl App {
     /// else play the top stream of the movie or of the series' next episode (its last binge group first).
     pub(crate) fn quick_play(&mut self, ctx: &egui::Context, meta: MetaPreview) {
         let key = key::item(&meta.kind, &meta.id);
-        if let Some(p) = self.recent.iter().find(|p| p.key == key).cloned() {
+        // One from the account has no stream to resume yet: it starts like any title, at its saved position.
+        if let Some(p) = self.recent.iter().find(|p| p.key == key && !(p.source.is_empty() && meta.kind != "series")).cloned() {
             return self.resume(ctx, p);
         }
         self.tab = Tab::Home;
@@ -256,14 +258,15 @@ impl App {
     /// Resume a Continue Watching entry with its saved stream. A series episode loads its series first,
     /// so the player knows the next episode for autoplay and the up-next card.
     pub(crate) fn resume(&mut self, ctx: &egui::Context, p: Progress) {
-        match self.progress_meta(&p).filter(|m| m.kind == "series") {
-            Some(meta) => {
+        match self.progress_meta(&p) {
+            Some(meta) if meta.kind == "series" => {
                 self.tab = Tab::Home;
                 let id = meta.id.clone();
                 self.open_meta(ctx, meta, false);
                 self.pending = Some((id, OnEpisodes::Resume(p)));
             }
-            None => self.play(ctx, p.key, p.title, p.source, vec![]),
+            Some(meta) if p.source.is_empty() => self.quick_play(ctx, meta),
+            _ => self.play(ctx, p.key, p.title, p.source, vec![]),
         }
     }
 
