@@ -459,6 +459,20 @@ impl App {
             }
         });
         caption(ui, "Sent to addons and for downloads. Empty uses the default. Torrent (librqbit) traffic is not covered.");
+        row_title(ui, "Customize navigation");
+        ui.scope(|ui| {
+            ui.set_max_width(row_width(ui));
+            for (label, setting, on) in [
+                ("Show Discover", &settings::SHOW_DISCOVER, &mut self.show_discover),
+                ("Show Library", &settings::SHOW_LIBRARY, &mut self.show_library),
+                ("Show Calendar in Library", &settings::SHOW_CALENDAR, &mut self.show_calendar),
+            ] {
+                if switch_row(ui, label, on).changed() {
+                    save.push(setting.entry(on));
+                }
+            }
+        });
+        caption(ui, "Hiding a section keeps its data.");
         row_title(ui, "Customize Home");
         let (mut swap, mut toggle, mut reset, mut renamed) = (None, None, false, false);
         let n = self.home_all.len();

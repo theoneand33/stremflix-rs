@@ -102,6 +102,11 @@ pub const INTRODB: Setting<bool> = flag("introdb", || true);
 pub const NOTIFY_EPS: Setting<bool> = flag("notify_eps", || true);
 pub const TRAY_ON_CLOSE: Setting<bool> = flag("tray_on_close", || false);
 pub const PAUSE_ON_MINIMIZE: Setting<bool> = flag("pause_on_minimize", || false);
+/// Sections the user can hide. Home and Settings always show, so a hidden one can be brought back.
+pub const SHOW_DISCOVER: Setting<bool> = flag("show_discover", || true);
+pub const SHOW_LIBRARY: Setting<bool> = flag("show_library", || true);
+/// The Calendar section of the Library page.
+pub const SHOW_CALENDAR: Setting<bool> = flag("show_calendar", || true);
 /// External player command, e.g. `vlc` or `mpv --fs`.
 pub const EXTERNAL_PLAYER: Setting<String> = Setting::new("external_player", || "vlc".into(), |s| Some(s.into()), String::clone);
 pub const USER_AGENT: Setting<String> = text("user_agent");

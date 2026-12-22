@@ -11,12 +11,6 @@ Size: **S** under a day · **M** a few days · **L** a week or more · **XL** a 
 
 ## Stremio features this client lacks
 
-### Content and browsing
-
-| Item | Priority | Size | Notes |
-|---|---|---|---|
-| Hide the Calendar tab and other nav sections | P3 | S | stremio-features #1956. |
-
 ### Player
 
 | Item | Priority | Size | Notes |

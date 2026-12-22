@@ -309,22 +309,24 @@ impl App {
         }
         ui.add_space(18.0);
         let mut cal_open = None;
-        egui::CollapsingHeader::new(heading_text(ui, "Calendar", 20.0)).id_salt("calendar").show(ui, |ui| {
-            let live: Vec<_> = self.upcoming.iter().filter(|(m, _)| self.saved.iter().any(|t| t.key == key::item("series", &m.id))).cloned().collect();
-            let groups = calendar_groups(&live, unix_days());
-            if groups.is_empty() {
-                muted(ui, "No upcoming episodes for saved series in the next 30 days (or still loading).");
-            }
-            for (head, eps) in groups {
-                ui.label(RichText::new(head).strong());
-                for (m, v) in eps {
-                    let text = format!("{}  S{}E{}  {}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0), v.title.as_deref().unwrap_or(""));
-                    if ui.link(text).clicked() {
-                        cal_open = Some(m.clone());
+        if self.show_calendar {
+            egui::CollapsingHeader::new(heading_text(ui, "Calendar", 20.0)).id_salt("calendar").show(ui, |ui| {
+                let live: Vec<_> = self.upcoming.iter().filter(|(m, _)| self.saved.iter().any(|t| t.key == key::item("series", &m.id))).cloned().collect();
+                let groups = calendar_groups(&live, unix_days());
+                if groups.is_empty() {
+                    muted(ui, "No upcoming episodes for saved series in the next 30 days (or still loading).");
+                }
+                for (head, eps) in groups {
+                    ui.label(RichText::new(head).strong());
+                    for (m, v) in eps {
+                        let text = format!("{}  S{}E{}  {}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0), v.title.as_deref().unwrap_or(""));
+                        if ui.link(text).clicked() {
+                            cal_open = Some(m.clone());
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
         if let Some(m) = cal_open {
             self.tab = Tab::Home;
             self.open_meta(&ctx, m, false);

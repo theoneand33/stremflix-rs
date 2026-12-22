@@ -3,9 +3,16 @@
 use crate::*;
 
 impl App {
-    /// A locked profile never shows the Addons page, even for one frame; a saved tab or an install link may point there.
-    pub(crate) fn leave_locked_tab(&mut self) {
-        if self.locked() && self.tab == Tab::Addons {
+    /// A hidden page never shows, even for one frame; a saved tab or an install link may point there.
+    /// A locked profile hides Addons.
+    pub(crate) fn leave_hidden_tab(&mut self) {
+        let hidden = match self.tab {
+            Tab::Addons => self.locked(),
+            Tab::Discover => !self.show_discover,
+            Tab::Library => !self.show_library,
+            Tab::Home | Tab::Settings => false,
+        };
+        if hidden {
             self.tab = Tab::Home;
         }
     }
@@ -44,7 +51,8 @@ impl App {
         }).inner;
         let locked = self.locked();
         // Nav island and search button, centered on the window as one group; a narrow window shifts it clear of its neighbors.
-        let tabs = [(Tab::Home, "Home"), (Tab::Discover, "Discover"), (Tab::Library, "Library")];
+        let tabs = [(Tab::Home, "Home", true), (Tab::Discover, "Discover", self.show_discover), (Tab::Library, "Library", self.show_library)];
+        let tabs: Vec<(Tab, &str)> = tabs.into_iter().filter(|t| t.2).map(|(tab, name, _)| (tab, name)).collect();
         let tab_w: f32 = tabs.iter().map(|(_, n)| ui.painter().layout_no_wrap((*n).into(), egui::FontId::proportional(14.0), Color32::WHITE).size().x + 30.0).sum();
         let nav_w = tab_w + 2.0 * (tabs.len() - 1) as f32 + 10.0;
         let group_w = nav_w + 10.0 + 42.0;

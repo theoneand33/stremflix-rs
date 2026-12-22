@@ -479,6 +479,9 @@ struct App {
     tray_on_close: bool,
     /// Pause playback while the window is minimized or hidden.
     pause_on_minimize: bool,
+    show_discover: bool,
+    show_library: bool,
+    show_calendar: bool,
     tray: Option<Tray>,
     /// Window hidden to the tray.
     hidden: bool,
@@ -633,6 +636,9 @@ impl App {
             introdb: settings::INTRODB.get(&db)?,
             tray_on_close: settings::TRAY_ON_CLOSE.get(&db)?,
             pause_on_minimize: settings::PAUSE_ON_MINIMIZE.get(&db)?,
+            show_discover: settings::SHOW_DISCOVER.get(&db)?,
+            show_library: settings::SHOW_LIBRARY.get(&db)?,
+            show_calendar: settings::SHOW_CALENDAR.get(&db)?,
             tray: None,
             hidden: false,
             quit: false,
@@ -1505,7 +1511,7 @@ impl eframe::App for App {
         if self.tab != Tab::Home {
             self.search_page = None;
         }
-        self.leave_locked_tab();
+        self.leave_hidden_tab();
         let full = ui.max_rect();
         // A page with a banner runs it under the floating header; the others start below it.
         let banner = self.tab == Tab::Home && (self.search_page.is_none() || self.selected.is_some()) && self.featured().is_some();
@@ -1828,11 +1834,56 @@ mod tests {
     fn locked_profile_leaves_the_addons_page() {
         let (_dir, mut app) = test_app();
         app.tab = Tab::Addons;
-        app.leave_locked_tab();
+        app.leave_hidden_tab();
         assert!(app.tab == Tab::Addons, "unlocked: stays");
         app.child_pin = "1234".into();
-        app.leave_locked_tab();
+        app.leave_hidden_tab();
         assert!(app.tab == Tab::Home);
+    }
+
+    /// Labels of every accessible node drawn by `page`.
+    fn labels(app: &mut App, page: impl Fn(&mut App, &mut egui::Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(Default::default(), |ui| page(app, ui));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        nodes.iter().filter_map(|(_, n)| n.label().or(n.value()).map(String::from)).collect()
+    }
+
+    #[test]
+    fn hidden_sections_leave_the_header_and_library() {
+        let (dir, mut app) = test_app();
+        let header = |app: &mut App, ui: &mut egui::Ui| {
+            let full = ui.max_rect();
+            app.ui_header(ui, full, 0.0);
+        };
+        // Accessible nodes come in no fixed order, so check each name.
+        let tabs = |app: &mut App| {
+            let shown = labels(app, header);
+            ["Home", "Discover", "Library"].map(|t| shown.iter().any(|l| l == t))
+        };
+        let calendar = |app: &mut App| labels(app, |app, ui| app.ui_library(ui)).iter().any(|l| l == "Calendar");
+        assert_eq!(tabs(&mut app), [true, true, true]);
+        assert!(calendar(&mut app));
+
+        settings::SHOW_DISCOVER.set(&app.db, &false).unwrap();
+        settings::SHOW_CALENDAR.set(&app.db, &false).unwrap();
+        drop(app);
+        let mut app = App::new(dir.path().into()).unwrap();
+        assert_eq!(tabs(&mut app), [true, false, true]);
+        assert!(!calendar(&mut app));
+
+        settings::SHOW_LIBRARY.set(&app.db, &false).unwrap();
+        drop(app);
+        let mut app = App::new(dir.path().into()).unwrap();
+        assert_eq!(tabs(&mut app), [true, false, false]);
+        // A crash can leave a since hidden tab saved as the last one.
+        for tab in [Tab::Discover, Tab::Library] {
+            app.tab = tab;
+            app.leave_hidden_tab();
+            assert!(app.tab == Tab::Home);
+        }
     }
 
     #[test]
