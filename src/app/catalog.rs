@@ -145,6 +145,8 @@ pub(crate) struct Discover {
     pub(crate) extras: Vec<(String, String)>,
     pub(crate) src: Option<DiscoverSrc>,
     pub(crate) page: Paged,
+    /// Why the first page failed, shown with a Retry.
+    pub(crate) error: Option<String>,
 }
 
 /// Add a catalog page to `items`, skipping ids already there and stopping at `ROW_CAP`. False when it added nothing.

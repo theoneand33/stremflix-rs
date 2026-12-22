@@ -42,7 +42,7 @@ impl App {
         d.extras = cur.2.valid_extras(&d.extras);
         let src = (d.cat.0.clone(), d.kind.clone(), d.cat.1.clone(), d.extras.clone());
         if d.src.as_ref() != Some(&src) {
-            (d.src, d.page) = (Some(src.clone()), Paged::new(cur.2.supports("skip")));
+            (d.src, d.page, d.error) = (Some(src.clone()), Paged::new(cur.2.supports("skip")), None);
             let client = self.client.clone();
             self.spawn(&ctx, async move {
                 let res = client.discover(&src.0, &src.1, &src.2, &src.3).await.map_err(|e| format!("{e:#}"));
@@ -53,13 +53,13 @@ impl App {
         let d = &mut self.discover;
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            dropdown(ui, "discover_kind", kind_label(&d.kind).to_owned(), |ui| {
+            dropdown(ui, "discover_kind", "Type", kind_label(&d.kind).to_owned(), |ui| {
                 for k in &kinds {
                     ui.selectable_value(&mut d.kind, k.to_string(), kind_label(k));
                 }
             });
             let cat_label = |addon: &str, c: &CatalogDef| format!("{addon} - {}", c.name.as_deref().unwrap_or(&c.id));
-            dropdown(ui, "discover_cat", cat_label(cur.1, cur.2), |ui| {
+            dropdown(ui, "discover_cat", "Catalog", cat_label(cur.1, cur.2), |ui| {
                 for (u, addon, c) in &in_kind {
                     ui.selectable_value(&mut d.cat, ((*u).clone(), c.id.clone()), cat_label(addon, c));
                 }
@@ -67,7 +67,7 @@ impl App {
             for e in cur.2.pickers() {
                 let at = d.extras.iter().position(|(n, _)| *n == e.name);
                 let text = at.map_or_else(|| format!("Any {}", e.name), |i| d.extras[i].1.clone());
-                dropdown(ui, ("discover_extra", &e.name), text, |ui| {
+                dropdown(ui, ("discover_extra", &e.name), &e.name, text, |ui| {
                     let mut pick = None;
                     if !cur.2.is_required(&e.name) && ui.selectable_label(at.is_none(), format!("Any {}", e.name)).clicked() {
                         pick = Some(None);
@@ -85,10 +85,13 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        let (mut want, mut open, mut quick, mut more) = (Vec::new(), None, None, false);
+        let (mut want, mut open, mut quick, mut more, mut retry) = (Vec::new(), None, None, false, false);
         match &self.discover.page.items {
             None => {
                 ui.spinner();
+            }
+            Some(items) if items.is_empty() && self.discover.error.is_some() => {
+                retry = load_error(ui, self.discover.error.as_deref().unwrap_or_default());
             }
             Some(items) if items.is_empty() => {
                 muted(ui, "Nothing in this catalog.");
@@ -115,6 +118,11 @@ impl App {
                 }
                 more = near_end;
             }
+        }
+        if retry {
+            // Forgetting the selection loads it again on the next frame.
+            self.discover.src = None;
+            ctx.request_repaint();
         }
         if let (true, Some(src)) = (more, self.discover.src.clone())
             && let Some(skip) = self.discover.page.next_page(true)

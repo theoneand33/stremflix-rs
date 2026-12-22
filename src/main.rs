@@ -861,11 +861,13 @@ impl App {
             Msg::Discover(src, res) => {
                 // Ignore replies for a selection the user has since changed.
                 if self.discover.src.as_ref() == Some(&src) {
-                    let items = res.unwrap_or_else(|e| {
-                        report(&mut self.error, format!("loading catalog: {e:#}"));
-                        Vec::new()
-                    });
+                    // A failure stays on the page (with a Retry), like a Home row's.
+                    let (items, error) = match res {
+                        Ok(items) => (items, None),
+                        Err(e) => (Vec::new(), Some(e)),
+                    };
                     self.discover.page.first(items);
+                    self.discover.error = error;
                 }
             }
             Msg::DiscoverMore(src, skip, res) => {
@@ -898,7 +900,10 @@ impl App {
                     fill_deep_linked(sel, d);
                 }
                 // `Only` autoplays when there's no choice to make; otherwise show the stream picker.
-                if autoplay != Autoplay::Off {
+                if autoplay == Autoplay::Off {
+                    // An episode opened by a link: its streams are below the banner. A movie opens at the top.
+                    self.show_streams = self.episode.is_some();
+                } else {
                     match (src, self.play_key()) {
                         (Some(src), Some((key, title))) => self.start_play(ctx, key, title, src, subs, sleep),
                         _ => self.show_streams = true,
@@ -1613,7 +1618,7 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     std::thread::spawn(instance::register_scheme);
     app.window = WINDOW.get(&app.db).unwrap_or_default();
-    let mut vp = egui::ViewportBuilder::default().with_inner_size(app.window.size).with_maximized(app.window.maximized);
+    let mut vp = egui::ViewportBuilder::default().with_inner_size(app.window.size).with_min_inner_size([560.0, 420.0]).with_maximized(app.window.maximized);
     if let Some(p) = app.window.pos {
         vp = vp.with_position(p);
     }
@@ -1840,13 +1845,14 @@ mod tests {
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         let named = |n: &egui::accesskit::Node| !n.labelled_by().is_empty() || n.label().is_some_and(|l| l.chars().any(char::is_alphanumeric));
-        let unnamed: Vec<_> = nodes.iter().filter(|(_, n)| matches!(n.role(), Role::Button | Role::TextInput) && !named(n)).map(|(_, n)| (n.role(), n.label().map(str::to_owned))).collect();
+        let unnamed: Vec<_> = nodes.iter().filter(|(_, n)| matches!(n.role(), Role::Button | Role::TextInput | Role::ComboBox) && !named(n)).map(|(_, n)| (n.role(), n.label().map(str::to_owned))).collect();
         assert!(unnamed.is_empty(), "unnamed controls: {unnamed:?}");
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Clear filter")));
     }
 
     /// One 800x3000 frame of `page` with `events`; the center of each labelled control.
     fn page_frame(ctx: &egui::Context, events: Vec<egui::Event>, page: impl FnMut(&mut egui::Ui)) -> HashMap<String, egui::Pos2> {
+        ctx.enable_accesskit();
         let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 3000.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, page);
         out.textures_delta.clear();
@@ -1974,6 +1980,63 @@ mod tests {
         }
         assert_eq!(app.lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Favs"]);
         assert!(app.lists[0].keys.contains(&key::item("movie", "tt1")), "the new list gets the title");
+
+        // Enter creates too. The new list's row moved the field down, so look it up again.
+        seen = frame(&mut app, vec![]);
+        for events in click(seen["New list name"]) {
+            frame(&mut app, events);
+        }
+        frame(&mut app, vec![egui::Event::Text("Later".into())]);
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert_eq!(app.lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Favs", "Later"]);
+    }
+
+    #[test]
+    fn escape_clears_the_library_filter() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        click_on(&mut app, &ctx, App::ui_library, "Filter library");
+        page_frame(&ctx, vec![egui::Event::Text("mov".into())], |ui| app.ui_library(ui));
+        assert_eq!(app.lib_query, "mov");
+        page_frame(&ctx, vec![key(egui::Key::Escape)], |ui| app.ui_library(ui));
+        assert_eq!(app.lib_query, "");
+    }
+
+    /// An addon with one movie catalog, at a URL nothing answers.
+    fn add_dead_addon(app: &mut App, configurable: bool) -> String {
+        let url = "http://127.0.0.1:1/manifest.json".to_string();
+        let m = serde_json::json!({"id": "t", "name": "Dead", "version": "1.0.0", "resources": ["catalog"], "types": ["movie"],
+            "catalogs": [{"type": "movie", "id": "top", "name": "Top"}], "behaviorHints": {"configurable": configurable}});
+        app.addons.push((url.clone(), serde_json::from_value(m).unwrap()));
+        url
+    }
+
+    #[test]
+    fn failed_discover_catalog_says_why_and_retries() {
+        let (_dir, mut app) = test_app();
+        add_dead_addon(&mut app, false);
+        let ctx = egui::Context::default();
+        page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
+        let src = app.discover.src.clone().expect("the first catalog is picked and loading");
+        app.handle(&ctx, Msg::Discover(src.clone(), Err("HTTP 500".into())));
+        assert!(app.error.is_none(), "the page shows it, not a toast");
+        let seen = page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
+        assert!(seen.contains_key("Couldn't load: HTTP 500") && !seen.contains_key("Nothing in this catalog."), "{seen:?}");
+        click_on(&mut app, &ctx, App::ui_discover, "Retry");
+        assert!(app.discover.src.as_ref() == Some(&src) && app.discover.page.items.is_none() && app.discover.error.is_none(), "loading again");
+        app.handle(&ctx, Msg::Discover(src, Ok(vec![])));
+        let seen = page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
+        assert!(seen.contains_key("Nothing in this catalog.") && !seen.contains_key("Retry"), "an empty catalog is not an error");
+    }
+
+    #[test]
+    fn configure_button_also_closes_its_row() {
+        let (_dir, mut app) = test_app();
+        let url = add_dead_addon(&mut app, true);
+        let ctx = egui::Context::default();
+        app.configuring = Some((url, String::new()));
+        let seen = click_on(&mut app, &ctx, App::ui_addons, "Cancel configure");
+        assert!(app.configuring.is_none() && seen.contains_key("Configure"));
     }
 
     #[test]
@@ -2204,6 +2267,63 @@ mod tests {
         let nav = app.nav;
         app.handle(&ctx, Msg::Streams(m, None, vec![], vec![], Autoplay::Next(None, Some(sleep)), nav));
         assert!(app.show_streams && played(&mut app).is_none());
+    }
+
+    #[test]
+    fn an_episode_link_scrolls_to_its_streams_and_a_movie_does_not() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let m = |kind: &str| MetaPreview { id: "a".into(), kind: kind.into(), name: "a".into(), ..Default::default() };
+        let v: Video = serde_json::from_str(r#"{"id":"a:1:1","season":1,"episode":1}"#).unwrap();
+        let nav = app.nav;
+        app.handle(&ctx, Msg::Streams(m("series"), Some(v), vec![], vec![], Autoplay::Off, nav));
+        assert!(app.show_streams);
+        app.handle(&ctx, Msg::Streams(m("movie"), None, vec![], vec![], Autoplay::Off, nav));
+        assert!(!app.show_streams);
+    }
+
+    #[test]
+    fn controls_fit_a_narrow_window() {
+        let (_dir, mut app) = test_app();
+        add_dead_addon(&mut app, true);
+        app.proxy[0] = "http".into();
+        app.home_all = vec![("row".into(), "Row".into())];
+        app.home_rename = Some(RowRename { key: "row".into(), text: "Row".into(), focused: true });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        // The smallest window less the page margins.
+        let width = 560.0 - 2.0 * f32::from(PAGE_X);
+        let pages: [(&str, fn(&mut App, &mut egui::Ui)); 3] = [("settings", |a, ui| a.ui_settings(ui)), ("library", |a, ui| a.ui_library(ui)), ("addons", |a, ui| a.ui_addons(ui))];
+        for (name, page) in pages {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 4000.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| page(&mut app, ui));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            use egui::accesskit::Role;
+            let cut: Vec<_> = nodes.iter().filter(|(_, n)| !matches!(n.role(), Role::Label | Role::Window | Role::GenericContainer | Role::TextRun)).filter_map(|(_, n)| Some((n.role(), n.label().map(str::to_owned), n.bounds()?.x1))).filter(|(.., x1)| *x1 > width as f64 + 0.5).collect();
+            assert!(cut.is_empty(), "{name}: {cut:?}");
+        }
+    }
+
+    #[test]
+    fn narrow_header_controls_do_not_overlap() {
+        let (_dir, mut app) = test_app();
+        (app.tab, app.selected) = (Tab::Home, Some((MetaPreview::default(), vec![], vec![]))); // shows Back
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        for width in [560.0, 700.0, 800.0, 1000.0] {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 420.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let full = ui.max_rect();
+                app.ui_header(ui, full, 0.0);
+            });
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let mut spans: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label().zip(n.bounds())).filter(|(l, _)| ["Back to browse", "Home", "Discover", "Library", "Search", "Profile menu"].contains(l)).map(|(l, b)| (b.x0, b.x1, l)).collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(spans.len(), 6, "{spans:?}");
+            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0) && spans[5].1 <= width as f64, "{width}: {spans:?}");
+        }
     }
 
     #[test]

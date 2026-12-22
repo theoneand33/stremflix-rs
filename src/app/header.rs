@@ -22,10 +22,13 @@ impl App {
         ui.painter().rect_filled(bar, 0, bg.gamma_multiply((scrolled / 60.0).clamp(0.0, 1.0)));
         fade(ui.painter(), bar.with_max_y(bar.bottom() + 24.0), bg.gamma_multiply(0.92), Color32::TRANSPARENT);
         let inner = bar.shrink2(vec2(f32::from(PAGE_X), 0.0));
-        ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)), |ui| {
+        let left_end = ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.add(egui::Image::new((logo(ui.ctx()).id(), vec2(28.0, 28.0))).alt_text("Stremflix-rs"));
-            ui.add_space(2.0);
-            ui.label(RichText::new("Stremflix").size(17.0).family(bold()).color(ui.visuals().strong_text_color()));
+            // A narrow window has room for the logo only.
+            if inner.width() >= 720.0 {
+                ui.add_space(2.0);
+                ui.label(RichText::new("Stremflix").size(17.0).family(bold()).color(ui.visuals().strong_text_color()));
+            }
             if self.selected.is_some() && self.tab == Tab::Home {
                 ui.add_space(14.0);
                 if island_button(ui, icons::ARROW_LEFT, "Back to browse").clicked() {
@@ -37,13 +40,15 @@ impl App {
                 ui.add_space(12.0);
                 ui.spinner().on_hover_text(format!("Loading {title}"));
             }
-        });
+            ui.min_rect().right()
+        }).inner;
         let locked = self.locked();
-        // Nav island and search button, centered on the window as one group.
+        // Nav island and search button, centered on the window as one group; a narrow window shifts it clear of its neighbors.
         let tabs = [(Tab::Home, "Home"), (Tab::Discover, "Discover"), (Tab::Library, "Library")];
         let tab_w: f32 = tabs.iter().map(|(_, n)| ui.painter().layout_no_wrap((*n).into(), egui::FontId::proportional(14.0), Color32::WHITE).size().x + 30.0).sum();
         let nav_w = tab_w + 2.0 * (tabs.len() - 1) as f32 + 10.0;
-        let left = bar.center().x - (nav_w + 10.0 + 42.0) / 2.0;
+        let group_w = nav_w + 10.0 + 42.0;
+        let left = (bar.center().x - group_w / 2.0).max(left_end + 10.0).min(inner.right() - 32.0 - 10.0 - group_w);
         let nav = egui::Rect::from_min_size(pos2(left, bar.center().y - 22.0), vec2(nav_w, 44.0));
         island(ui.painter(), nav);
         let pill_slot = ui.painter().add(egui::Shape::Noop);
@@ -101,6 +106,8 @@ impl App {
             let weak = ui.visuals().weak_text_color();
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    // Tall enough for the ESC tag, so the icon and the field center on it.
+                    ui.set_min_height(28.0);
                     ui.label(RichText::new(icons::MAGNIFYING_GLASS).family(phosphor()).size(18.0).color(weak));
                     let edit = egui::TextEdit::singleline(&mut self.search).hint_text("Search titles, people, genres…").frame(egui::Frame::NONE).font(egui::FontId::proportional(16.0)).desired_width(ui.available_width() - 52.0);
                     let r = ui.add(edit).accessible_name("Search");
@@ -216,6 +223,7 @@ impl App {
         });
     }
 
+    /// Nav pill position: eases (cubic out) from where it is to the selected tab.
     pub(crate) fn pill_rect(&mut self, ctx: &egui::Context, target: egui::Rect) -> egui::Rect {
         const DURATION: f64 = 0.35;
         let now = ctx.input(|i| i.time);

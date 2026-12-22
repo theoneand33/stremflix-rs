@@ -156,6 +156,11 @@ pub fn page_heading(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Respons
     ui.label(t)
 }
 
+/// Scrolls the page so `rect` starts just under the floating header, which covers the top of the scroll area.
+pub fn scroll_below_header(ui: &egui::Ui, rect: egui::Rect) {
+    ui.scroll_to_rect(rect.with_min_y(rect.top() - HEADER_H - 8.0), Some(Align::TOP));
+}
+
 /// Heading of a section; see `row_title` for one that also sets the space around it.
 pub fn section_heading(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
     let t = heading_text(ui, text, 20.0);
@@ -374,10 +379,20 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Respon
 
 /// Settings column width: fields of consecutive rows start at the same x.
 const LABEL_WIDTH: f32 = 150.0;
-/// Width of a `form_row`'s text field.
+/// Width of a `form_row`'s text field, in a window wide enough for it.
 const FIELD_WIDTH: f32 = 400.0;
 /// Width of a settings row (label column, gap, field): switches, steppers and swatches end where the fields do.
-pub const ROW_WIDTH: f32 = LABEL_WIDTH + 8.0 + FIELD_WIDTH;
+const ROW_WIDTH: f32 = LABEL_WIDTH + 8.0 + FIELD_WIDTH;
+
+/// [`ROW_WIDTH`], or less in a narrow window.
+pub fn row_width(ui: &egui::Ui) -> f32 {
+    ROW_WIDTH.min(ui.available_width())
+}
+
+/// Width of a text field with `after` pixels of controls on its right.
+pub fn field_width(ui: &egui::Ui, after: f32) -> f32 {
+    FIELD_WIDTH.min(ui.available_width() - after).max(80.0)
+}
 
 /// A label and whatever `add` puts after it; `add` gets the label's id for `labelled_by`.
 pub fn field_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui, egui::Id) -> R) -> R {
@@ -396,7 +411,7 @@ pub fn combo_row<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &m
         let shown = choices.iter().find(|c| c.1 == *value).map_or("Custom", |c| c.0);
         let mut changed = false;
         ui.spacing_mut().combo_width = 160.0; // one width down a column of dropdowns
-        dropdown(ui, label, shown, |ui| {
+        dropdown(ui, label, label, shown, |ui| {
             for (name, v) in choices {
                 changed |= ui.selectable_value(value, v.clone(), *name).changed();
             }
@@ -417,14 +432,15 @@ pub fn field_style(ui: &mut egui::Ui) {
 }
 
 /// The app's dropdown: a field-styled button with a chevron over a rounded, shadowed menu
-/// whose picked row is an accent wash instead of a solid fill.
+/// whose picked row is an accent wash instead of a solid fill. `name` is what a screen reader calls it.
 pub fn dropdown<'a, R>(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
+    name: &str,
     text: impl egui::IntoAtoms<'a>,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    with_widgets(ui, field_style, |ui| {
+    let r = with_widgets(ui, field_style, |ui| {
         egui::ComboBox::from_id_salt(id_salt)
             .selected_text(text)
             .wrap_mode(egui::TextWrapMode::Extend)
@@ -458,7 +474,8 @@ pub fn dropdown<'a, R>(
                 s.spacing.item_spacing.y = 2.0;
             }))
             .show_ui(ui, add)
-    })
+    });
+    egui::InnerResponse { response: r.response.accessible_name(name), ..r }
 }
 
 /// Labeled text field and its action button on one centered line.
@@ -466,7 +483,10 @@ pub fn dropdown<'a, R>(
 /// `tip`: hover text of the button.
 pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, action: &str, tip: Option<&str>, allow_blank: bool) -> bool {
     field_row(ui, label, |ui, l| {
-        let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(FIELD_WIDTH)).labelled_by(l);
+        // The button's text, its padding and the gap before it.
+        let button = ui.painter().layout_no_wrap(action.to_owned(), egui::FontId::new(14.0, bold()), Color32::WHITE).size().x + 40.0;
+        let width = field_width(ui, button);
+        let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width)).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let b = primary_button(ui, action);
         let b = match tip {
@@ -475,6 +495,18 @@ pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, a
         };
         (b.clicked() || enter) && (allow_blank || !text.trim().is_empty())
     })
+}
+
+/// Why something didn't load, after a Retry button; true when it is pressed.
+pub fn load_error(ui: &mut egui::Ui, error: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        let retry = small_button(ui, "Retry").clicked();
+        // Last and truncated: a long error would push the button out of the window. Hovering it then shows all of it.
+        ui.add(egui::Label::new(RichText::new(format!("Couldn't load: {error}")).color(ui.visuals().weak_text_color())).truncate());
+        retry
+    })
+    .inner
 }
 
 /// Message with a Dismiss button after it; true when dismissed.
@@ -708,10 +740,11 @@ pub fn dark_pill_widget<'a>(ui: &mut egui::Ui, text: &str) -> egui::Button<'a> {
 
 /// Small outlined chip, such as a genre or the title's type.
 pub fn tag(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.5), Color32::from_rgb(231, 229, 228));
+    let (fg, wash): (_, fn(u8) -> Color32) = if ui.visuals().dark_mode { (Color32::from_rgb(231, 229, 228), Color32::from_white_alpha) } else { (Color32::from_gray(50), Color32::from_black_alpha) };
+    let g = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.5), fg);
     let (rect, r) = ui.allocate_exact_size(g.size() + vec2(20.0, 10.0), Sense::hover());
-    ui.painter().rect(rect, (rect.height() / 2.0) as u8, Color32::from_white_alpha(8), egui::Stroke::new(1.0, Color32::from_white_alpha(24)), egui::StrokeKind::Inside);
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::from_rgb(231, 229, 228));
+    ui.painter().rect(rect, (rect.height() / 2.0) as u8, wash(8), egui::Stroke::new(1.0, wash(24)), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
     r
 }
 
@@ -884,6 +917,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scrolling_to_a_heading_leaves_it_below_the_header() {
+        let ctx = egui::Context::default();
+        let mut top = 0.0;
+        // Enough frames for the scroll animation to end.
+        for i in 0..60 {
+            let input = egui::RawInput { time: Some(i as f64 / 10.0), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(900.0);
+                    let r = ui.label("Streams").rect;
+                    if i == 2 {
+                        scroll_below_header(ui, r);
+                    }
+                    top = r.top();
+                    ui.add_space(900.0);
+                });
+            })
+            .textures_delta
+            .clear();
+        }
+        assert!((HEADER_H..HEADER_H + 40.0).contains(&top), "heading at {top}");
+    }
+
+    #[test]
     fn accent_name_decodes_with_fallback() {
         assert_eq!(accent_index("Green"), 2);
         assert_eq!(accent_index("nope"), 0);
@@ -965,7 +1022,7 @@ mod tests {
             ui.horizontal_wrapped(|ui| {
                 for i in 0..4 {
                     rects.push(small_button(ui, "A button label").rect);
-                    rects.push(dropdown(ui, i, "A dropdown label", |_| ()).response.rect);
+                    rects.push(dropdown(ui, i, "Name", "A dropdown label", |_| ()).response.rect);
                 }
             });
             same = ui.visuals().widgets.inactive.weak_bg_fill == before;
@@ -982,7 +1039,7 @@ mod tests {
         let (mut id, mut fill) = (None, None);
         for _ in 0..2 {
             ctx.run_ui(Default::default(), |ui| {
-                let r = dropdown(ui, "d", "Pick", |ui| ui.visuals().selection.bg_fill);
+                let r = dropdown(ui, "d", "Name", "Pick", |ui| ui.visuals().selection.bg_fill);
                 id = Some(r.response.id);
                 fill = r.inner;
             })

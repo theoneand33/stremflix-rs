@@ -71,7 +71,7 @@ impl App {
         let view = arrange_rows(&urls, self.addon_orders.get(&self.addon_order_kind).map_or(&[][..], |o| o));
         for (pos, &i) in view.iter().enumerate() {
             let (url, m) = &self.addons[i];
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
                 // Order is priority: streams and catalogs of higher addons come first.
                 if ui.add_enabled_ui(pos > 0, |ui| small_button(ui, "Up")).inner.on_hover_text("Higher priority").clicked() {
                     swap = Some(pos - 1);
@@ -80,8 +80,10 @@ impl App {
                     swap = Some(pos);
                 }
                 // Fixed-width name cell, so the actions line up whatever the names' lengths.
-                ui.allocate_ui_with_layout(vec2(280.0, 32.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_min_width(280.0);
+                // A narrow window shortens it, then wraps the actions.
+                let cell = (ui.available_width() - 200.0).clamp(120.0, 280.0);
+                ui.allocate_ui_with_layout(vec2(cell, 32.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(cell);
                     let mut job = egui::text::LayoutJob::default();
                     job.append(&m.name, 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), ui.visuals().strong_text_color()));
                     job.append(&m.version, 8.0, egui::TextFormat::simple(egui::FontId::proportional(13.0), ui.visuals().weak_text_color()));
@@ -91,8 +93,12 @@ impl App {
                 if small_button(ui, if open { "Hide details" } else { "Details" }).clicked() {
                     details = Some((!open).then(|| url.clone()));
                 }
-                if m.behavior_hints.configurable && small_button(ui, "Configure").clicked() {
-                    configure = Some(url.clone());
+                if m.behavior_hints.configurable {
+                    // The second press puts the pasted-URL row away.
+                    let open = self.configuring.as_ref().is_some_and(|(u, _)| u == url);
+                    if small_button(ui, if open { "Cancel configure" } else { "Configure" }).clicked() {
+                        configure = Some((!open).then(|| url.clone()));
+                    }
                 }
                 // Asked first, like deleting a download: a configured URL can't be recovered once removed.
                 if self.confirm_uninstall.as_ref() == Some(url) {
@@ -156,7 +162,10 @@ impl App {
                 Ok(Msg::Installed(new, m, Some(old)))
             });
         }
-        if let Some(u) = configure {
+        if configure == Some(None) {
+            self.configuring = None;
+        }
+        if let Some(Some(u)) = configure {
             match stremflix_rs::addon::configure_url(&u) {
                 Ok(page) => {
                     ctx.open_url(egui::OpenUrl::new_tab(page.as_str()));
@@ -221,7 +230,7 @@ impl App {
         }
         let mut pick = self.browse.as_ref().map(|b| b.0.clone()).filter(|s| sources.iter().any(|(x, _)| x == s));
         let shown = pick.as_ref().and_then(|p| sources.iter().find(|(x, _)| x == p)).map_or("Pick a catalog", |(_, l)| l.as_str());
-        dropdown(ui, "addon_catalog", shown, |ui| {
+        dropdown(ui, "addon_catalog", "Addon catalog", shown, |ui| {
             for (src, l) in &sources {
                 ui.selectable_value(&mut pick, Some(src.clone()), l);
             }

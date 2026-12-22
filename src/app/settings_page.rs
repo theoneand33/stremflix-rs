@@ -127,8 +127,8 @@ impl App {
                     save.push(settings::THEME_LIGHT.entry(&light));
                 }
             }
-            ui.add_space(12.0);
-            field_label(ui, "Accent");
+        });
+        field_row(ui, "Accent", |ui, _| {
             for (i, (name, color)) in ACCENTS.iter().enumerate() {
                 if swatch(ui, name, *color, self.accent == i).clicked() && self.accent != i {
                     self.accent = i;
@@ -137,7 +137,7 @@ impl App {
             }
         });
         ui.scope(|ui| {
-            ui.set_max_width(ROW_WIDTH);
+            ui.set_max_width(row_width(ui));
             let step = stepper(ui, "UI scale", &format!("{:.0}%", self.ui_scale * 100.0));
             if step != 0 {
                 ui.ctx().set_zoom_factor(clamp_scale(self.ui_scale + step as f32 * 0.25));
@@ -197,8 +197,10 @@ impl App {
             let mut go = false;
             field_row(ui, "Email", |ui, l| {
                 ui.add(egui::TextEdit::singleline(&mut self.login.0).desired_width(260.0)).labelled_by(l);
-                let l = field_label(ui, "Password");
-                let r = ui.add(egui::TextEdit::singleline(&mut self.login.1).password(true).desired_width(200.0)).labelled_by(l.id);
+            });
+            field_row(ui, "Password", |ui, l| {
+                let width = field_width(ui, 100.0).min(260.0); // room for the button, or the spinner while it is busy
+                let r = ui.add(egui::TextEdit::singleline(&mut self.login.1).password(true).desired_width(width)).labelled_by(l);
                 go = ui.add_enabled_ui(!self.account_busy, |ui| primary_button(ui, "Sign in")).inner.clicked()
                     || !self.account_busy && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if self.account_busy {
@@ -333,9 +335,10 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.proxy[1]).hint_text("host:port").desired_width(260.0)).labelled_by(l);
             });
             field_row(ui, "Username", |ui, l| {
-                ui.add(egui::TextEdit::singleline(&mut self.proxy[2]).hint_text("optional").desired_width(160.0)).labelled_by(l);
-                let l = field_label(ui, "Password");
-                ui.add(egui::TextEdit::singleline(&mut self.proxy[3]).password(true).desired_width(160.0)).labelled_by(l.id);
+                ui.add(egui::TextEdit::singleline(&mut self.proxy[2]).hint_text("optional").desired_width(260.0)).labelled_by(l);
+            });
+            field_row(ui, "Password", |ui, l| {
+                ui.add(egui::TextEdit::singleline(&mut self.proxy[3]).password(true).desired_width(260.0)).labelled_by(l);
             });
         }
         let [kind, addr, user, pass] = &self.proxy;
@@ -360,7 +363,7 @@ impl App {
         }
         let mut style = self.sub_style;
         ui.scope(|ui| {
-            ui.set_max_width(ROW_WIDTH);
+            ui.set_max_width(row_width(ui));
             if switch_row(ui, "Play next episode automatically", &mut self.autoplay_next).changed() {
                 save.push(settings::AUTOPLAY_NEXT.entry(&self.autoplay_next));
             }
@@ -396,13 +399,14 @@ impl App {
                 save.push(settings::SUB_OFF.entry(&Some(off)));
             }
             field_row(ui, "Default speed", |ui, _| {
-                ui.spacing_mut().item_spacing.x = 6.0; // seven chips end inside the row
-                for sp in SPEEDS {
-                    if pill(ui, &format!("{sp}x"), self.default_speed == sp, egui::Role::RadioButton).clicked() {
-                        self.default_speed = sp;
-                        save.push(settings::DEFAULT_SPEED.entry(&sp));
+                chip_row(ui, |ui| {
+                    for sp in SPEEDS {
+                        if pill(ui, &format!("{sp}x"), self.default_speed == sp, egui::Role::RadioButton).clicked() {
+                            self.default_speed = sp;
+                            save.push(settings::DEFAULT_SPEED.entry(&sp));
+                        }
                     }
-                }
+                });
             });
         });
         let style = style.clamped();
@@ -421,7 +425,8 @@ impl App {
         row_title(ui, "Languages");
         for (i, setting, label) in [(0, &settings::ALANG, "Audio"), (1, &settings::SLANG, "Subtitles")] {
             field_row(ui, label, |ui, l| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(400.0)).labelled_by(l);
+                let width = field_width(ui, 0.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(width)).labelled_by(l);
                 match valid_langs(&self.langs[i]) {
                     Some(v) if r.changed() => {
                         // As in the player: a subtitle language preference turns subtitles back on after a remembered "Off".
@@ -440,7 +445,8 @@ impl App {
         caption(ui, "Comma-separated, most preferred first. Also editable in the player.");
         row_title(ui, "Network");
         field_row(ui, "User-Agent", |ui, l| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.user_agent).hint_text("stremflix-rs").desired_width(400.0)).labelled_by(l);
+            let width = field_width(ui, 0.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.user_agent).hint_text("stremflix-rs").desired_width(width)).labelled_by(l);
             match stremflix_rs::addon::valid_user_agent(&self.user_agent) {
                 Some(v) if r.changed() => {
                     stremflix_rs::addon::set_user_agent(&v);
@@ -479,7 +485,8 @@ impl App {
                     }
                     return;
                 };
-                let field = egui::TextEdit::singleline(&mut edit.text).hint_text(default).desired_width(280.0);
+                let width = field_width(ui, 160.0).min(280.0); // room for Save and Cancel
+                let field = egui::TextEdit::singleline(&mut edit.text).hint_text(default).desired_width(width);
                 let r = ui.add(field).accessible_name("Row title");
                 if !std::mem::replace(&mut edit.focused, true) {
                     r.request_focus();

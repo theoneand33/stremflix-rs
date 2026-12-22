@@ -3,7 +3,6 @@
 use crate::*;
 
 impl App {
-    /// Nav pill position: eases (cubic out) from where it is to the selected tab.
     /// The title the Home banner shows: the open one, else the first item of the first loaded row.
     pub(crate) fn featured(&self) -> Option<MetaPreview> {
         match &self.selected {
@@ -155,7 +154,7 @@ impl App {
         let Some(page) = &self.search_page else { return };
         let heading = page_heading(ui, format!("Results for \"{}\"", page.query));
         if scroll {
-            ui.scroll_to_rect(heading.rect, Some(Align::TOP));
+            scroll_below_header(ui, heading.rect);
         }
         for row in &page.rows {
             match &row.page.items {
@@ -238,7 +237,7 @@ impl App {
             ui.horizontal(|ui| {
                 let r = page_heading(ui, "Streams");
                 if std::mem::take(&mut self.show_streams) {
-                    r.scroll_to_me(Some(Align::TOP));
+                    scroll_below_header(ui, r.rect);
                 }
                 let seen = self.watched_keys.contains(&key.0);
                 if small_button(ui, if seen { "Mark unwatched" } else { "Mark watched" }).clicked() {
@@ -291,11 +290,11 @@ impl App {
             ui.horizontal(|ui| {
                 let r = page_heading(ui, "Episodes");
                 if self.episode.is_none() && std::mem::take(&mut self.show_streams) {
-                    r.scroll_to_me(Some(Align::TOP));
+                    scroll_below_header(ui, r.rect);
                 }
                 let mut seasons: Vec<Option<u32>> = self.episodes.iter().map(|v| v.season).collect();
                 seasons.dedup();
-                dropdown(ui, "season", season_label(self.season), |ui| {
+                dropdown(ui, "season", "Season", season_label(self.season), |ui| {
                     for s in seasons {
                         ui.selectable_value(&mut self.season, s, season_label(s));
                     }
@@ -423,14 +422,9 @@ impl App {
                 Some(items) if items.is_empty() => {
                     if let Some(e) = &row.error {
                         row_title(ui, &row.title);
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(32.0);
-                            if small_button(ui, "Retry").clicked() {
-                                retry.push(row.src.clone());
-                            }
-                            // Last and truncated: a long error would push the button out of the window.
-                            ui.add(egui::Label::new(RichText::new(format!("Couldn't load: {e}")).color(ui.visuals().weak_text_color())).truncate()).on_hover_text(e);
-                        });
+                        if load_error(ui, e) {
+                            retry.push(row.src.clone());
+                        }
                     }
                 }
                 Some(items) => {
@@ -627,7 +621,7 @@ impl App {
                         // Scoped: the pill's style must not carry over to the buttons after it.
                         many => drop(ui.scope(|ui| {
                             let button = dark_pill_widget(ui, &format!("{}  Trailers", icons::PLAY));
-                            egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                            let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
                                 ui.set_width(200.0);
                                 for (i, t) in many.iter().enumerate() {
                                     let name = match t.title.as_deref() {
@@ -639,6 +633,7 @@ impl App {
                                     }
                                 }
                             });
+                            r.accessible_name("Trailers"); // without the icon's glyph
                         })),
                     }
                     self.list_menu(ui, meta);

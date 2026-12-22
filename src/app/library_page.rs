@@ -108,10 +108,17 @@ impl App {
                     change = Some((l.id, on));
                 }
             }
-            ui.separator();
+            if !self.lists.is_empty() {
+                ui.separator();
+            }
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text("New list…").char_limit(60).desired_width(140.0)).accessible_name("New list name");
-                if small_button(ui, "Create").clicked() {
+                // Row as tall as the button, so the field centers on it.
+                ui.set_min_height(32.0);
+                // The menu's fill is the field's: without the page color behind it the field can't be seen.
+                let field = ui.visuals().panel_fill;
+                let r = ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text("New list…").char_limit(60).desired_width(140.0).background_color(field)).accessible_name("New list name");
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.list_name.trim().is_empty();
+                if small_button(ui, "Create").clicked() || enter {
                     match self.db.create_list(&self.list_name) {
                         Ok(id) => {
                             self.list_name.clear();
@@ -149,7 +156,7 @@ impl App {
             if small_button(ui, "Clear selection").clicked() {
                 sel.clear();
             }
-            dropdown(ui, "bulk_list", "Add to list", |ui| {
+            dropdown(ui, "bulk_list", "Add to list", "Add to list", |ui| {
                 if self.lists.is_empty() {
                     muted(ui, "No lists yet: name one above and press New list.");
                 }
@@ -202,7 +209,7 @@ impl App {
             ui.set_min_height(32.0);
             section_heading(ui, "Saved titles");
             let before = self.lib_sort;
-            dropdown(ui, "lib_sort", self.lib_sort.label(), |ui| {
+            dropdown(ui, "lib_sort", "Sort by", self.lib_sort.label(), |ui| {
                 for s in [LibSort::Added, LibSort::Title, LibSort::Watched, LibSort::Rating, LibSort::Year] {
                     ui.selectable_value(&mut self.lib_sort, s, s.label());
                 }
@@ -211,13 +218,13 @@ impl App {
             if self.lib_sort != before {
                 self.saved = self.db.saved_titles().unwrap_or_default();
             }
-            dropdown(ui, "lib_kind", self.lib_kind.label(), |ui| {
+            dropdown(ui, "lib_kind", "Type", self.lib_kind.label(), |ui| {
                 for k in [LibKind::All, LibKind::Movie, LibKind::Series] {
                     ui.selectable_value(&mut self.lib_kind, k, k.label());
                 }
             });
             let list = self.lists.iter().find(|l| Some(l.id) == self.lib_list);
-            dropdown(ui, "lib_list", list.map_or("All saved", |l| l.name.as_str()), |ui| {
+            dropdown(ui, "lib_list", "List", list.map_or("All saved", |l| l.name.as_str()), |ui| {
                 ui.selectable_value(&mut self.lib_list, None, "All saved");
                 for l in &self.lists {
                     ui.selectable_value(&mut self.lib_list, Some(l.id), &l.name);
@@ -243,7 +250,8 @@ impl App {
                 self.lists_changed(res);
             }
             let edit = ui.add(egui::TextEdit::singleline(&mut self.lib_query).hint_text("Filter by title").desired_width(180.0)).accessible_name("Filter library");
-            if (edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && small_button(ui, icons::X).accessible_name("Clear filter").on_hover_text("Clear filter").clicked()) {
+            // `lost_focus`: egui takes the focus on Escape before this runs.
+            if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && small_button(ui, icons::X).accessible_name("Clear filter").on_hover_text("Clear filter").clicked()) {
                 self.lib_query.clear();
             }
             if self.saved.is_empty() {
@@ -260,7 +268,7 @@ impl App {
             .filter_map(SavedTitle::preview)
             .collect();
         if self.saved.is_empty() {
-            muted(ui, "Nothing saved yet. Open a title and choose \"Add to library\".");
+            muted(ui, "Nothing saved yet. Open a title and choose \"+ Library\".");
         } else if items.is_empty() {
             muted(ui, if list.is_some() { "No titles match in this list." } else { "No saved titles match." });
         }
@@ -333,7 +341,7 @@ impl App {
                 let (txt, frac) = match j.state {
                     State::Queued => ("Queued".to_string(), 0.0),
                     State::Active if j.total == 0 => ("Starting".to_string(), 0.0),
-                    State::Failed => (format!("Failed: {}", j.err.as_deref().unwrap_or("interrupted")), 0.0),
+                    State::Failed => ("Failed".to_string(), 0.0),
                     s => {
                         let (got, total) = (fmt_size(j.got), fmt_size(j.total));
                         let speed = if s == State::Active { format!(" - {}/s", fmt_size(j.speed as u64)) } else { " - Paused".into() };
@@ -350,7 +358,9 @@ impl App {
                     act = Some((i, 2));
                 }
                 // Last and truncated: a long title would push the buttons out of the window.
-                ui.add(egui::Label::new(&j.d.title).truncate());
+                // Hovering a cut-off label shows all of it.
+                let why = (j.state == State::Failed).then(|| format!(": {}", j.err.as_deref().unwrap_or("interrupted"))).unwrap_or_default();
+                ui.add(egui::Label::new(format!("{}{why}", j.d.title)).truncate());
             });
         }
         let step = match act {
