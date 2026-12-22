@@ -1003,7 +1003,7 @@ impl Player {
         if let ["set", "sid", v] = args {
             self.subs_off.set(*v == "no");
             if *v != "no" {
-                self.show_picked_subs()?;
+                self.smart.picked();
             }
         }
         command_on(self.mpv, 0, args)
@@ -1012,11 +1012,6 @@ impl Player {
     /// The selected subtitles are hidden because the audio is in their language.
     pub fn subs_hidden(&self) -> bool {
         self.smart.hidden.get()
-    }
-
-    fn show_picked_subs(&self) -> Result<()> {
-        self.smart.picked();
-        self.apply_smart_subs()
     }
 
     fn apply_smart_subs(&self) -> Result<()> {
@@ -1056,7 +1051,8 @@ impl Player {
         command_on(self.mpv, Asked::Subtitle as u64, &["sub-add", url, "select", "", lang])?;
         self.subs.push((url.into(), lang.into()));
         self.subs_off.set(false);
-        self.show_picked_subs()
+        self.smart.picked();
+        Ok(())
     }
 
     /// Sets the subtitle style properties (async, like every other command).
