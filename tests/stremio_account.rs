@@ -484,3 +484,133 @@ fn a_change_made_while_a_sync_runs_is_kept_and_goes_up_next() {
     assert_eq!(a.sync(), (false, 2));
     assert_eq!(server.lock().unwrap().item("tt1")["removed"], true);
 }
+
+/// What Stremio does on another device: change one item and stamp it.
+fn elsewhere(server: &Mutex<Server>, id: &str, f: impl Fn(&mut Value)) {
+    tick();
+    let mut s = server.lock().unwrap();
+    let it = s.library.iter_mut().find(|it| it["_id"] == id).unwrap();
+    f(it);
+    it["_mtime"] = jiff::Timestamp::now().to_string().into();
+}
+
+#[test]
+fn a_title_removed_elsewhere_and_played_again_stays_removed() {
+    let (account, server) = serve(json!([]));
+    let a = Device::new(&account);
+    a.db.add_saved_title(&title("tt1")).unwrap();
+    a.sync();
+    let play = |it: &mut Value, temp: bool| {
+        (it["removed"], it["temp"]) = (true.into(), temp.into());
+        (it["state"]["timeOffset"], it["state"]["duration"], it["state"]["video_id"]) = (50_000.into(), 100_000.into(), "tt1".into());
+        it["state"]["lastWatched"] = jiff::Timestamp::now().to_string().into();
+    };
+    elsewhere(&server, "tt1", |it| play(it, false));
+    let b = Device::new(&account);
+    b.sync();
+    assert!(b.db.progress("movie:tt1").unwrap().is_none(), "removed titles aren't in Continue Watching");
+    elsewhere(&server, "tt1", |it| play(it, true));
+    assert_eq!(a.sync(), (false, 0));
+    assert!(a.saved().is_empty());
+    assert_eq!(a.db.progress("movie:tt1").unwrap().unwrap().position, 50.0, "played since");
+
+    // Removed, then played here: Stremio lists it as history.
+    elsewhere(&server, "tt1", |it| it["temp"] = false.into());
+    tick();
+    a.db.save_progress(&progress("movie:tt1", "https://s.example/a", 60.0)).unwrap();
+    a.sync();
+    let s = server.lock().unwrap();
+    assert_eq!((&s.item("tt1")["removed"], &s.item("tt1")["temp"]), (&json!(true), &json!(true)));
+}
+
+#[test]
+fn marks_the_account_never_gets_are_kept() {
+    let (account, server) = serve(json!([]));
+    let a = Device::new(&account);
+    a.db.add_saved_title(&SavedTitle { key: "anime:k1".into(), kind: "anime".into(), ..title("k1") }).unwrap();
+    a.db.set_watched("anime:k1", true).unwrap();
+    a.sync();
+    elsewhere(&server, "k1", |_| {});
+    a.sync();
+    assert!(a.watched("anime:k1"));
+}
+
+#[test]
+fn an_item_without_a_valid_time_is_uploaded_with_a_real_one() {
+    let (account, server) = serve(json!([]));
+    let a = Device::new(&account);
+    a.db.add_saved_title(&title("tt1")).unwrap();
+    a.sync();
+    server.lock().unwrap().library[0]["_mtime"] = Value::Null;
+    a.db.save_progress(&progress("movie:tt1", "https://s.example/a", 60.0)).unwrap();
+    a.sync();
+    assert!(ms(server.lock().unwrap().item("tt1")["_mtime"].as_str().unwrap()) > ms("2026-01-01T00:00:00Z"));
+}
+
+#[test]
+fn an_episode_unmarked_while_its_upload_runs_stays_unmarked() {
+    let (account, server) = serve(json!([]));
+    let a = Device::new(&account);
+    let show = MetaPreview { id: "tt2".into(), kind: "series".into(), name: "Show".into(), ..Default::default() };
+    let videos: Vec<Video> = (1..=3).map(|e| Video { id: format!("tt2:1:{e}"), title: None, season: Some(1), episode: Some(e), released: None, thumbnail: None }).collect();
+    let mark = |e: u32, on| {
+        a.db.set_watched(&format!("series:tt2:1:{e}"), on).unwrap();
+        merge_episodes(&a.db, &show, &videos).unwrap();
+    };
+    mark(1, true);
+    a.sync();
+    mark(2, true);
+    let up = Upload::read(&a.db).unwrap();
+    let synced = tokio::runtime::Runtime::new().unwrap().block_on(account.sync(&up)).unwrap();
+    mark(2, false);
+    synced.save(&a.db).unwrap();
+    merge_episodes(&a.db, &show, &videos).unwrap();
+    assert!(a.watched("series:tt2:1:1") && !a.watched("series:tt2:1:2"));
+    a.sync();
+    let b = Device::new(&account);
+    b.sync();
+    merge_episodes(&b.db, &show, &videos).unwrap();
+    assert!(b.watched("series:tt2:1:1") && !b.watched("series:tt2:1:2"));
+    assert_eq!(server.lock().unwrap().library.len(), 1);
+}
+
+#[test]
+fn a_restored_backup_is_not_undone_by_the_account() {
+    let (account, _server) = serve(json!([]));
+    let a = Device::new(&account);
+    stremflix_rs::settings::STREMIO_AUTH.set(&a.db, &Some("k".into())).unwrap();
+    a.db.add_saved_title(&title("tt1")).unwrap();
+    let backup = a.db.export_json().unwrap();
+    a.sync();
+    a.db.remove_saved_title("movie:tt1").unwrap();
+    a.sync();
+    a.db.import_json(&backup).unwrap();
+    a.sync();
+    a.sync();
+    assert_eq!(a.saved(), ["movie:tt1"]);
+}
+
+#[test]
+fn syncing_twice_keeps_the_account_order_of_an_addon_hidden_here() {
+    let addon = |id: &str| json!({"transportUrl": format!("https://{id}.example/manifest.json"), "flags": {},
+        "manifest": {"id": id, "version": "1", "name": id, "resources": ["stream"], "types": ["movie"]}});
+    let (account, server) = serve(json!([addon("x"), addon("y"), addon("z")]));
+    let a = Device::new(&account);
+    a.db.remove_addon("https://x.example/manifest.json").unwrap();
+    a.db.start_account().unwrap();
+    assert_eq!((a.sync(), a.sync()), ((false, 0), (false, 0)));
+    assert_eq!(a.addons(), ["y", "z"]);
+
+    // Removed elsewhere right after this device's download: newer than the install here.
+    let up = Upload::read(&a.db).unwrap();
+    let b = Device::new(&account);
+    let synced = tokio::runtime::Runtime::new().unwrap().block_on(account.sync(&up)).unwrap();
+    let first = tokio::runtime::Runtime::new().unwrap().block_on(account.sync(&Upload::read(&b.db).unwrap())).unwrap();
+    server.lock().unwrap().addons = json!({"addons": [addon("x"), addon("y")], "lastModified": jiff::Timestamp::now().to_string()});
+    tick();
+    synced.save(&a.db).unwrap();
+    first.save(&b.db).unwrap();
+    a.sync();
+    b.sync();
+    assert_eq!((a.addons(), b.addons()), (vec!["y".to_string()], vec!["x".to_string(), "y".into()]));
+}

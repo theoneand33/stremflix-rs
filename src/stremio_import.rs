@@ -395,7 +395,8 @@ pub fn parse(kv: &HashMap<String, String>) -> Result<Import> {
             imp.saved.push((SavedTitle { key: key.clone(), title: title.clone(), kind: it.kind.clone(), poster: poster.clone(), year: None, rating: None, last_watched: None }, added));
         }
         let video = s.video_id.clone().unwrap_or(it.id.clone());
-        if s.time_offset > 0 && valid_id(&video) {
+        // Like stremio-core's Continue Watching: not of a title removed from the library, unless played since.
+        if s.time_offset > 0 && (!it.removed || it.temp) && valid_id(&video) {
             // `<type>:<video id>` like local progress, so a series' episode resumes on its own.
             let progress_key = key::item(&it.kind, &video);
             if video != it.id {

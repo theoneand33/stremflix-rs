@@ -157,7 +157,9 @@ pub const EPISODE_SERIES: Setting<Option<String>> = Setting::new("series", || No
 pub const BINGE_GROUP: Setting<Option<String>> = Setting::new("binge", || None, |s| Some(Some(s.to_owned()).filter(|g| !g.is_empty())), |v| v.clone().unwrap_or_default());
 /// Addon URLs the Stremio account held after the last sync: one missing there now was removed there.
 pub const ACCOUNT_ADDONS: Setting<Vec<String>> = keys("account_addons");
-/// When the addon order was last changed here (unix ms).
+/// Titles in the Stremio account's library after the last sync: one only in its history now was removed there and then played.
+pub const ACCOUNT_SAVED: Setting<Vec<String>> = keys("account_saved");
+/// When the addon order was last changed, here or on the account at the last sync (unix ms).
 pub const ADDONS_REORDERED: Setting<i64> = number!("addons_reordered", i64, 0);
 /// At `account_episodes:<series key>`: the watched-episodes bitfield the account held at the last sync.
 pub const ACCOUNT_EPISODES: Setting<Option<String>> = Setting::new("account_episodes", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());

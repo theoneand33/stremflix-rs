@@ -290,6 +290,12 @@ impl Db {
         Ok(())
     }
 
+    /// Set when an addon was installed (unix ms).
+    pub fn set_addon_time(&self, url: &str, at: i64) -> Result<()> {
+        self.conn.execute("UPDATE addons SET installed_at = ?2 WHERE transport_url = ?1", params![url, at as f64 / 1000.0])?;
+        Ok(())
+    }
+
     /// When each addon was installed (unix ms).
     pub fn addon_times(&self) -> Result<HashMap<String, i64>> {
         self.times("SELECT transport_url, installed_at FROM addons")
@@ -339,8 +345,9 @@ impl Db {
             let prefix = m.key("");
             self.conn.execute("UPDATE settings SET value = '1' WHERE substr(key, 1, length(?1)) = ?1", [prefix])?;
         }
-        use crate::settings::{ACCOUNT_ADDONS, ACCOUNT_EPISODES, EPISODES_BASE};
+        use crate::settings::{ACCOUNT_ADDONS, ACCOUNT_EPISODES, ACCOUNT_SAVED, EPISODES_BASE};
         ACCOUNT_ADDONS.clear(self)?;
+        ACCOUNT_SAVED.clear(self)?;
         for f in [&ACCOUNT_EPISODES, &EPISODES_BASE] {
             let prefix = f.key_at("");
             self.conn.execute("DELETE FROM settings WHERE substr(key, 1, length(?1)) = ?1", [prefix])?;
@@ -680,14 +687,17 @@ impl Db {
                     addons += 1;
                 }
             }
+            // With an account, a restored title counts as saved now, or its removal there would undo the restore.
+            let restored = crate::settings::STREMIO_AUTH.get(self)?.map(|_| self.now_ms()).transpose()?.map(|ms| ms as f64 / 1000.0);
             for t in list("saved") {
                 let (Some(key), Some(title), Some(kind)) = (text(t, "key"), title(t), text(t, "kind")) else { continue };
                 if valid_id(&key) && valid_id(&kind) && !title.trim().is_empty() {
                     self.conn.execute(
                         "INSERT INTO saved_titles (key, title, kind, poster, saved_at) VALUES (?1, ?2, ?3, ?4, ?5)
                          ON CONFLICT(key) DO UPDATE SET title = excluded.title, poster = coalesce(excluded.poster, poster)",
-                        params![key, title, kind, poster(t), int(t, "saved_at")],
+                        params![key, title, kind, poster(t), restored.unwrap_or(int(t, "saved_at") as f64)],
                     )?;
+                    self.clear_mark(Mark::Unsaved, &key)?;
                     saved += 1;
                 }
             }
@@ -911,10 +921,13 @@ impl Db {
         }
     }
 
-    /// Forget that a movie was watched at or before unix ms `until`, or that a series was, for one unwatched on the account.
+    /// Forget that a title was watched at or before unix ms `until`, for one unwatched on the account.
+    /// Only movies' marks are uploaded, so only theirs are dropped.
     pub fn drop_watched(&self, key: &str, until: i64) -> Result<()> {
         self.conn.execute("DELETE FROM watched WHERE key = ?1 AND round(watched_at * 1000) <= ?2", params![key, until])?;
-        self.conn.execute("DELETE FROM settings WHERE key = ?1 AND round(CAST(value AS REAL) * 1000) <= ?2", params![Mark::Watched.key(key), until])?;
+        if key::id_of(key, "movie").is_some() {
+            self.conn.execute("DELETE FROM settings WHERE key = ?1 AND round(CAST(value AS REAL) * 1000) <= ?2", params![Mark::Watched.key(key), until])?;
+        }
         Ok(())
     }
 

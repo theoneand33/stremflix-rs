@@ -92,6 +92,8 @@ pub struct Upload {
     /// Addon URLs the account held after the last sync.
     pub account_addons: HashSet<String>,
     pub addons_ordered: i64,
+    /// Titles in the account's library after the last sync.
+    pub account_saved: HashSet<String>,
     pub saved: Vec<(SavedTitle, i64)>,
     pub unsaved: Marks,
     pub progress: Vec<(Progress, i64)>,
@@ -128,6 +130,7 @@ impl Upload {
             removed_addons: db.marks(Mark::Unaddon)?,
             account_addons: settings::ACCOUNT_ADDONS.get(db)?.into_iter().collect(),
             addons_ordered: addons_ordered(db)?,
+            account_saved: settings::ACCOUNT_SAVED.get(db)?.into_iter().collect(),
             saved: db.saved_titles()?.into_iter().map(|t| { let s = at(&saved, &t.key); (t, s) }).collect(),
             unsaved: db.marks(Mark::Unsaved)?,
             progress: db.progress_times()?.into_iter().filter_map(|(p, t)| Some((p, unix_ms(&t)?))).collect(),
@@ -219,9 +222,10 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
     for (t, at) in &up.saved {
         let Some(id) = key::id_of(&t.key, &t.kind) else { continue };
         let it = items.entry(t.key.clone()).or_insert_with(|| new_item(&t.kind, id, &t.title, &t.poster, up.now));
-        // History-only items were never removed from the library, so any local save adds them. One already in the
-        // library still takes the newer time, or an older removal on another device would win over this save.
-        if history_only(it) || newer(&t.key, *at) {
+        // A history-only item takes any local save, unless it was in the library at the last sync: Stremio turns a
+        // removed title into history when it is played. One already in the library still takes the newer time, or an
+        // older removal on another device would win over this save.
+        if history_only(it) && !up.account_saved.contains(&t.key) || newer(&t.key, *at) {
             (it["removed"], it["temp"]) = (false.into(), false.into());
             change(t.key.clone(), *at);
         }
@@ -265,6 +269,10 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
         s["duration"] = ((p.duration * 1000.0) as u64).into();
         s["lastWatched"] = iso(*at).into();
         s["video_id"] = video.into();
+        // Played after it was removed from the library: Stremio only lists it as history.
+        if it["removed"] == true && newer(&title, *at) && !matches!(up.unsaved.get(&title), Some(Some(removed)) if removed >= at) {
+            it["temp"] = true.into();
+        }
         change(title, *at);
     }
     for (k, at) in &up.watched {
@@ -304,7 +312,8 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
         .filter_map(|(k, at)| {
             let mut it = items.remove(&k)?;
             // Later than the account's, which is how Stremio's clients notice a change.
-            it["_mtime"] = iso(mtimes.get(&k).map_or(at, |m| at.max(m.saturating_add(1)))).into();
+            let account = mtimes.get(&k).filter(|m| **m != i64::MAX);
+            it["_mtime"] = iso(account.map_or(at, |m| at.max(m + 1))).into();
             Some(it)
         })
         .collect()
@@ -338,6 +347,8 @@ pub struct Synced {
     /// When the account's addon list had last changed before this sync (unix ms).
     addons_changed: i64,
     library: Vec<Value>,
+    /// Watched episodes that were uploaded, by series.
+    episodes: HashMap<String, String>,
     /// Whether the addon list was uploaded, and how many library items.
     pub sent: (bool, usize),
 }
@@ -352,11 +363,19 @@ impl Synced {
             self.save_removed_addons(db)?;
             let account_order = addons_ordered(db)? <= self.addons_changed;
             self.save_items(db)?;
+            let (installed, at) = (db.addon_times()?, self.addons_changed.min(db.now_ms()?));
             imp.save_rows(db)?;
+            // As of the account's list, so a removal there right after it is newer.
+            for (u, _) in imp.addons.iter().filter(|(u, _)| !installed.contains_key(u)) {
+                db.set_addon_time(u, at)?;
+            }
             let urls: Vec<String> = urls(&self.addons).into_iter().map(String::from).collect();
             if account_order {
                 db.set_addon_positions(&urls)?;
+                settings::ADDONS_REORDERED.set(db, &at)?;
             }
+            let saved = self.library.iter().filter(|it| in_library(it)).filter_map(item_key).collect();
+            settings::ACCOUNT_SAVED.set(db, &saved)?;
             settings::ACCOUNT_ADDONS.set(db, &urls)
         })
     }
@@ -380,13 +399,14 @@ impl Synced {
     /// Everything an import, which only adds, would leave behind or skip.
     fn save_items(&self, db: &Db) -> Result<()> {
         let (unsaved, watched, unwatched) = (db.marks(Mark::Unsaved)?, db.marks(Mark::Watched)?, db.marks(Mark::Unwatched)?);
+        let account_saved = settings::ACCOUNT_SAVED.get(db)?;
         for it in &self.library {
             let Some(k) = item_key(it) else { continue };
             let changed = mtime(it);
             let older = |marks: &Marks| matches!(marks.get(&k), Some(Some(at)) if *at <= changed);
             if in_library(it) && older(&unsaved) {
                 db.clear_mark(Mark::Unsaved, &k)?;
-            } else if !in_library(it) && !history_only(it) {
+            } else if !in_library(it) && (!history_only(it) || account_saved.contains(&k)) {
                 db.drop_saved_title(&k, changed)?;
             }
             if !is_watched(it) {
@@ -405,8 +425,12 @@ impl Synced {
             }
             if kind != "movie" {
                 let field = episodes(it).map(String::from);
-                if field.is_some() && settings::EPISODES_UPLOAD.get_at(db, &k)? == field {
+                let same = settings::EPISODES_UPLOAD.get_at(db, &k)? == field;
+                // What was sent is the merged state, even if the marks changed again meanwhile.
+                if field.is_some() && (same || self.episodes.get(&k) == field.as_ref()) {
                     settings::EPISODES_BASE.set_at(db, &k, &field)?;
+                }
+                if field.is_some() && same {
                     settings::EPISODES_UPLOAD.clear_at(db, &k)?;
                 }
                 set_or_clear(db, &settings::ACCOUNT_EPISODES, &k, field)?;
@@ -532,6 +556,7 @@ impl Account {
         let put: HashSet<String> = changes.iter().filter_map(item_key).collect();
         let rest = library.as_array().into_iter().flatten().filter(|it| !item_key(it).is_some_and(|k| put.contains(&k)));
         let library = rest.cloned().chain(changes).collect();
-        Ok(Synced { addons, addons_changed: addons_changed(&remote), library, sent })
+        let episodes = up.episodes.iter().filter(|e| put.contains(&e.series)).map(|e| (e.series.clone(), e.field.clone())).collect();
+        Ok(Synced { addons, addons_changed: addons_changed(&remote), library, episodes, sent })
     }
 }
