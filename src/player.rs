@@ -319,6 +319,8 @@ struct SmartSubs {
     on: bool,
     /// Audio languages subtitles were picked by hand with: they stay shown with these.
     shown_with: RefCell<Vec<String>>,
+    /// Picked by hand, audio language not recorded yet: no tracks are known while the file opens.
+    pick_pending: Cell<bool>,
     hidden: Cell<bool>,
 }
 
@@ -327,15 +329,19 @@ impl SmartSubs {
         Self { on, ..Default::default() }
     }
 
-    /// The user picked subtitles while `tracks` played.
-    fn picked(&self, tracks: &[Track]) {
-        self.shown_with.borrow_mut().extend(selected(tracks, "audio").and_then(|t| t.lang.clone()));
+    /// The user picked subtitles: the next [`update`](Self::update) with an audio track keeps them shown with it.
+    fn picked(&self) {
+        self.pick_pending.set(true);
     }
 
     /// Whether to hide the subtitles now, if that changed.
     fn update(&self, tracks: &[Track]) -> Option<bool> {
+        let audio = selected(tracks, "audio");
+        if audio.is_some() && self.pick_pending.take() {
+            self.shown_with.borrow_mut().extend(audio.and_then(|t| t.lang.clone()));
+        }
         let hide = self.on
-            && selected(tracks, "audio").and_then(|t| t.lang.as_deref()).is_some_and(|audio| {
+            && audio.and_then(|t| t.lang.as_deref()).is_some_and(|audio| {
                 // Forced subtitles are needed whatever the audio is.
                 let sub = selected(tracks, "sub").filter(|t| !t.forced).and_then(|t| t.lang.as_deref());
                 sub.is_some_and(|sub| lang::same(audio, sub)) && !self.shown_with.borrow().iter().any(|l| lang::same(audio, l))
@@ -1009,7 +1015,7 @@ impl Player {
     }
 
     fn show_picked_subs(&self) -> Result<()> {
-        self.smart.picked(&self.state.tracks);
+        self.smart.picked();
         self.apply_smart_subs()
     }
 
@@ -1473,15 +1479,20 @@ mod tests {
         assert_eq!(s.update(&t("jpn", "en", false)), Some(false), "back with the other audio");
         assert_eq!(s.update(&t("eng", "en", true)), None, "forced subtitles stay");
         assert_eq!(s.update(&t("eng", "en", false)), Some(true));
-        s.picked(&t("jpn", "en", false));
-        assert_eq!(s.update(&t("eng", "en", false)), None, "a pick with one audio language does not cover another");
+        s.picked();
+        assert_eq!(s.update(&t("jpn", "en", false)), Some(false));
+        assert_eq!(s.update(&t("eng", "en", false)), Some(true), "a pick with one audio language does not cover another");
         assert_eq!(s.update(&[]), Some(false), "no tracks");
         assert_eq!(s.update(&t("eng", "en", false)), Some(true));
-        s.picked(&t("eng", "en", false));
+        s.picked();
         assert_eq!(s.update(&t("eng", "en", false)), Some(false), "picked by hand");
-        s.picked(&t("jpn", "en", false));
-        s.picked(&[]);
+        s.picked();
+        assert_eq!(s.update(&t("jpn", "en", false)), None);
         assert_eq!(s.update(&t("eng", "en", false)), None, "later picks keep earlier ones");
+        let opening = SmartSubs::new(true);
+        opening.picked();
+        assert_eq!(opening.update(&[]), None);
+        assert_eq!(opening.update(&t("eng", "en", false)), None, "picked before the tracks are known");
         let mut forced_audio = t("eng", "en", false);
         forced_audio[0].forced = true;
         assert_eq!(SmartSubs::new(true).update(&forced_audio), Some(true), "only subtitles are exempt when forced");
