@@ -502,7 +502,7 @@ pub fn load_error(ui: &mut egui::Ui, error: &str) -> bool {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         let retry = small_button(ui, "Retry").clicked();
-        // Last and truncated: a long error would push the button out of the window. Hovering it then shows all of it.
+        // Last and truncated: a long error would push the button out of the window. egui shows a cut-off label's full text on hover.
         ui.add(egui::Label::new(RichText::new(format!("Couldn't load: {error}")).color(ui.visuals().weak_text_color())).truncate());
         retry
     })
@@ -915,6 +915,25 @@ pub fn qr_ui(ui: &mut egui::Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hovering_a_cut_off_error_shows_all_of_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let error = "a long reason ".repeat(20);
+        let full = format!("Couldn't load: {error}");
+        // Whether the text is drawn uncut, `secs` in, with the pointer resting on the row's label.
+        let whole = |secs: f64| {
+            let events = if secs == 0.0 { vec![egui::Event::PointerMoved(egui::pos2(200.0, 16.0))] } else { vec![] };
+            let input = egui::RawInput { time: Some(secs), events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| _ = load_error(ui, &error));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == full && !t.galley.elided)).count()
+        };
+        assert_eq!(whole(0.0), 0, "cut off in the row");
+        let shown = (1..20).map(|i| whole(f64::from(i) * 0.2)).max();
+        assert_eq!(shown, Some(1), "once, in the tooltip");
+    }
 
     #[test]
     fn scrolling_to_a_heading_leaves_it_below_the_header() {

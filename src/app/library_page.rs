@@ -358,7 +358,7 @@ impl App {
                     act = Some((i, 2));
                 }
                 // Last and truncated: a long title would push the buttons out of the window.
-                // Hovering a cut-off label shows all of it.
+                // egui shows a cut-off label's full text on hover.
                 let why = (j.state == State::Failed).then(|| format!(": {}", j.err.as_deref().unwrap_or("interrupted"))).unwrap_or_default();
                 ui.add(egui::Label::new(format!("{}{why}", j.d.title)).truncate());
             });
