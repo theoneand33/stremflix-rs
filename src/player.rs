@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 mod thumb_stream;
 mod tuning;
-pub use tuning::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, shader_path};
+pub use tuning::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEAD, READ_AHEADS, Tuning, shader_path};
 pub use thumb_stream::ByteSource;
 
 #[repr(C)]
@@ -111,7 +111,13 @@ const MPV_LIBS: &[&str] = if cfg!(windows) {
 
 static MPV: std::sync::OnceLock<Result<Mpv, String>> = std::sync::OnceLock::new();
 
-/// Loads libmpv once; later calls return the same result (a missing libmpv needs an app restart once installed). Call it early on a background thread so the first play doesn't wait.
+/// Whether [`load_mpv`] has run, so that calling it now does not wait.
+pub fn mpv_loaded() -> bool {
+    MPV.get().is_some()
+}
+
+/// Loads libmpv once; later calls return the same result (a missing libmpv needs an app restart once installed).
+/// The first one takes ~150 ms and ~25 MB, so call it off the UI thread, and only once something is likely to play.
 pub fn load_mpv() -> Result<(), String> {
     MPV.get_or_init(|| {
         let mut errs = Vec::new();
@@ -658,8 +664,15 @@ fn net_options(source: &str, headers: &[(String, String)], demuxer: Option<&str>
     opts
 }
 
+/// mpv's built-in scripts, each a thread with its own Lua state. They serve key bindings and on-screen menus the app doesn't use.
+const BUILTIN_SCRIPTS: [&str; 8] = ["load-stats-overlay", "load-console", "load-osd-console", "load-commands", "load-auto-profiles", "load-select", "load-positioning", "load-context-menu"];
+
 /// Sets `opts` on a fresh handle and initializes it.
 fn init_mpv(mpv: *mut c_void, opts: &[(String, String)]) -> Result<()> {
+    for k in BUILTIN_SCRIPTS {
+        // Which ones exist depends on the mpv version, so an unknown option is fine.
+        let _ = unsafe { mpv_set_option_string(mpv, cstr(k).as_ptr(), c"no".as_ptr()) };
+    }
     for (k, v) in opts {
         let rc = unsafe { mpv_set_option_string(mpv, cstr(k).as_ptr(), cstr(v).as_ptr()) };
         if rc < 0 {

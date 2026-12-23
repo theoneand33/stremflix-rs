@@ -24,7 +24,9 @@ impl App {
         self.timer_paused = None;
         self.preload = None;
         self.save_progress();
-        self.player = None;
+        if self.player.take().is_some() {
+            self.trim_soon();
+        }
     }
 
     /// A media key or OS overlay button; ignored when nothing plays.

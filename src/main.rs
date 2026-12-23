@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
 use stremflix_rs::addon::{AddonClient, Skip, SkipKind, AddonEntry, CatalogDef, DeepLink, Manifest, Meta, MetaPreview, PlayTarget, Stream, Video, flags_to_codes, parse_magnet_hash, sanitize_text};
-use stremflix_rs::{api, instance, key};
+use stremflix_rs::{api, image_cache::ImageCache, instance, key, memory};
 use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE, clamp_scale};
 use stremflix_rs::db::{Db, Download, List, Progress, SavedTitle, Watched};
 use stremflix_rs::download::{self, State};
@@ -386,8 +386,15 @@ struct App {
     posters: HashMap<String, Poster>,
     /// Frame being drawn, stamped on the posters it uses.
     poster_frame: u64,
+    /// The last frame that drew a page rather than the player.
+    page_frame: u64,
     /// Highest scale so far: card posters are sized for it, so zooming back in stays sharp.
     poster_ppp: f32,
+    images: ImageCache,
+    /// Marks this run as live in the database.
+    session: Option<tokio::task::JoinHandle<()>>,
+    /// When to hand freed memory back to the system; see [`App::trim_soon`].
+    trim_at: Option<Instant>,
     /// Limits concurrent poster decodes; a screenful arrives at once.
     poster_slots: Arc<tokio::sync::Semaphore>,
     folder: String,
@@ -537,6 +544,9 @@ struct App {
     media_shown: Option<(String, bool, u64)>,
 }
 
+/// X11 takes the icon as raw pixels: at 512 px that is 1 MB, here and in the X server.
+const WINDOW_ICON: &[u8] = if cfg!(target_os = "linux") { include_bytes!("../assets/icon-128.png") } else { include_bytes!("../assets/icon.png") };
+
 fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("STREMFLIX_RS_DATA") {
         return d.into();
@@ -581,6 +591,8 @@ impl App {
         let profile = profile::active(&root);
         let data_dir = profile::dir(&root, &profile);
         let db = Db::open(&data_dir.join("stremflix-rs.db"))?;
+        // One for all profiles: it holds only what addon servers sent.
+        let images = ImageCache::new(root.join("images"), stremflix_rs::image_cache::MAX_BYTES);
         let queue = download::Queue::load(&db, &data_dir)?;
         let search_history = settings::SEARCH_HISTORY.get(&db)?;
         let tab = TAB.get(&db)?;
@@ -589,7 +601,8 @@ impl App {
         stremflix_rs::addon::set_user_agent(&stremflix_rs::addon::valid_user_agent(&ua).unwrap_or_default());
         let mut app = Self {
             sub_style: settings::SUB_STYLE.get(&db)?,
-            rt: tokio::runtime::Runtime::new()?,
+            // Tasks mostly wait for the network; decoding and hashing run on blocking threads.
+            rt: tokio::runtime::Builder::new_multi_thread().worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(4))).enable_all().build()?,
             addons: Vec::new(),
             library: db.library_items()?,
             library_folders: db.library_folders()?,
@@ -708,7 +721,11 @@ impl App {
             search_open: false,
             posters: HashMap::new(),
             poster_frame: 0,
+            page_frame: 0,
             poster_ppp: 0.0,
+            images,
+            session: None,
+            trim_at: None,
             poster_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             player: None,
             cast: Casting::default(),
@@ -734,8 +751,15 @@ impl App {
             Ok(None) => {}
             Err(e) => eprintln!("database check: {e:#}"),
         }
-        if app.db.begin_session().unwrap_or(false) {
-            app.notice = Some("Stremflix did not exit cleanly last time. Playback progress is saved every second.".into());
+        if let Ok((crashed, mark)) = app.db.begin_session() {
+            if crashed {
+                app.notice = Some("Stremflix did not exit cleanly last time. Playback progress is saved every second.".into());
+            }
+            app.session = Some(app.rt.spawn_blocking(move || {
+                if let Err(e) = mark() {
+                    eprintln!("marking the session: {e:#}");
+                }
+            }));
         }
         let [kind, addr, user, pass] = &app.proxy;
         match stremflix_rs::addon::proxy_url(kind, addr, user, pass) {
@@ -1175,11 +1199,9 @@ impl App {
                 self.posters.insert(key, Poster { tex, failed, bytes, loading: false, asked: ppp, used: Cell::new(self.poster_frame) });
                 // Cheap check first: building the list clones every key, and a screenful of replies arrives at once.
                 if self.posters.len() > POSTER_CACHE || self.posters.values().map(|p| p.bytes).sum::<usize>() > POSTER_BYTES {
-                    let entries = self.posters.iter().map(|(k, p)| (p.used.get(), p.bytes, k.clone())).collect();
-                    for k in posters_to_evict(entries, self.poster_frame, POSTER_CACHE, POSTER_BYTES) {
-                        self.posters.remove(&k);
-                    }
+                    self.evict_posters(self.poster_frame, POSTER_CACHE, POSTER_BYTES);
                 }
+                self.trim_soon();
             }
             Msg::PickFile(key, title, source, subs, files, nav) => {
                 self.end_handover();
@@ -1198,6 +1220,14 @@ impl App {
                         self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
                     }
                     return;
+                }
+                // Usually loaded since the title was opened; else off the UI thread now.
+                if !player::mpv_loaded() {
+                    return self.spawn(ctx, async move {
+                        // A failure is remembered, and reported by the launch.
+                        let _ = tokio::task::spawn_blocking(player::load_mpv).await;
+                        Ok(Msg::Play(key, title, source, url, subs, torrent, sleep, nav))
+                    });
                 }
                 // Something other than the episode the TV waits for.
                 if self.cast.next.take().as_ref() != Some(&key) {
@@ -1253,6 +1283,7 @@ impl App {
                         let next = self.next_progress(&key, poster.clone());
                         let p = Playing { player, next, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash: None, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
+                        self.shed_posters();
                         // Force a fresh render so the previous video's last frame never flashes.
                         if let Some(v) = &mut self.video {
                             v.invalidate();
@@ -1353,6 +1384,9 @@ impl App {
     /// Shows and focuses the window, or hides it to the tray.
     fn show_window(&mut self, ctx: &egui::Context, show: bool) {
         self.hidden = !show;
+        if !show {
+            self.shed_posters();
+        }
         // shortcut: Wayland can't hide a window (winit ignores Visible), so it minimizes there instead.
         if !show && wayland() {
             return ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -1440,6 +1474,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// egui makes its glyph atlas as wide as the GPU allows (often 16384), and doubling a sheet that wide wastes megabytes, on the GPU and in a copy here.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(side) = &mut input.max_texture_side {
+            *side = (*side).min(stremflix_rs::addon::MAX_POSTER_SIDE as usize);
+        }
+    }
+
     /// Runs before each `ui`, and alone while the window is hidden, so messages, tray clicks and playback keep going.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(msg) = self.rx.try_recv() {
@@ -1456,6 +1497,15 @@ impl eframe::App for App {
         }
         // Wake for the next check; with a player (or sleep timer) running, the 500 ms tick below is sooner.
         ctx.request_repaint_after(NOTIFY_EVERY.saturating_sub(self.notify_check.elapsed()));
+        if let Some(at) = self.trim_at {
+            match at.checked_duration_since(Instant::now()) {
+                Some(left) => ctx.request_repaint_after(left),
+                None => {
+                    self.trim_at = None;
+                    self.rt.spawn_blocking(memory::trim);
+                }
+            }
+        }
         self.poll_player(ctx);
         self.auto_sync(ctx);
         self.publish_media();
@@ -1508,10 +1558,6 @@ impl eframe::App for App {
             }
         }
         ctx.input(|i| self.window.track(i.viewport()));
-        // Load libmpv off the UI thread once the first frames are up: loading it earlier delayed them by ~140 ms.
-        if ctx.cumulative_frame_nr() == 2 {
-            std::thread::spawn(stremflix_rs::player::load_mpv);
-        }
         // A dropped .torrent or media file, or a magnet pasted with no text field focused, plays at once.
         // Window systems deliver dropped files only, not dropped text, so magnets come in by paste.
         let (dropped, pasted) = ctx.input(|i| {
@@ -1532,6 +1578,10 @@ impl eframe::App for App {
             // Errors from the player's own controls (an external player that won't start) show while it plays.
             self.ui_toasts(&ctx, true);
             return;
+        }
+        self.page_frame = self.poster_frame;
+        if let (Some(v), Some(gl)) = (&mut self.video, frame.gl()) {
+            v.release(gl);
         }
 
         // Not a key repeat: holding Escape to leave the player must not also close the page under it. An open dropdown takes Escape for itself.
@@ -1601,11 +1651,16 @@ impl eframe::App for App {
         self.stop_casting_on_exit();
         self.stop_player();
         self.sync_before_exit();
+        // The mark it clears must have been written.
+        if let Some(mark) = self.session.take() {
+            let _ = self.rt.block_on(mark);
+        }
         let _ = self.db.end_session();
     }
 }
 
 fn main() -> eframe::Result {
+    memory::init();
     // A launch without an argument just focuses the open window.
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let arg = match parse_cli(&args) {
@@ -1667,7 +1722,7 @@ fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: vp
             .with_title("Stremflix-rs")
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon is a valid PNG")),
+            .with_icon(eframe::icon_data::from_png_bytes(WINDOW_ICON).expect("bundled icon is a valid PNG")),
         ..Default::default()
     };
     let creator: eframe::AppCreator = Box::new(move |cc| {
@@ -1689,6 +1744,8 @@ fn main() -> eframe::Result {
             })))
         });
         let (tx, ctx) = (app.tx.clone(), cc.egui_ctx.clone());
+        let images = app.images.clone();
+        app.rt.spawn_blocking(move || images.prune());
         app.tray = tray::spawn(&app.rt, include_bytes!("../assets/icon.png"), move |a| {
             let _ = tx.send(Msg::Tray(a));
             ctx.request_repaint();
@@ -2234,6 +2291,42 @@ mod tests {
         app.handle(&ctx, Msg::NoEpisodes("tt2".into(), "no episodes for S".into(), app.nav));
         assert!(matches!(&app.pending, Some((id, OnEpisodes::Next)) if id == "tt3"));
         assert!(app.error.is_some());
+    }
+
+    #[test]
+    fn a_stored_poster_is_shown_without_the_network() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        // Nothing listens there, so only the disk can answer.
+        let url = "http://127.0.0.1:9/p.png";
+        app.images.put(url, include_bytes!("../assets/icon-128.png"));
+        app.fetch_poster(&ctx, url.into());
+        let msg = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        app.handle(&ctx, msg);
+        assert_eq!(app.posters[url].tex.as_ref().map(|t| t.size()), Some([128, 128]));
+        // One that is no image is fetched instead, and fails here.
+        let bad = "http://127.0.0.1:9/bad.png";
+        app.images.put(bad, b"not an image");
+        app.fetch_poster(&ctx, bad.into());
+        let msg = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        app.handle(&ctx, msg);
+        assert!(app.posters[bad].failed);
+    }
+
+    #[test]
+    fn hiding_the_window_keeps_the_images_of_the_last_page() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        // Frame 7 drew the page; the player, up since, drew the next episode's image.
+        (app.page_frame, app.poster_frame) = (7, 9);
+        for (key, used) in [("old", 3), ("page 1", 7), ("page 2", 7), ("up next", 9)] {
+            app.posters.insert(key.into(), Poster { tex: None, failed: false, bytes: 10, loading: false, asked: 1.0, used: Cell::new(used) });
+        }
+        app.show_window(&ctx, false);
+        let mut left: Vec<&str> = app.posters.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["page 1", "page 2", "up next"]);
+        assert!(app.trim_at.is_some(), "their memory goes back to the system");
     }
 
     #[test]

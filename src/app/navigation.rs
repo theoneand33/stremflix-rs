@@ -185,6 +185,8 @@ impl App {
     pub(crate) fn open_meta(&mut self, ctx: &egui::Context, meta: MetaPreview, autoplay: bool) {
         // Opening any title cancels a play/show request still waiting for episodes.
         self.pending = None;
+        // Something will likely play next: have libmpv ready by then.
+        self.rt.spawn_blocking(player::load_mpv);
         if meta.kind != "series" {
             self.fetch_details(ctx, &meta);
             return self.open_streams(ctx, meta, None, if autoplay { Autoplay::Only } else { Autoplay::Off });

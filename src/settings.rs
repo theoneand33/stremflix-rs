@@ -2,7 +2,7 @@
 //! A missing or invalid stored value reads as the default.
 
 use crate::db::Db;
-use crate::player::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX};
+use crate::player::{self, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX};
 use crate::torrent::Profile;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -110,9 +110,9 @@ pub const SEEK_STEP_SHIFT: Setting<u32> = Setting::new("seek_step_shift", || 30,
 pub const HWDEC: Setting<bool> = flag("hwdec", || true);
 pub const BRIGHTNESS: Setting<i32> = Setting::new("brightness", || 0, decode_picture, |v| v.to_string());
 pub const CONTRAST: Setting<i32> = Setting::new("contrast", || 0, decode_picture, |v| v.to_string());
-/// Bytes and seconds read ahead of playback; 0 is mpv's default.
+/// Bytes read ahead of playback (0 is mpv's default) and seconds (0 is until those bytes are full).
 pub const BUFFER: Setting<u64> = Setting::new("buffer", || 0, |s| s.parse().ok().filter(|v| BUFFER_SIZES.iter().any(|c| c.1 == *v)), |v| v.to_string());
-pub const READ_AHEAD: Setting<u64> = Setting::new("read_ahead", || 0, |s| s.parse().ok().filter(|v| READ_AHEADS.iter().any(|c| c.1 == *v)), |v| v.to_string());
+pub const READ_AHEAD: Setting<u64> = Setting::new("read_ahead", || player::READ_AHEAD, |s| s.parse().ok().filter(|v| READ_AHEADS.iter().any(|c| c.1 == *v)), |v| v.to_string());
 /// Audio formats sent to the output undecoded.
 pub const PASSTHROUGH: Setting<String> = Setting::new("audio_passthrough", String::new, |s| PASSTHROUGHS.iter().any(|c| c.1 == s).then(|| s.into()), String::clone);
 /// Paths of the user's GLSL shaders, in the order they run.
@@ -259,7 +259,7 @@ mod tests {
     fn tuning_reads_what_was_saved_and_drops_values_not_offered() {
         let (_d, db) = db();
         assert_eq!(tuning(&db).unwrap(), Tuning::default());
-        let t = Tuning { brightness: -15, contrast: 20, buffer: BUFFER_SIZES[2].1, read_ahead: READ_AHEADS[1].1, passthrough: PASSTHROUGHS[1].1.into(), shaders: vec!["/s/a:b.glsl".into(), "/s/crt.glsl".into()] };
+        let t = Tuning { brightness: -15, contrast: 20, buffer: BUFFER_SIZES[2].1, read_ahead: READ_AHEADS[2].1, passthrough: PASSTHROUGHS[1].1.into(), shaders: vec!["/s/a:b.glsl".into(), "/s/crt.glsl".into()] };
         for (k, v) in [BRIGHTNESS.entry(&t.brightness), CONTRAST.entry(&t.contrast), BUFFER.entry(&t.buffer), READ_AHEAD.entry(&t.read_ahead), PASSTHROUGH.entry(&t.passthrough), SHADERS.entry(&t.shaders)] {
             db.set_setting(k, &v).unwrap();
         }

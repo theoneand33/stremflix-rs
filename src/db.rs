@@ -72,6 +72,7 @@ pub type Marks = HashMap<String, Option<i64>>;
 
 pub struct Db {
     conn: Connection,
+    path: PathBuf,
     /// See [`Db::take_changed`].
     changed: Cell<bool>,
 }
@@ -219,7 +220,7 @@ impl Db {
                 conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col}"), [])?;
             }
         }
-        Ok(Self { conn, changed: Cell::new(false) })
+        Ok(Self { conn, path: path.into(), changed: Cell::new(false) })
     }
 
     /// Whether the user changed anything a Stremio account holds (addons, library, progress, watched) since the last call.
@@ -761,11 +762,15 @@ impl Db {
         Ok(())
     }
 
-    /// Mark this run as live; true if the previous run never cleared the mark (crash, kill, power loss).
-    pub fn begin_session(&self) -> Result<bool> {
-        let crashed = self.setting("running")?.is_some();
-        self.set_setting("running", "1")?;
-        Ok(crashed)
+    /// Whether the previous run never cleared its mark (crash, kill, power loss), and what marks this run as live.
+    /// The mark is the first write after a start, which waits for the disk (7-25 ms on an SSD): call it off the UI thread,
+    /// and let it finish before [`end_session`](Self::end_session).
+    pub fn begin_session(&self) -> Result<(bool, impl FnOnce() -> Result<()> + Send + 'static)> {
+        let (crashed, path) = (self.setting("running")?.is_some(), self.path.clone());
+        Ok((crashed, move || {
+            Connection::open(path)?.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('running', '1')", [])?;
+            Ok(())
+        }))
     }
 
     pub fn end_session(&self) -> Result<()> {
@@ -995,17 +1000,23 @@ fn row_progress(r: &rusqlite::Row) -> rusqlite::Result<Progress> {
 mod tests {
     use super::*;
 
+    fn begin(db: &Db) -> bool {
+        let (crashed, mark) = db.begin_session().unwrap();
+        mark().unwrap();
+        crashed
+    }
+
     #[test]
     fn unclean_exit_detected_and_cleared() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let db = Db::open(&path).unwrap();
-        assert!(!db.begin_session().unwrap());
+        assert!(!begin(&db));
         assert_eq!(db.quick_check().unwrap(), None);
         drop(db); // no end_session: simulates a crash
         let db = Db::open(&path).unwrap();
-        assert!(db.begin_session().unwrap());
+        assert!(begin(&db));
         db.end_session().unwrap();
-        assert!(!db.begin_session().unwrap());
+        assert!(!begin(&db));
     }
 }

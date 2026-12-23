@@ -10,10 +10,16 @@ pub const BUFFER_SIZES: [(&str, u64); 6] = [("Default (150 MB)", 0), ("50 MB", 5
 /// None is shorter than a minute: seek previews of a torrent wait until playback has 10 s to spare.
 pub const READ_AHEADS: [(&str, u64); 5] = [("Until full", 0), ("1 minute", 60), ("2 minutes", 120), ("5 minutes", 300), ("10 minutes", 600)];
 
+/// Default for [`READ_AHEADS`]: enough to ride out a network hiccup without holding 150 MB of a stream that needs 60.
+pub const READ_AHEAD: u64 = 60;
+
+/// Bytes kept behind the playhead, for seeking back without a new request (mpv's default is 50 MB, plus whatever the read-ahead leaves unused).
+const BACK_BUFFER: u64 = 32 << 20;
+
 /// Formats sent undecoded: label and mpv `audio-spdif`. An optical link carries no E-AC3.
 pub const PASSTHROUGHS: [(&str, &str); 3] = [("Off", ""), ("AC3, DTS", "ac3,dts"), ("AC3, DTS, E-AC3", "ac3,dts,eac3")];
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tuning {
     pub brightness: i32,
     pub contrast: i32,
@@ -27,11 +33,19 @@ pub struct Tuning {
     pub shaders: Vec<String>,
 }
 
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { brightness: 0, contrast: 0, buffer: 0, read_ahead: READ_AHEAD, passthrough: String::new(), shaders: Vec::new() }
+    }
+}
+
 impl Tuning {
     /// mpv options to start with; what is at mpv's default is left out.
     pub(super) fn options(&self) -> Vec<(String, String)> {
         let number = |k: &str, v: i64| (v != 0).then(|| (k.to_string(), v.to_string()));
         [
+            number("demuxer-max-back-bytes", BACK_BUFFER as i64),
+            Some(("demuxer-donate-buffer".into(), "no".into())),
             number("brightness", self.brightness.into()),
             number("contrast", self.contrast.into()),
             number("demuxer-max-bytes", self.buffer as i64),
@@ -61,8 +75,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_leave_mpv_alone() {
-        assert!(Tuning::default().options().is_empty());
+    fn defaults_only_bound_the_buffers() {
+        let opts = Tuning::default().options();
+        let names: Vec<&str> = opts.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["demuxer-max-back-bytes", "demuxer-donate-buffer", "cache-secs"]);
+        assert!(READ_AHEADS.iter().any(|c| c.1 == READ_AHEAD), "Settings can show the default");
     }
 
     #[test]
