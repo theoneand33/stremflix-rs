@@ -2,7 +2,7 @@
 //! A missing or invalid stored value reads as the default.
 
 use crate::db::Db;
-use crate::player::{SPEEDS, SubStyle, VOLUME_MAX};
+use crate::player::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX};
 use crate::torrent::Profile;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -108,6 +108,15 @@ pub const SEEK_STEP_RANGE: std::ops::RangeInclusive<u32> = 1..=600;
 pub const SEEK_STEP: Setting<u32> = Setting::new("seek_step", || 10, |s| s.parse().ok().filter(|v| SEEK_STEP_RANGE.contains(v)), |v| v.to_string());
 pub const SEEK_STEP_SHIFT: Setting<u32> = Setting::new("seek_step_shift", || 30, |s| s.parse().ok().filter(|v| SEEK_STEP_RANGE.contains(v)), |v| v.to_string());
 pub const HWDEC: Setting<bool> = flag("hwdec", || true);
+pub const BRIGHTNESS: Setting<i32> = Setting::new("brightness", || 0, decode_picture, |v| v.to_string());
+pub const CONTRAST: Setting<i32> = Setting::new("contrast", || 0, decode_picture, |v| v.to_string());
+/// Bytes and seconds read ahead of playback; 0 is mpv's default.
+pub const BUFFER: Setting<u64> = Setting::new("buffer", || 0, |s| s.parse().ok().filter(|v| BUFFER_SIZES.iter().any(|c| c.1 == *v)), |v| v.to_string());
+pub const READ_AHEAD: Setting<u64> = Setting::new("read_ahead", || 0, |s| s.parse().ok().filter(|v| READ_AHEADS.iter().any(|c| c.1 == *v)), |v| v.to_string());
+/// Audio formats sent to the output undecoded.
+pub const PASSTHROUGH: Setting<String> = Setting::new("audio_passthrough", String::new, |s| PASSTHROUGHS.iter().any(|c| c.1 == s).then(|| s.into()), String::clone);
+/// Paths of the user's GLSL shaders, in the order they run.
+pub const SHADERS: Setting<Vec<String>> = keys("shaders");
 pub const AUTOPLAY_NEXT: Setting<bool> = flag("autoplay_next", || true);
 pub const INTRODB: Setting<bool> = flag("introdb", || true);
 pub const NOTIFY_EPS: Setting<bool> = flag("notify_eps", || true);
@@ -183,6 +192,15 @@ pub fn subs_off(db: &Db) -> Result<bool> {
     })
 }
 
+/// What a video starts with besides its source and subtitles.
+pub fn tuning(db: &Db) -> Result<Tuning> {
+    Ok(Tuning { brightness: BRIGHTNESS.get(db)?, contrast: CONTRAST.get(db)?, buffer: BUFFER.get(db)?, read_ahead: READ_AHEAD.get(db)?, passthrough: PASSTHROUGH.get(db)?, shaders: SHADERS.get(db)? })
+}
+
+fn decode_picture(s: &str) -> Option<i32> {
+    s.parse().ok().filter(|v| PICTURE_RANGE.contains(v))
+}
+
 /// Bounds a UI zoom factor to 0.75-2.0 in 0.05 steps; non-finite falls back to 1.0.
 pub fn clamp_scale(z: f32) -> f32 {
     if z.is_finite() { ((z * 20.0).round() / 20.0).clamp(0.75, 2.0) } else { 1.0 }
@@ -235,6 +253,21 @@ mod tests {
         assert_eq!(UI_SCALE.get(&db).unwrap(), 2.0);
         db.set_setting(STREMIO_AUTH.key, "").unwrap();
         assert_eq!(STREMIO_AUTH.get(&db).unwrap(), None);
+    }
+
+    #[test]
+    fn tuning_reads_what_was_saved_and_drops_values_not_offered() {
+        let (_d, db) = db();
+        assert_eq!(tuning(&db).unwrap(), Tuning::default());
+        let t = Tuning { brightness: -15, contrast: 20, buffer: BUFFER_SIZES[2].1, read_ahead: READ_AHEADS[1].1, passthrough: PASSTHROUGHS[1].1.into(), shaders: vec!["/s/a:b.glsl".into(), "/s/crt.glsl".into()] };
+        for (k, v) in [BRIGHTNESS.entry(&t.brightness), CONTRAST.entry(&t.contrast), BUFFER.entry(&t.buffer), READ_AHEAD.entry(&t.read_ahead), PASSTHROUGH.entry(&t.passthrough), SHADERS.entry(&t.shaders)] {
+            db.set_setting(k, &v).unwrap();
+        }
+        assert_eq!(tuning(&db).unwrap(), t);
+        for (k, bad) in [(BRIGHTNESS.key, "101"), (CONTRAST.key, "NaN"), (BUFFER.key, "7"), (READ_AHEAD.key, "-1"), (PASSTHROUGH.key, "ac3,x"), (SHADERS.key, "/s/a.glsl")] {
+            db.set_setting(k, bad).unwrap();
+        }
+        assert_eq!(tuning(&db).unwrap(), Tuning::default());
     }
 
     #[test]

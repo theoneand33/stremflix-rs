@@ -733,6 +733,20 @@ impl App {
                                     p.zoom = 0;
                                     cmd(&["set", "video-zoom", "0"]);
                                 }
+                                for (label, prop, setting, v) in [("Brightness", "brightness", &settings::BRIGHTNESS, &mut self.tuning.brightness), ("Contrast", "contrast", &settings::CONTRAST, &mut self.tuning.contrast)] {
+                                    let mut new = *v + 5 * stepper(ui, label, &if *v == 0 { "0".into() } else { format!("{v:+}") });
+                                    if *v != 0 && link_button(ui, &format!("Reset {}", label.to_lowercase())).clicked() {
+                                        new = 0;
+                                    }
+                                    let new = new.clamp(*PICTURE_RANGE.start(), *PICTURE_RANGE.end());
+                                    if new != *v {
+                                        *v = new;
+                                        cmd(&["set", prop, &new.to_string()]);
+                                        if let Err(e) = setting.set(&self.db, &new) {
+                                            report(&mut self.error, format!("saving {}: {e:#}", setting.key));
+                                        }
+                                    }
+                                }
                                 menu_heading(ui, "Loop");
                                 chip_row(ui, |ui| {
                                     // A pill, not a switch row: the panel must stay short enough to clear the seek bar at 700 px.

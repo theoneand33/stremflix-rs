@@ -17,7 +17,7 @@ use stremflix_rs::download::{self, State};
 use stremflix_rs::library::{LibraryItem, is_media, scan};
 use eframe::glow;
 use stremflix_rs::profile;
-use stremflix_rs::player::{self, Asked, chapter_skips, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, prefer_lang, valid_langs, zoom_value};
+use stremflix_rs::player::{self, Asked, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, chapter_skips, shader_path, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, prefer_lang, valid_langs, zoom_value};
 use stremflix_rs::stremio_account::{Account, Synced};
 use stremflix_rs::stremio_import::{self, Import};
 use stremflix_rs::torrent::{NetStats, Profile, SeedLimit, TorrentEngine, fmt_rate};
@@ -466,6 +466,10 @@ struct App {
     diag_msg: Option<String>,
     /// mpv hardware decoding.
     hwdec: bool,
+    /// Picture, shaders, buffering and audio passthrough for the next video.
+    tuning: Tuning,
+    /// Settings > Player: the shader path being typed.
+    shader_entry: String,
     /// Custom Home row order and hidden rows (row keys).
     home_order: Vec<String>,
     /// Addon priority per content type (movie, series): addon URLs, first = highest; a type without one follows the global order.
@@ -634,6 +638,8 @@ impl App {
             diag_msg: None,
             external_player: settings::EXTERNAL_PLAYER.get(&db)?,
             hwdec: settings::HWDEC.get(&db)?,
+            tuning: settings::tuning(&db)?,
+            shader_entry: String::new(),
             home_order: settings::HOME_ORDER.get(&db)?,
             addon_orders: ADDON_ORDER_KINDS.iter().map(|k| Ok((k.to_string(), settings::ADDON_ORDER.get_at(&db, k)?))).collect::<anyhow::Result<_>>()?,
             addon_order_kind: String::new(),
@@ -1227,7 +1233,7 @@ impl App {
                 let demuxer = self.selected.as_ref().and_then(|(_, streams, _)| own_stream(streams, &source, &url)).and_then(|s| s.hints.demuxer);
                 self.remember_episode_stream(&key, &source);
                 let (alang, slang) = (lang(&settings::ALANG), lang(&settings::SLANG));
-                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style };
+                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style, tuning: &self.tuning };
                 match Player::launch(&url, &launch, gl_proc, Box::new(move || wake.request_repaint())) {
                     Ok(player) => {
                         // It goes to the TV once it is open: no sound from here until then.

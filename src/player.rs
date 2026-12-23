@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod thumb_stream;
+mod tuning;
+pub use tuning::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, shader_path};
 pub use thumb_stream::ByteSource;
 
 #[repr(C)]
@@ -935,6 +937,7 @@ pub struct Launch<'a> {
     pub speed: f64,
     pub volume: f64,
     pub sub_style: SubStyle,
+    pub tuning: &'a Tuning,
 }
 
 impl Player {
@@ -978,6 +981,7 @@ impl Player {
             opts.push(("sid".into(), "no".into()));
         }
         opts.extend(net_options(source, o.headers, o.demuxer));
+        opts.extend(o.tuning.options());
         // Before the user's args, so `--gpu-dumb-mode=no` there still wins.
         if gl_renderer(&p.gl_proc).is_some_and(|r| is_software_renderer(&r)) {
             opts.push(("gpu-dumb-mode".into(), "yes".into()));
@@ -1004,6 +1008,13 @@ impl Player {
         for (k, v) in [("speed", o.speed.to_string()), ("volume", o.volume.to_string())].into_iter().chain(o.sub_style.props()) {
             if let Err(e) = p.command(&["set", k, &v]) {
                 crate::elog!("mpv {k}={v}: {e:#}");
+            }
+        }
+        // `change-list`, not `glsl-shaders`: that splits its value at `:` or `;`, which a path may hold.
+        for f in &o.tuning.shaders {
+            // mpv itself takes a file that has since been moved or deleted, without a word.
+            if let Err(e) = shader_path(f).map_err(anyhow::Error::msg).and_then(|f| p.command(&["change-list", "glsl-shaders", "append", &f])) {
+                crate::elog!("mpv shader {f}: {e:#}");
             }
         }
         if crate::addon::is_youtube(source) {

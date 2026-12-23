@@ -10,7 +10,7 @@ src/settings.rs Every setting: its key, default and stored form (`Setting<T>`); 
 src/library.rs  Recursive media-file scan (walkdir)
 src/profile.rs  Household profiles: one data folder each, the active one named in `<data>/profile`
 src/download.rs Offline downloads: the download queue (at most 2 transfers, pause/resume), safe file names, streaming a URL (or the local torrent stream) to a file
-src/player.rs   libmpv (FFI) in-process: OpenGL-rendered frames, observed properties, IPC server, launch options
+src/player.rs   libmpv (FFI) in-process: OpenGL-rendered frames, observed properties, IPC server, launch options; player/tuning.rs has the picture, shader, buffering and audio passthrough ones
 src/cast/       Casting to Chromecast and DLNA TVs: discovery (mDNS, SSDP), one driver per protocol behind `Session`, and the LAN relay a TV downloads from
 src/torrent.rs  librqbit session + its HTTP streaming API on 127.0.0.1; releases run in the background, ordered before later streams
 src/tray.rs     Tray icon (Show/Hide, Play/Pause, Quit): ksni StatusNotifierItem over D-Bus on Linux (no GTK), tray-icon on Windows/macOS

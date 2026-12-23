@@ -379,6 +379,42 @@ impl App {
                 }
             });
         }
+        for (label, setting, val, choices) in [("Buffer size", &settings::BUFFER, &mut self.tuning.buffer, &BUFFER_SIZES[..]), ("Read ahead", &settings::READ_AHEAD, &mut self.tuning.read_ahead, &READ_AHEADS[..])] {
+            if combo_row(ui, label, val, choices) {
+                save.push(setting.entry(val));
+            }
+        }
+        caption(ui, "How much of a stream to load ahead of playback, in memory. Loading stops at whichever limit comes first.");
+        if combo_row(ui, "Audio passthrough", &mut self.tuning.passthrough, &PASSTHROUGHS.map(|(label, v)| (label, v.to_string()))) {
+            save.push(settings::PASSTHROUGH.entry(&self.tuning.passthrough));
+        }
+        caption(ui, "Sends these formats undecoded to a soundbar or receiver that supports them. An optical cable can't carry E-AC3. The app's volume and mute don't affect passed-through sound, and it may stutter at speeds other than 1x.");
+        if form_row(ui, "Video shaders", &mut self.shader_entry, "/path/to/crt.glsl", "Add", Some("An mpv GLSL shader file"), false) {
+            match shader_path(&self.shader_entry) {
+                Ok(f) => {
+                    if !self.tuning.shaders.contains(&f) {
+                        self.tuning.shaders.push(f);
+                        save.push(settings::SHADERS.entry(&self.tuning.shaders));
+                    }
+                    self.shader_entry.clear();
+                }
+                Err(e) => report(&mut self.error, e),
+            }
+        }
+        let mut remove = None;
+        for (i, f) in self.tuning.shaders.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if small_button(ui, "Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.add(egui::Label::new(f).truncate());
+            });
+        }
+        if let Some(i) = remove {
+            self.tuning.shaders.remove(i);
+            save.push(settings::SHADERS.entry(&self.tuning.shaders));
+        }
+        caption(ui, "Shaders run in this order. These settings apply from the next video.");
         row_title(ui, "Languages");
         for (i, setting, label) in [(0, &settings::ALANG, "Audio"), (1, &settings::SLANG, "Subtitles")] {
             field_row(ui, label, |ui, l| {
