@@ -209,6 +209,9 @@ impl App {
         if p.on_tv {
             overlay(&mut p.player.state, &status);
             p.volume = status.volume.map_or(self.volume, |v| (v * TV_VOLUME_MAX).round());
+        } else {
+            // Not mpv's, which is always paused here: what the TV will do, and what the next press toggles.
+            p.player.state.paused = p.tv_paused;
         }
         if let Phase::Closed(why) = status.phase {
             match why {
