@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 mod thumb_stream;
 mod tuning;
-pub use tuning::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEAD, READ_AHEADS, Tuning, shader_path};
+pub use tuning::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, shader_path};
 pub use thumb_stream::ByteSource;
 
 #[repr(C)]

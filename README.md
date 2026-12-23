@@ -86,7 +86,7 @@ Hovering or dragging the seek bar shows a preview frame of that moment (not for 
 
 Settings → Player also sets, from the next video on:
 
-- **Buffer size** and **Read ahead**: how much of a stream to load ahead of playback, in memory (default: one minute, up to 150 MB). 32 MB of what was played is kept for seeking back.
+- **Buffer size** and **Read ahead**: how much of a stream to load ahead of playback, in memory (default: one minute, up to 150 MB; a buffer size you pick is filled unless you also pick a read-ahead). 32 MB of what was played is kept for seeking back.
 - **Audio passthrough**: sends AC3, DTS and E-AC3 undecoded to a soundbar or receiver. Pick the choice without E-AC3 for an optical cable. The app's volume and mute don't affect passed-through sound, and it may stutter at speeds other than 1x.
 - **Video shaders**: your own mpv GLSL shader files (CRT effects, upscalers), run in the order listed. None are included, and they don't run on a software OpenGL renderer.
 
