@@ -52,7 +52,7 @@ fn overlay(s: &mut player::State, tv: &cast::Status) {
     s.buffering = tv.phase == Phase::Buffering;
     // Like mpv at the end of a file: paused on the last frame.
     s.eof = tv.phase == Phase::Finished;
-    s.paused = matches!(tv.phase, Phase::Paused | Phase::Finished);
+    s.paused = tv.paused;
     s.muted = tv.muted;
 }
 
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn a_finished_tv_counts_as_the_end_of_the_file() {
-        let tv = |phase, pos| cast::Status { phase, pos, dur: 100.0, volume: None, muted: false };
+        let tv = |phase, pos| cast::Status { paused: matches!(phase, Phase::Paused | Phase::Finished), phase, pos, dur: 100.0, volume: None, muted: false };
         let mut st = player::State::default();
         overlay(&mut st, &tv(Phase::Finished, 100.0));
         assert!(at_end(st.pos, st.dur, st.paused, st.eof), "autoplays the next episode");

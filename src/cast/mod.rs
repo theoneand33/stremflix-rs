@@ -141,6 +141,8 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub phase: Phase,
+    /// Not to play on by itself; while buffering, what it will do after that.
+    pub paused: bool,
     /// Seconds; `dur` is 0 until known.
     pub pos: f64,
     pub dur: f64,
@@ -188,7 +190,7 @@ pub struct Session {
 impl Session {
     /// Call inside a tokio runtime. `wake` runs whenever [`status`](Self::status) has news.
     pub fn start(device: Device, wake: Box<dyn Fn() + Send + Sync>) -> Self {
-        let status = Status { phase: Phase::Buffering, pos: 0.0, dur: 0.0, volume: None, muted: false };
+        let status = Status { phase: Phase::Buffering, paused: false, pos: 0.0, dur: 0.0, volume: None, muted: false };
         let shared = Arc::new(Shared { state: Mutex::new(State { status, at: Instant::now(), load: 0, item: None, playback_sent: None, sound_sent: None, warning: None }), wake });
         let (tx, rx) = unbounded_channel();
         let task = tokio::spawn(run(device.clone(), Inbox { rx, held: None }, Report { shared: shared.clone(), load: 0 }));
@@ -201,7 +203,7 @@ impl Session {
         s.load += 1;
         s.at = Instant::now();
         s.playback_sent = None;
-        (s.status.pos, s.status.dur) = (item.start, item.dur);
+        (s.status.pos, s.status.dur, s.status.paused) = (item.start, item.dur, false);
         if !matches!(s.status.phase, Phase::Closed(_)) {
             s.status.phase = Phase::Buffering;
         }
@@ -224,9 +226,12 @@ impl Session {
         s.at = Instant::now();
         *(if matches!(c, Control::Volume(_) | Control::Mute(_)) { &mut s.sound_sent } else { &mut s.playback_sent }) = Some(Instant::now());
         match c {
-            Control::Play if s.status.phase == Phase::Paused => s.status.phase = Phase::Playing,
-            Control::Pause if s.status.phase == Phase::Playing => s.status.phase = Phase::Paused,
-            Control::Play | Control::Pause => {}
+            Control::Play | Control::Pause => {
+                s.status.paused = c == Control::Pause;
+                if matches!(s.status.phase, Phase::Playing | Phase::Paused) {
+                    s.status.phase = if s.status.paused { Phase::Paused } else { Phase::Playing };
+                }
+            }
             Control::Seek(t) => s.status.pos = t,
             Control::Volume(v) => s.status.volume = Some(v),
             Control::Mute(on) => s.status.muted = on,
@@ -317,6 +322,11 @@ impl Report {
         s.at = Instant::now();
         // Devices tend to report 0 once they are done.
         s.status.pos = if phase == Phase::Finished { s.status.dur } else { pos };
+        match phase {
+            Phase::Paused | Phase::Finished => s.status.paused = true,
+            Phase::Playing => s.status.paused = false,
+            Phase::Buffering | Phase::Closed(_) => {}
+        }
         s.status.phase = phase;
         drop(s);
         (self.shared.wake)();

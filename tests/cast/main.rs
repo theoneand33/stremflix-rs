@@ -157,7 +157,12 @@ async fn obeys_while_loading(device: Device, tv: Shared) {
     let s = start(device);
     s.load(item(&video));
     s.send(Control::Seek(60.0));
-    s.send(Control::Pause);
+    // Shown and undone at once, though the device can't do it yet.
+    for (c, paused) in [(Control::Pause, true), (Control::Play, false), (Control::Pause, true)] {
+        s.send(c);
+        let st = s.status();
+        assert!(st.phase == Phase::Buffering && st.paused == paused, "{c:?}: {st:?}");
+    }
     let st = until(&s, "paused", |st| st.phase == Phase::Paused).await;
     assert!((60.0..65.0).contains(&st.pos), "{st:?}");
     let t = tv.lock().unwrap();
