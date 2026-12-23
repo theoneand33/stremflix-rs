@@ -380,6 +380,8 @@ pub struct Player {
     subs_opened: usize,
     /// The state [`suspend`](Self::suspend) left off at.
     suspended: Option<State>,
+    /// For the next load: the subtitle track that was selected before, `Some(None)` for off.
+    reselect: Option<Option<Track>>,
     /// Subtitles off (last choice was "Off").
     subs_off: Cell<bool>,
     smart: SmartSubs,
@@ -949,7 +951,7 @@ impl Player {
         if mpv.is_null() {
             bail!("failed to create mpv instance");
         }
-        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), source: source.to_string(), loaded: false, subs_opening: 0, subs_opened: 0, suspended: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
+        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), source: source.to_string(), loaded: false, subs_opening: 0, subs_opened: 0, suspended: None, reselect: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
         let socket = ipc_socket_path();
         let _ = std::fs::remove_file(&socket);
         let mut opts: Vec<(String, String)> = [
@@ -1077,6 +1079,7 @@ impl Player {
     /// Opens the file again at `t` seconds, paused.
     pub fn resume(&mut self, t: f64) -> Result<()> {
         if let Some(s) = self.suspended.take() {
+            self.reselect = Some(s.tracks.iter().find(|t| t.kind == "sub" && t.selected).cloned());
             self.state = State { paused: true, eof: false, ..s };
         }
         self.reopen(t)
@@ -1123,7 +1126,20 @@ impl Player {
                     self.loaded = true;
                     // A yt-dlp error before a successful load did not stop it, so a later failure is not its fault.
                     self.ytdl_error = None;
-                    let pick = if self.subs_off.get() { None } else if self.slang.is_empty() { Some(0) } else { pick_sub(&self.subs, &self.slang) };
+                    let pick = if let Some(before) = self.reselect.take() {
+                        let added = before.as_ref().and_then(|t| self.subs.iter().position(|(url, _)| Some(url) == t.external.as_ref()));
+                        // One of the file's own, or none: else mpv chooses by itself.
+                        if added.is_none() {
+                            let _ = command_on(self.mpv, 0, &["set", "sid", &before.map_or("no".into(), |t| t.id.to_string())]);
+                        }
+                        added
+                    } else if self.subs_off.get() {
+                        None
+                    } else if self.slang.is_empty() {
+                        Some(0)
+                    } else {
+                        pick_sub(&self.subs, &self.slang)
+                    };
                     (self.subs_opening, self.subs_opened) = (0, 0);
                     for (i, (url, lang)) in self.subs.iter().enumerate() {
                         if command_on(self.mpv, SUB_OPENED, &["sub-add", url, if Some(i) == pick { "select" } else { "auto" }, "", lang]).is_ok() {

@@ -130,12 +130,15 @@ impl App {
         {
             return report(&mut self.error, e);
         }
+        // From one TV to another, paused stays paused.
+        let paused = self.player.as_ref().is_some_and(|p| p.on_tv && p.player.state.paused);
         self.stop_casting();
         // No sound from here until the TV has it, however long it takes to open.
-        if let Some(p) = &mut self.player
-            && let Err(e) = p.player.command(&["set", "pause", "yes"])
-        {
-            report(&mut self.error, e);
+        if let Some(p) = &mut self.player {
+            p.tv_paused = paused;
+            if let Err(e) = p.player.command(&["set", "pause", "yes"]) {
+                report(&mut self.error, e);
+            }
         }
         let wake = ctx.clone();
         let _rt = self.rt.enter();
