@@ -14,6 +14,8 @@ pub(crate) struct Casting {
     pub(crate) searching: bool,
     /// Outlives a player: the next episode goes to the same TV.
     pub(crate) session: Option<Session>,
+    /// Key of that episode, while it is being opened.
+    pub(crate) next: Option<String>,
 }
 
 impl Casting {
@@ -65,7 +67,8 @@ impl Playing {
                 Ok(())
             }
             Some(tv) if self.on_tv => {
-                if let Some(c) = tv_control(args, &self.player.state) {
+                // A step from a volume the TV hasn't told yet could be a loud one.
+                if let Some(c) = tv_control(args, &self.player.state).filter(|c| !matches!(c, Control::Volume(_)) || tv.status().volume.is_some()) {
                     tv.send(c);
                 }
                 Ok(())
@@ -202,7 +205,7 @@ impl App {
         let status = tv.status();
         if p.on_tv {
             overlay(&mut p.player.state, &status);
-            p.volume = (status.volume * TV_VOLUME_MAX).round();
+            p.volume = status.volume.map_or(self.volume, |v| (v * TV_VOLUME_MAX).round());
         }
         if let Phase::Closed(why) = status.phase {
             match why {
@@ -233,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_finished_tv_counts_as_the_end_of_the_file() {
-        let tv = |phase, pos| cast::Status { phase, pos, dur: 100.0, volume: 1.0, muted: false };
+        let tv = |phase, pos| cast::Status { phase, pos, dur: 100.0, volume: None, muted: false };
         let mut st = player::State::default();
         overlay(&mut st, &tv(Phase::Finished, 100.0));
         assert!(at_end(st.pos, st.dur, st.paused, st.eof), "autoplays the next episode");

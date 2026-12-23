@@ -1193,6 +1193,10 @@ impl App {
                     }
                     return;
                 }
+                // Something other than the episode the TV waits for.
+                if self.cast.next.take().as_ref() != Some(&key) {
+                    self.end_handover();
+                }
                 self.end_playback();
                 self.sleep = sleep;
                 self.release_torrents(torrent);

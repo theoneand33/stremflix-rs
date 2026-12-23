@@ -161,6 +161,7 @@ impl App {
         let preload = self.preload.take();
         // The next episode may come from the same torrent (a season pack), so it keeps running until the next one plays.
         self.end_playback();
+        self.cast.next = next.as_ref().map(|(m, v)| Self::episode_key(m, v).0);
         match next {
             Some((m, v)) => match preload.filter(|(id, _)| *id == v.id).and_then(|(_, found)| found) {
                 Some((streams, subs)) => {

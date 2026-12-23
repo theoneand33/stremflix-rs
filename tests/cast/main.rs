@@ -68,7 +68,7 @@ async fn plays_and_obeys(device: Device, tv: Shared) {
     assert_eq!(s.status().pos, 30.0, "the resume point holds until the device plays");
     let st = until(&s, "playing", |st| st.phase == Phase::Playing && st.dur > 0.0).await;
     assert!(st.pos >= 30.0 && st.pos < 35.0 && st.dur == 120.0, "{st:?}");
-    assert_eq!(st.volume, 0.4, "the device's own volume");
+    assert_eq!(st.volume, Some(0.4), "the device's own volume");
     {
         let t = tv.lock().unwrap();
         assert_eq!(t.mime, "video/mp4");
@@ -206,16 +206,24 @@ async fn both_ignore_an_absurd_duration() {
 /// Even for a device that keeps its connection but stops reading, as a paused TV does.
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_ends_a_running_transfer() {
-    let source = std::sync::Arc::new(());
-    let open = std::sync::Arc::downgrade(&source);
-    let web = axum::Router::new().route("/v", axum::routing::get(move |h: axum::http::HeaderMap| async move {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    /// How many endless responses the source is sending.
+    static OPEN: AtomicUsize = AtomicUsize::new(0);
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            OPEN.fetch_sub(1, SeqCst);
+        }
+    }
+    let web = axum::Router::new().route("/v", axum::routing::get(|h: axum::http::HeaderMap| async move {
         // The fake TV's own request; only the one below is endless.
         if h.contains_key("range") {
             return axum::body::Body::from("webb");
         }
-        let source = source.clone();
+        OPEN.fetch_add(1, SeqCst);
+        let open = Open;
         axum::body::Body::from_stream(futures_util::stream::repeat_with(move || {
-            let _open = &source;
+            let _ = &open;
             Ok::<_, std::io::Error>(vec![0u8; 64 * 1024])
         }))
     }));
@@ -227,12 +235,11 @@ async fn stopping_ends_a_running_transfer() {
     s.load(Item::new(&url, "mkv", vec![], "Web").unwrap());
     until(&s, "playing", |st| st.phase == Phase::Playing).await;
     let media = tv.lock().unwrap().url.clone();
-    let idle = open.strong_count();
     let mut transfer = reqwest::get(media).await.unwrap();
     assert!(transfer.chunk().await.unwrap().is_some());
-    assert!(open.strong_count() > idle);
+    assert_eq!(OPEN.load(SeqCst), 1);
     s.stop().await;
-    wait("the source let go", || open.strong_count() == idle).await;
+    wait("the source let go", || OPEN.load(SeqCst) == 0).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

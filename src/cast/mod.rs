@@ -91,8 +91,11 @@ impl Item {
         // An unknown container is offered as MP4: the device looks at the bytes, or refuses it.
         let &(_, mime, ext) = FORMATS.iter().find(|(f, ..)| format.contains(f)).unwrap_or(&FORMATS[0]);
         let item = Self { source: source.into(), headers, mime, ext, title: title.into(), start: 0.0, dur: 0.0, subtitle: None };
+        if item.is_playlist() && (crate::addon::safe_http_url(source).is_none() || is_loopback(source)) {
+            return Err("This HLS playlist can't be cast: the TV can't open it from this computer");
+        }
         // The device opens a playlist's segments by itself, so nothing here can add headers or a proxy to them.
-        if item.is_playlist() && (!item.headers.is_empty() || crate::addon::PROXY.get().is_some() || is_loopback(source)) {
+        if item.is_playlist() && (!item.headers.is_empty() || crate::addon::PROXY.get().is_some()) {
             return Err("This HLS stream can't be cast: the TV would have to open it without your proxy or the headers it needs");
         }
         Ok(item)
@@ -141,8 +144,8 @@ pub struct Status {
     /// Seconds; `dur` is 0 until known.
     pub pos: f64,
     pub dur: f64,
-    /// 0 to 1.
-    pub volume: f64,
+    /// 0 to 1; `None` until the device tells.
+    pub volume: Option<f64>,
     pub muted: bool,
 }
 
@@ -185,7 +188,7 @@ pub struct Session {
 impl Session {
     /// Call inside a tokio runtime. `wake` runs whenever [`status`](Self::status) has news.
     pub fn start(device: Device, wake: Box<dyn Fn() + Send + Sync>) -> Self {
-        let status = Status { phase: Phase::Buffering, pos: 0.0, dur: 0.0, volume: 1.0, muted: false };
+        let status = Status { phase: Phase::Buffering, pos: 0.0, dur: 0.0, volume: None, muted: false };
         let shared = Arc::new(Shared { state: Mutex::new(State { status, at: Instant::now(), load: 0, item: None, playback_sent: None, sound_sent: None, warning: None }), wake });
         let (tx, rx) = unbounded_channel();
         let task = tokio::spawn(run(device.clone(), Inbox { rx, held: None }, Report { shared: shared.clone(), load: 0 }));
@@ -225,7 +228,7 @@ impl Session {
             Control::Pause if s.status.phase == Phase::Playing => s.status.phase = Phase::Paused,
             Control::Play | Control::Pause => {}
             Control::Seek(t) => s.status.pos = t,
-            Control::Volume(v) => s.status.volume = v,
+            Control::Volume(v) => s.status.volume = Some(v),
             Control::Mute(on) => s.status.muted = on,
         }
         let _ = self.tx.send(Command::Control(c));
@@ -325,7 +328,7 @@ impl Report {
             return;
         }
         if let Some(v) = volume.filter(|v| v.is_finite()) {
-            s.status.volume = v.clamp(0.0, 1.0);
+            s.status.volume = Some(v.clamp(0.0, 1.0));
         }
         s.status.muted = muted.unwrap_or(s.status.muted);
         drop(s);
@@ -391,6 +394,7 @@ mod tests {
         assert!(item("https://a.example/v.mpd", "dash").is_err());
         assert!(item("https://a.example/v.m3u8", "hls").is_ok());
         assert!(item("http://127.0.0.1:7070/v.m3u8", "hls").is_err(), "segments on this machine's loopback");
+        assert!(item("/v/a.m3u8", "hls").is_err(), "a path on this machine");
         let headers = vec![("Referer".to_string(), "https://a.example".to_string())];
         assert!(Item::new("https://a.example/v.m3u8", "hls", headers.clone(), "T").is_err());
         assert!(Item::new("https://a.example/v.mp4", "mp4", headers, "T").is_ok(), "the relay sends them");
