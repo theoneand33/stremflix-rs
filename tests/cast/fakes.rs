@@ -156,7 +156,7 @@ async fn cast_session(c: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
         let t = tv.lock().unwrap();
         let mut s = json!({ "mediaSessionId": item, "playerState": t.state, "currentTime": t.pos(), "media": { "contentId": t.url, "duration": t.dur } });
         if let Some(why) = idle {
-            s["idleReason"] = why.into();
+            (s["playerState"], s["idleReason"]) = ("IDLE".into(), why.into());
         }
         json!({ "type": "MEDIA_STATUS", "requestId": id, "status": [s] })
     };
@@ -190,6 +190,10 @@ async fn cast_session(c: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
             (MEDIA, kind) => {
                 assert!(connected && to == "web-1", "media messages go to the app, after a CONNECT to it");
                 if kind == "LOAD" {
+                    // The item it replaces is reported first, as an answer to the same request.
+                    if !matches!(tv.lock().unwrap().state, "" | "IDLE") {
+                        w.write_all(&frame("web-1", MEDIA, &media_status(item, Some("INTERRUPTED"), &id))).await.unwrap();
+                    }
                     {
                         let mut t = tv.lock().unwrap();
                         (t.url, t.mime) = (v["media"]["contentId"].as_str().unwrap().into(), v["media"]["contentType"].as_str().unwrap().into());

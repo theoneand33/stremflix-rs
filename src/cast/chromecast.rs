@@ -383,7 +383,9 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
     fn media_status(&mut self, s: &Value, request: Option<u64>) -> Result<Next> {
         let id = s["mediaSessionId"].as_i64();
         let (Some(media), Some(load)) = (&mut self.media, self.load) else { return Ok(Next::Go) };
-        if self.playing.is_none() && (request == Some(load) || s["media"]["contentId"] == media.url.as_str()) {
+        // The answer to a LOAD can start with the item it replaces, as interrupted.
+        let replaced = s["idleReason"] == "INTERRUPTED";
+        if self.playing.is_none() && !replaced && (request == Some(load) || s["media"]["contentId"] == media.url.as_str()) {
             self.playing = id;
         }
         // About the item before this one, or one from another sender.
