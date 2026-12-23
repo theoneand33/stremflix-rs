@@ -7,6 +7,8 @@ rust-version = "1.95"
 
 [dependencies]
 anyhow = "1.0.104"
+# Serves the item being cast to the TV; already in the tree through librqbit.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.23"
 data-encoding = "2.11.1"
 # glow (OpenGL) instead of the default wgpu: libmpv renders through OpenGL into our framebuffer.
@@ -14,15 +16,20 @@ eframe = { version = "0.37.0", default-features = false, features = ["accesskit"
 # Only for the feature: eframe doesn't forward it, and without it emoji in addon text (stream titles) need an OS font with outlines.
 egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 flate2 = "1"
+futures-util = "0.3"
 getrandom = "0.4.3"
 jiff = { version = "0.2.39", default-features = false, features = ["std"] }
+if-addrs = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 keepawake = "0.6"
 libloading = "0.8"
 librqbit = { version = "9.1.0", features = ["http-api", "tracing-subscriber-utils"] }
 librqbit-dualstack-sockets = "0.7.0"
+# Finds Chromecasts.
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 percent-encoding = "2.3"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "socks"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "socks", "stream"] }
+roxmltree = "0.21"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 rusty-leveldb = "4"
 semver = "1.0.28"
@@ -31,7 +38,11 @@ serde = { version = "1.0.229", features = ["derive"] }
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 serde_json = "1.0.154"
 shlex = "2.0.1"
+socket2 = "0.6"
 tokio = { version = "1.54.1", features = ["full"] }
+# TLS to Chromecasts, with the crypto provider reqwest uses.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
 unicase = "2.10"
 url = "2.5.8"
 walkdir = "2.5.0"
@@ -55,6 +66,8 @@ ksni = { version = "0.3.7", default-features = false, features = ["async-io"] }
 tray-icon = { version = "0.26.1", default-features = false }
 
 [dev-dependencies]
+# Certificate of the fake Chromecast.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 tempfile = "3.27.0"
 test-addon = { path = "test-addon" }
 

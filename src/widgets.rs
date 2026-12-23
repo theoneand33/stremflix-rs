@@ -122,6 +122,7 @@ pub mod icons {
     pub const SUBTITLES: &str = "\u{E1A8}";
     pub const WAVEFORM: &str = "\u{E802}";
     pub const GEAR: &str = "\u{E270}";
+    pub const SCREENCAST: &str = "\u{E404}";
     pub const X: &str = "\u{E4F6}";
 }
 

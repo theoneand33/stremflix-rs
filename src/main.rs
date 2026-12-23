@@ -25,7 +25,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, catalog::*, cli::*, episodes::*, geo::*, playback::*, posters::*, saved::*, streams::*, video::*};
+use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, geo::*, playback::*, posters::*, saved::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -138,6 +138,10 @@ enum Msg {
     SubSaved(Result<PathBuf, String>),
     /// A media key or OS media overlay button.
     Media(souvlaki::MediaControlEvent),
+    /// A TV to cast to was found.
+    Tv(stremflix_rs::cast::Device),
+    /// The search for TVs is over.
+    TvSearched,
     /// A local API request and where its reply goes.
     Api(api::Call, Sender<api::Reply>),
 }
@@ -152,6 +156,7 @@ const WATCHED_SHOWN: usize = 50;
 /// Player popover opened from its control-row button.
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
+    Cast,
     Audio,
     Subtitles,
     Playback,
@@ -247,8 +252,15 @@ struct Playing {
     source: String,
     /// What mpv opened: `source`, or the local torrent stream URL.
     url: String,
+    /// Request headers `url` needs.
+    headers: Vec<(String, String)>,
     /// Torrent being streamed, if any.
     torrent: Option<usize>,
+    /// The TV has the file: `player` is suspended and its state is the TV's. Then `tv_note` is something to know about that.
+    on_tv: bool,
+    tv_note: Option<&'static str>,
+    /// Paused by the viewer before the TV had the file, so for the TV to do.
+    tv_paused: bool,
     pos: f64,
     dur: f64,
     poster: Option<String>,
@@ -503,6 +515,7 @@ struct App {
     /// Nav pill animation: tab it's heading to, start rect, target rect, start time.
     pill: Option<(Tab, egui::Rect, egui::Rect, f64)>,
     player: Option<Playing>,
+    cast: Casting,
     last_poll: Instant,
     /// Survives autoplay-next (it rides `Autoplay::Next` and `Msg::Play`), cleared when the player is left.
     sleep: Option<Sleep>,
@@ -692,6 +705,7 @@ impl App {
             poster_ppp: 0.0,
             poster_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             player: None,
+            cast: Casting::default(),
             pill: None,
             last_poll: Instant::now(),
             sleep: None,
@@ -754,6 +768,7 @@ impl App {
             Msg::Error(e) => {
                 self.opening = None;
                 report(&mut self.error, e);
+                self.end_handover();
             }
             // A resume still plays its saved stream, only without the next episode to autoplay.
             Msg::NoEpisodes(id, why, nav) => {
@@ -880,6 +895,7 @@ impl App {
             Msg::Streams(meta, episode, streams, subs, autoplay, nav) => {
                 // Stale reply for a title the user has since left.
                 if nav != self.nav {
+                    self.end_handover();
                     return;
                 }
                 self.opening = None;
@@ -906,7 +922,10 @@ impl App {
                 } else {
                     match (src, self.play_key()) {
                         (Some(src), Some((key, title))) => self.start_play(ctx, key, title, src, subs, sleep),
-                        _ => self.show_streams = true,
+                        _ => {
+                            self.show_streams = true;
+                            self.end_handover();
+                        }
                     }
                 }
             }
@@ -969,7 +988,7 @@ impl App {
             }
             Msg::Tray(tray::Action::Toggle) => self.show_window(ctx, self.hidden),
             Msg::Tray(tray::Action::PlayPause) => {
-                if let Some(Err(e)) = self.player.as_ref().map(|p| p.player.command(&["cycle", "pause"])) {
+                if let Some(Err(e)) = self.player.as_mut().map(|p| p.command(self.cast.session.as_ref(), &["cycle", "pause"])) {
                     report(&mut self.error, e);
                 }
             }
@@ -1112,6 +1131,8 @@ impl App {
                 }
             }
             Msg::Media(e) => self.media_event(ctx, e),
+            Msg::Tv(d) => self.cast.found(d),
+            Msg::TvSearched => self.cast.searching = false,
             Msg::Api(call, reply) => self.api_call(ctx, call, reply),
             Msg::Download(e) => {
                 let step = self.queue.on_event(&self.db, e);
@@ -1155,6 +1176,7 @@ impl App {
                 }
             }
             Msg::PickFile(key, title, source, subs, files, nav) => {
+                self.end_handover();
                 if nav == self.nav {
                     let first = files[0].0;
                     self.file_pick = Some((key, title, source, subs, files, first));
@@ -1164,6 +1186,7 @@ impl App {
             }
             Msg::Play(key, title, source, url, subs, torrent, sleep, nav) => {
                 if nav != self.nav {
+                    self.end_handover();
                     // A torrent resolved after the user moved on: drop it, keeping only what is playing.
                     if torrent.is_some() {
                         self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
@@ -1186,6 +1209,7 @@ impl App {
                 let wake = ctx.clone();
                 let Some(gl_proc) = self.gl_proc.clone() else {
                     report(&mut self.error, "no OpenGL context for the player");
+                    self.end_handover();
                     return;
                 };
                 let skips = (self.selected.as_ref())
@@ -1202,6 +1226,12 @@ impl App {
                 let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style };
                 match Player::launch(&url, &launch, gl_proc, Box::new(move || wake.request_repaint())) {
                     Ok(player) => {
+                        // It goes to the TV once it is open: no sound from here until then.
+                        if self.cast.session.is_some()
+                            && let Err(e) = player.command(&["set", "pause", "yes"])
+                        {
+                            report(&mut self.error, e);
+                        }
                         let wake = ctx.clone();
                         let wake = Box::new(move || wake.request_repaint());
                         let _rt = self.rt.enter();
@@ -1211,7 +1241,7 @@ impl App {
                             (!stremflix_rs::addon::is_youtube(&url)).then(|| player::Thumbs::new(&url, &headers, demuxer, wake))
                         };
                         let next = self.next_progress(&key, poster.clone());
-                        let p = Playing { player, next, key, title, source, url, torrent, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash: None, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { player, next, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash: None, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // Force a fresh render so the previous video's last frame never flashes.
                         if let Some(v) = &mut self.video {
@@ -1220,6 +1250,7 @@ impl App {
                     }
                     Err(e) => {
                         report(&mut self.error, e);
+                        self.end_handover();
                         self.release_torrents(None);
                     }
                 }
@@ -1433,10 +1464,10 @@ impl eframe::App for App {
         }
         let away = self.hidden || ctx.input(|i| i.viewport().minimized) == Some(true);
         if let Some(p) = &mut self.player {
-            let (pause, auto) = pause_step(self.pause_on_minimize, away, p.player.state.paused, p.auto_pause);
+            let (pause, auto) = pause_step(self.pause_on_minimize && self.cast.session.is_none(), away, p.player.state.paused, p.auto_pause);
             p.auto_pause = auto;
             if let Some(pause) = pause
-                && let Err(e) = p.player.command(&["set", "pause", if pause { "yes" } else { "no" }])
+                && let Err(e) = p.command(self.cast.session.as_ref(), &["set", "pause", if pause { "yes" } else { "no" }])
             {
                 report(&mut self.error, e);
             }
@@ -1557,6 +1588,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&glow::Context>) {
         let _ = WINDOW.set(&self.db, &self.window);
         let _ = TAB.set(&self.db, &self.tab);
+        self.stop_casting_on_exit();
         self.stop_player();
         self.sync_before_exit();
         let _ = self.db.end_session();
@@ -2192,6 +2224,28 @@ mod tests {
         app.handle(&ctx, Msg::NoEpisodes("tt2".into(), "no episodes for S".into(), app.nav));
         assert!(matches!(&app.pending, Some((id, OnEpisodes::Next)) if id == "tt3"));
         assert!(app.error.is_some());
+    }
+
+    #[test]
+    fn casting_ends_when_there_is_no_next_episode_to_play() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
+        let ends = [
+            Msg::Error("boom".into()),
+            Msg::Streams(m.clone(), None, vec![], vec![], Autoplay::Next(None, None), 0),
+            Msg::PickFile("k".into(), "t".into(), "magnet:x".into(), vec![], vec![(0, "a.mkv".into(), 1)], 0),
+        ];
+        for (i, msg) in ends.into_iter().enumerate() {
+            let nobody = stremflix_rs::cast::Device { id: "x".into(), name: "x".into(), addr: ([127, 0, 0, 1], 9).into(), kind: stremflix_rs::cast::Kind::Chromecast };
+            {
+                let _rt = app.rt.enter();
+                app.cast.session = Some(stremflix_rs::cast::Session::start(nobody, Box::new(|| {})));
+            }
+            app.nav = 0;
+            app.handle(&ctx, msg);
+            assert!(app.cast.session.is_none(), "{i}");
+        }
     }
 
     #[test]

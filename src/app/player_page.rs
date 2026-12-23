@@ -14,6 +14,7 @@ impl App {
     /// Leave the player and stop every torrent, so none keeps downloading and seeding.
     pub(crate) fn stop_player(&mut self) {
         self.end_playback();
+        self.stop_casting();
         self.release_torrents(None);
     }
 
@@ -30,8 +31,8 @@ impl App {
     pub(crate) fn media_event(&mut self, ctx: &egui::Context, e: souvlaki::MediaControlEvent) {
         let Some(p) = &mut self.player else { return };
         let res = match media_action(e) {
-            Some(MediaAction::Cmd(args)) => p.player.command(args),
-            Some(MediaAction::Seek(to, relative)) => p.player.seek(to, relative),
+            Some(MediaAction::Cmd(args)) => p.command(self.cast.session.as_ref(), args),
+            Some(MediaAction::Seek(to, relative)) => p.seek(self.cast.session.as_ref(), to, relative),
             Some(MediaAction::Next) => {
                 if self.playing_episode() {
                     self.play_next(ctx);
@@ -80,6 +81,8 @@ impl App {
             self.stop_player();
             return;
         }
+        self.poll_tv();
+        let Some(p) = &mut self.player else { return };
         for (asked, res) in std::mem::take(&mut p.player.done) {
             match (asked, res) {
                 (Asked::Screenshot, Ok(())) => p.flash = Some(("Screenshot saved".into(), ctx.input(|i| i.time) + 2.0)),
@@ -94,14 +97,14 @@ impl App {
             self.timer_paused = Some(false);
             // The sleep timer's pause is not ours: minimize neither resumes nor re-pauses it.
             p.auto_pause = AutoPause::Yielded;
-            if let Err(e) = p.player.command(&["set", "pause", "yes"]) {
+            if let Err(e) = p.command(self.cast.session.as_ref(), &["set", "pause", "yes"]) {
                 report(&mut self.error, e);
             }
             return;
         }
         let st = &p.player.state;
         self.timer_paused = timer_pause_step(self.timer_paused, st.paused);
-        if autoplay_due(self.autoplay_next, self.timer_paused, p.auto_pause, at_end(st.pos, st.dur, st.paused, st.eof)) && !looping(p.repeat, p.ab) && self.playing_episode() {
+        if autoplay_due(self.autoplay_next, self.timer_paused, p.auto_pause, at_end(st.pos, st.dur, st.paused, st.eof)) && !p.looping() && self.playing_episode() {
             return self.play_next(ctx);
         }
         let Some(p) = &mut self.player else { return };
@@ -144,6 +147,13 @@ impl App {
         if let Some((pos, dur)) = p.player.position() {
             (p.pos, p.dur) = (pos, dur);
         }
+        // The TV would play on while the next episode's streams load.
+        if p.on_tv
+            && !p.player.state.paused
+            && let Err(e) = p.command(self.cast.session.as_ref(), &["set", "pause", "yes"])
+        {
+            report(&mut self.error, e);
+        }
         let binge = self.selected.as_ref().and_then(|(m, ..)| self.saved_binge(m));
         let next = (self.selected.as_ref().zip(self.episode.as_ref()))
             .and_then(|((m, ..), cur)| Some((m.clone(), next_episode(&self.episodes, &cur.id)?.clone())));
@@ -159,14 +169,17 @@ impl App {
                 }
                 None => self.open_streams(ctx, m, Some(v), autoplay),
             },
-            None => self.release_torrents(None),
+            None => {
+                self.stop_casting();
+                self.release_torrents(None);
+            }
         }
     }
 
     /// Near the end of a series episode, fetch the next episode's streams so `play_next` needn't wait on addons.
     pub(crate) fn preload_next(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.player else { return };
-        if self.preload.is_some() || !self.autoplay_next || looping(p.repeat, p.ab) || !preload_due(p.pos, p.dur) || !self.playing_episode() {
+        if self.preload.is_some() || !self.autoplay_next || p.looping() || !preload_due(p.pos, p.dur) || !self.playing_episode() {
             return;
         }
         let Some((m, next)) = (self.selected.as_ref().zip(self.episode.as_ref())).and_then(|((m, ..), cur)| Some((m, next_episode(&self.episodes, &cur.id)?))) else { return };
@@ -176,7 +189,8 @@ impl App {
     }
 
     /// Full-window Netflix-style player: letterboxed video, controls that fade out after
-    /// 3 s without input, red seek bar, ±10 s skips, volume, Audio / Subtitles / Playback panels.
+    /// 3 s without input, red seek bar, ±10 s skips, volume, Audio / Subtitles / Playback / Cast panels.
+    /// While casting it is the TV's remote: no video, and the controls stay.
     pub(crate) fn ui_player(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
@@ -202,6 +216,7 @@ impl App {
             self.fetch_poster(&ctx, u);
         }
         let Some(p) = &mut self.player else { return };
+        let tv = self.cast.session.as_ref();
         let now = ctx.input(|i| i.time);
         let fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let mut cmds: Vec<Vec<String>> = Vec::new();
@@ -209,13 +224,16 @@ impl App {
         let (mut back, mut toggle_fs, mut external) = (false, false, false);
         let mut seek: Option<(f64, bool)> = None;
         let mut shot: Option<PathBuf> = None;
+        // The device picked in the Cast panel; `Some(None)` stops casting.
+        let mut cast: Option<Option<stremflix_rs::cast::Device>> = None;
+        let mut find_tvs = false;
         let (mut search_req, mut sub_act): (bool, Option<(bool, SubFound)>) = (false, None);
         let mut style = self.sub_style;
         ui.painter().rect_filled(rect, 0, Color32::BLACK);
 
         // Video: mpv renders on the GPU into our framebuffer at on-screen pixel size.
         let [vw, vh] = p.player.state.video;
-        if let (true, Some(gl)) = (vw > 0 && vh > 0, frame.gl().cloned()) {
+        if let (true, Some(gl)) = (vw > 0 && vh > 0 && tv.is_none(), frame.gl().cloned()) {
             let fit = (rect.width() / vw as f32).min(rect.height() / vh as f32);
             // Fill renders into the whole window so panscan has something to crop.
             let vrect = if p.fill { rect } else { egui::Rect::from_center_size(rect.center(), vec2(vw as f32, vh as f32) * fit) };
@@ -233,7 +251,19 @@ impl App {
             }
         }
         let st = p.player.state.clone();
-        if st.buffering || vw == 0 {
+        if let Some(tv) = tv {
+            let note = match () {
+                _ if !p.on_tv => "Connecting…",
+                _ if st.buffering => "Loading…",
+                _ => p.tv_note.unwrap_or(""),
+            };
+            let text = |y: f32, text: &str, font: egui::FontId, color: Color32| {
+                ui.painter().text(rect.center() + vec2(0.0, y), egui::Align2::CENTER_CENTER, text, font, color);
+            };
+            text(-48.0, icons::SCREENCAST, egui::FontId::new(72.0, phosphor()), Color32::WHITE);
+            text(20.0, &format!("Playing on {}", tv.device.name), egui::FontId::new(22.0, bold()), Color32::WHITE);
+            text(52.0, note, egui::FontId::proportional(15.0), Color32::from_gray(170));
+        } else if st.buffering || vw == 0 {
             egui::Spinner::new().size(56.0).color(accent(ui.ctx())).paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(56.0, 56.0)));
         }
 
@@ -247,7 +277,7 @@ impl App {
         let down = ctx.input(|i| i.pointer.primary_down() && i.focused && i.pointer.has_pointer()) || space;
         // Record the start on the press frame: egui drops the press from `bg` after 0.8 s or 6 px.
         let hold = p.hold.or_else(|| bg.is_pointer_button_down_on().then(|| ctx.input(|i| i.pointer.press_start_time())).flatten()).or(space.then_some(now));
-        let long = hold.is_some_and(|t| now - t >= 0.5);
+        let long = tv.is_none() && hold.is_some_and(|t| now - t >= 0.5);
         p.hold = hold.filter(|_| down);
         p.fast = down && long;
         if p.fast != was_fast {
@@ -299,7 +329,7 @@ impl App {
             if k(ArrowUp) { p.volume += 5.0 }
             if k(ArrowDown) { p.volume -= 5.0 }
             if k(M) { cmd(&["cycle", "mute"]) }
-            if k(S) && focused.is_none() {
+            if k(S) && focused.is_none() && tv.is_none() {
                 let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 let path = screenshot_path(&self.data_dir, &p.title, secs);
                 let _ = path.parent().map(std::fs::create_dir_all);
@@ -328,7 +358,7 @@ impl App {
         if st.buffering || vw == 0 {
             p.osd_until = now + 3.0;
         }
-        let show = st.paused || p.menu.is_some() || p.scrub.is_some() || now < p.osd_until;
+        let show = tv.is_some() || st.paused || p.menu.is_some() || p.scrub.is_some() || now < p.osd_until;
         if now < p.osd_until {
             ctx.request_repaint_after(Duration::from_secs_f64(p.osd_until - now));
         }
@@ -461,6 +491,7 @@ impl App {
             if vol.clicked() {
                 cmd(&["cycle", "mute"]);
             }
+            let vmax = if p.on_tv { TV_VOLUME_MAX } else { VOLUME_MAX };
             // Volume slider next to the speaker.
             let vbar = egui::Rect::from_min_size(pos2(vx + 36.0, y - 12.0), vec2(volume_width(vx + 36.0, rect.right()), 24.0));
             let vr = ui.interact(vbar, vol_id, Sense::CLICK | Sense::DRAG);
@@ -471,7 +502,7 @@ impl App {
             if vol_held || vr.clicked() {
                 p.osd_until = now + 3.0;
                 if let Some(q) = vr.interact_pointer_pos() {
-                    p.volume = volume_at((q.x - vbar.left()) / vbar.width());
+                    p.volume = volume_at((q.x - vbar.left()) / vbar.width(), vmax);
                 }
                 // The slider shows 0 while muted, so setting a volume also unmutes, even to the value it already had.
                 if st.muted {
@@ -479,39 +510,67 @@ impl App {
                 }
             }
             let vt = egui::Rect::from_center_size(vbar.center(), vec2(vbar.width(), 4.0));
-            let vf = if st.muted { 0.0 } else { (p.volume / VOLUME_MAX).clamp(0.0, 1.0) as f32 };
+            let vf = if st.muted { 0.0 } else { (p.volume / vmax).clamp(0.0, 1.0) as f32 };
             paint.rect_filled(vt, 2, Color32::from_gray(128).gamma_multiply(a * 0.5));
             paint.rect_filled(egui::Rect::from_min_size(vt.min, vec2(vt.width() * vf, 4.0)), 2, white);
             paint.circle_filled(pos2(vt.left() + vt.width() * vf, vt.center().y), 7.0, white);
-            // Audio, subtitles and playback each open their own popover above the button.
-            for (i, (m, glyph, label)) in [(Menu::Audio, icons::WAVEFORM, "Audio"), (Menu::Subtitles, icons::SUBTITLES, "Subtitles"), (Menu::Playback, icons::GEAR, "Playback")].into_iter().enumerate() {
-                let bx = rect.right() - 52.0 - (2 - i) as f32 * 64.0;
+            // Audio, subtitles, playback and cast each open their own popover above the button; all but the last are mpv's.
+            let menus = [(Menu::Audio, icons::WAVEFORM, "Audio"), (Menu::Subtitles, icons::SUBTITLES, "Subtitles"), (Menu::Playback, icons::GEAR, "Playback"), (Menu::Cast, icons::SCREENCAST, "Play on TV")];
+            let menus = &menus[if tv.is_some() { menus.len() - 1 } else { 0 }..];
+            let button_x = |i: usize| rect.right() - 52.0 - (menus.len() - 1 - i) as f32 * 64.0;
+            for (i, &(m, glyph, label)) in menus.iter().enumerate() {
+                let bx = button_x(i);
                 let b = icon(ui, pos2(bx, y), glyph, label);
                 if p.menu == Some(m) {
                     paint.rect_filled(egui::Rect::from_center_size(pos2(bx, y + 22.0), vec2(18.0, 3.0)), 2, accent(ui.ctx()).gamma_multiply(a));
                 }
                 if b.clicked() {
                     p.menu = if p.menu == Some(m) { None } else { Some(m) };
+                    find_tvs = p.menu == Some(Menu::Cast) && self.cast.devices.is_empty();
                 }
             }
 
-            if let Some(m) = p.menu {
-                let i = [Menu::Audio, Menu::Subtitles, Menu::Playback].iter().position(|&x| x == m).unwrap_or(0);
+            if let Some((i, &(m, _, title))) = menus.iter().enumerate().find(|(_, x)| Some(x.0) == p.menu) {
                 // Right edge sits 150 px past its button's center, clamped inside the window.
-                let right = (rect.right() - 52.0 - (2 - i) as f32 * 64.0 + 150.0).min(rect.right() - 16.0);
-                egui::Area::new(ui.scope_id().with(("menu", i))).order(egui::Order::Foreground).pivot(egui::Align2::RIGHT_BOTTOM).fixed_pos(pos2(right, y - 70.0)).show(&ctx, |ui| {
+                let right = (button_x(i) + 150.0).min(rect.right() - 16.0);
+                egui::Area::new(ui.scope_id().with(("menu", title))).order(egui::Order::Foreground).pivot(egui::Align2::RIGHT_BOTTOM).fixed_pos(pos2(right, y - 70.0)).show(&ctx, |ui| {
                     egui::Frame::new().fill(surface(245)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(12).inner_margin(egui::Margin::symmetric(12, 14)).show(ui, |ui| {
                         ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
                         ui.set_width(300.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        let title = match m { Menu::Audio => "Audio", Menu::Subtitles => "Subtitles", Menu::Playback => "Playback" };
                         ui.label(RichText::new(title).size(18.0).family(bold()).color(Color32::WHITE));
                         // Short windows: the body scrolls under the title instead of the popover running over the controls.
                         // Both bounds: the Area's first-frame size guess would otherwise cap it lower.
                         // 200: the popover's top stays under the top bar, clear of the full screen button.
                         let body = (y - rect.top() - 200.0).max(120.0);
                         egui::ScrollArea::vertical().id_salt("menu_body").max_height(body).min_scrolled_height(body).show(ui, |ui| {
-                            if m != Menu::Playback {
+                            if m == Menu::Cast {
+                                ui.add_space(8.0);
+                                let on = tv.map(|tv| &tv.device);
+                                let searching = self.cast.searching;
+                                // The panel grows upwards: room for a few TVs from the start keeps rows in place as more are found.
+                                ui.scope(|ui| {
+                                    ui.set_min_height(3.0 * 38.0);
+                                    // The one in use stays listed when a new search misses it.
+                                    for d in on.into_iter().chain(self.cast.devices.iter().filter(|d| on.is_none_or(|on| on.id != d.id))) {
+                                        let selected = on.is_some_and(|on| on.id == d.id);
+                                        if menu_row(ui, &d.label(), selected).clicked() && !selected {
+                                            cast = Some(Some(d.clone()));
+                                        }
+                                    }
+                                    if self.cast.devices.is_empty() && !searching {
+                                        caption(ui, "No Chromecast or DLNA TV found. It must be on and on this network, and a firewall on this computer can hide it.");
+                                    }
+                                });
+                                ui.add_space(8.0);
+                                find_tvs |= ui.add_enabled_ui(!searching, |ui| block_button(ui, if searching { "Searching…" } else { "Search again" })).inner.clicked();
+                                if on.is_some() {
+                                    ui.add_space(8.0);
+                                    if block_button(ui, "Stop casting").clicked() {
+                                        cast = Some(None);
+                                    }
+                                }
+                            } else if m != Menu::Playback {
                                 let (kind, prop) = if m == Menu::Audio { ("audio", "aid") } else { ("sub", "sid") };
                                 menu_heading(ui, "Track");
                                 let tracks: Vec<_> = st.tracks.iter().filter(|t| t.kind == kind).collect();
@@ -714,7 +773,7 @@ impl App {
             }
         }
         // Stats overlay: mpv values arrive through observed properties; the torrent line is polled off the UI thread.
-        if p.stats {
+        if p.stats && tv.is_none() {
             if let (Some(id), Some(engine), true) = (p.torrent, self.torrent.get(), now >= p.net_next) {
                 p.net_next = now + 1.0;
                 let (engine, net, ctx) = (engine.clone(), p.net.clone(), ctx.clone());
@@ -750,7 +809,7 @@ impl App {
         // Up next: in an episode's last 30 s, a card slides in from the right to play the next one.
         if let Some((series, label, img)) = up_next {
             // Needs a duration over 60 s so a short or still-loading stream doesn't show the card at once.
-            let open = !p.next_dismissed && !looping(p.repeat, p.ab) && rect.width() >= 362.0 && st.dur > 60.0 && st.dur - st.pos <= 30.0;
+            let open = !p.next_dismissed && !p.looping() && rect.width() >= 362.0 && st.dur > 60.0 && st.dur - st.pos <= 30.0;
             let t = ctx.animate_bool_with_time(ui.scope_id().with("up_next"), open, 0.4);
             card_shown = t > 0.0;
             if t > 0.0 {
@@ -810,7 +869,7 @@ impl App {
             p.skip_done = None;
         }
         let spans = p.skips.iter().copied().chain(chapter_skips(&st.chapters, st.dur)).chain(p.db_skips.iter().flatten().copied());
-        if let Some(sk) = spans.filter(|s| !(has_next && s.kind == SkipKind::Credits && (card_shown || p.next_dismissed || looping(p.repeat, p.ab))) && p.skip_done != Some(s.end)).find(|s| s.start <= st.pos && st.pos < s.end)
+        if let Some(sk) = spans.filter(|s| !(has_next && s.kind == SkipKind::Credits && (card_shown || p.next_dismissed || p.looping())) && p.skip_done != Some(s.end)).find(|s| s.start <= st.pos && st.pos < s.end)
             && rect.width() >= 250.0
         {
             let to_next = has_next && sk.kind == SkipKind::Credits;
@@ -840,7 +899,7 @@ impl App {
             }
             let _ = p.player.apply_sub_style(&style);
         }
-        p.volume = p.volume.clamp(0.0, VOLUME_MAX);
+        p.volume = p.volume.clamp(0.0, if p.on_tv { TV_VOLUME_MAX } else { VOLUME_MAX });
         if p.volume != old_vol {
             cmd(&["set", "volume", &p.volume.to_string()]);
             if st.muted {
@@ -848,7 +907,7 @@ impl App {
             }
         }
         // Saved on release: a write per step of a drag would stall the UI thread.
-        if !vol_held && p.volume != self.volume {
+        if !vol_held && !p.on_tv && p.volume != self.volume {
             self.volume = p.volume;
             if let Err(e) = settings::VOLUME.set(&self.db, &p.volume) {
                 report(&mut self.error, format!("saving volume: {e:#}"));
@@ -861,7 +920,7 @@ impl App {
             }
         }
         if let Some((to, relative)) = seek
-            && let Err(e) = p.player.seek(to, relative)
+            && let Err(e) = p.seek(tv, to, relative)
         {
             report(&mut self.error, e);
         }
@@ -872,7 +931,7 @@ impl App {
         }
         for c in &cmds {
             let args: Vec<&str> = c.iter().map(String::as_str).collect();
-            if let Err(e) = p.player.command(&args) {
+            if let Err(e) = p.command(tv, &args) {
                 report(&mut self.error, e);
             }
         }
@@ -916,6 +975,18 @@ impl App {
                     found.retain(|f| seen.insert(f.url.clone()));
                     Ok(Msg::SubSearch(key, found))
                 });
+            }
+        }
+        if find_tvs {
+            self.find_tvs(&ctx);
+        }
+        if let Some(device) = cast {
+            if let Some(p) = &mut self.player {
+                p.menu = None;
+            }
+            match device {
+                Some(d) => self.cast_to(&ctx, d),
+                None => self.stop_casting(),
             }
         }
         if toggle_fs {

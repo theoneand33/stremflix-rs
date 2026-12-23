@@ -15,7 +15,6 @@ Size: **S** under a day · **M** a few days · **L** a week or more · **XL** a 
 
 | Item | Priority | Size | Notes |
 |---|---|---|---|
-| Chromecast / DLNA casting | P3 | XL | |
 | Picture-in-picture / mini player | P3 | M | egui viewport or a second native window. |
 | Audio output device selection | P3 | M | mpv `audio-device`. |
 | Volume normalization / boost | P3 | M | mpv audio filter (`dynaudnorm`). |
@@ -34,14 +33,14 @@ Size: **S** under a day · **M** a few days · **L** a week or more · **XL** a 
 
 | Item | Priority | Size | Notes |
 |---|---|---|---|
-| Transcoding for formats the player can't handle | P3 | L | mpv already plays almost everything, so this is mostly irrelevant. |
+| Transcoding for formats a TV can't play | P3 | L | mpv plays almost everything here; casting sends files as they are, so MKV, HEVC, AC3 or DTS fail on some TVs. |
 | Launch playback in a separate window | P3 | M | Stremio setting; egui multi-viewport. |
 
 ### Addons
 
 | Item | Priority | Size | Notes |
 |---|---|---|---|
-| Remote/LAN streaming server | P2 | L | Stremio serves the library to other devices; casting is a separate item. |
+| Remote/LAN streaming server | P2 | L | Stremio serves the library to other devices; `cast/relay.rs` serves only the item being cast. |
 
 ### Accounts and sync
 

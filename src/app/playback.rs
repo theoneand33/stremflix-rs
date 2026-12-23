@@ -1,7 +1,6 @@
 //! Playback rules that do not touch the GUI: pausing on minimize, the sleep timer, autoplay, loops, media keys, the screen-sleep inhibit.
 
 use std::path::PathBuf;
-use stremflix_rs::player::VOLUME_MAX;
 
 /// Our own pause from minimizing: `Sent` until mpv reports it, `Held` while it stays paused,
 /// `Yielded` once the user or the sleep timer changes the pause while minimized (left alone until restore).
@@ -114,9 +113,9 @@ pub(crate) fn release_awake(awake: Option<Option<keepawake::KeepAwake>>) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(awake)));
 }
 
-/// Width of the volume slider from `left`: 150 px, less when the Audio button (180 px from the window's `right` edge) is closer.
+/// Width of the volume slider from `left`: 150 px, less when the Audio button (244 px from the window's `right` edge) is closer.
 pub(crate) fn volume_width(left: f32, right: f32) -> f32 {
-    (right - 180.0 - 28.0 - 12.0 - left).clamp(24.0, 150.0)
+    (right - 244.0 - 28.0 - 12.0 - left).clamp(24.0, 150.0)
 }
 
 /// Whether Shift was down when `key` was pressed. Not `InputState::modifiers`: that is the state at the end of
@@ -146,9 +145,9 @@ pub(crate) fn wheel_steps(acc: &mut f32, dy: f32, line: f32) -> i32 {
     n as i32
 }
 
-/// Whole-number volume at a fraction of the slider's width.
-pub(crate) fn volume_at(frac: f32) -> f64 {
-    (f64::from(frac.clamp(0.0, 1.0)) * VOLUME_MAX).round()
+/// Whole-number volume at a fraction of the width of a slider that ends at `max`.
+pub(crate) fn volume_at(frac: f32, max: f64) -> f64 {
+    (f64::from(frac.clamp(0.0, 1.0)) * max).round()
 }
 
 /// Hover time snapped to steps of 1/200 of the duration (at least 2 s), so small mouse moves reuse the last preview.
@@ -168,6 +167,7 @@ pub(crate) fn can_spare(pos: f64, dur: f64, cached_to: f64, buffering: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stremflix_rs::player::VOLUME_MAX;
     use std::time::Duration;
 
     #[test]
@@ -221,12 +221,12 @@ mod tests {
 
     #[test]
     fn volume_at_spans_the_whole_range() {
-        assert_eq!(volume_at(0.0), 0.0);
-        assert_eq!(volume_at(0.5), 65.0);
-        assert_eq!(volume_at(1.0), VOLUME_MAX);
+        assert_eq!(volume_at(0.0, VOLUME_MAX), 0.0);
+        assert_eq!(volume_at(0.5, VOLUME_MAX), 65.0);
+        assert_eq!(volume_at(1.0, VOLUME_MAX), VOLUME_MAX);
         // Dragging past either end of the slider.
-        assert_eq!(volume_at(-0.2), 0.0);
-        assert_eq!(volume_at(1.2), VOLUME_MAX);
+        assert_eq!(volume_at(-0.2, VOLUME_MAX), 0.0);
+        assert_eq!(volume_at(1.2, VOLUME_MAX), VOLUME_MAX);
     }
 
     #[test]
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(volume_width(148.0, 1000.0), 150.0);
         // 560 px, the smallest window, with a Next button before the speaker.
         let left = 48.0 + 2.0 * 64.0 + 36.0;
-        assert!((24.0..150.0).contains(&volume_width(left, 560.0)) && left + volume_width(left, 560.0) < 560.0 - 180.0 - 28.0);
+        assert!((24.0..150.0).contains(&volume_width(left, 560.0)) && left + volume_width(left, 560.0) < 560.0 - 244.0 - 28.0);
     }
 
     #[test]

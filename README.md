@@ -82,7 +82,17 @@ For series, pick a season and episode. ⏭ in the player opens the next episode.
 | F, double-click | Full screen |
 | Esc | Leave full screen / back |
 
-Hovering or dragging the seek bar shows a preview frame of that moment (not for YouTube). For a torrent, parts not downloaded yet show a placeholder; rest the pointer there and the frame is fetched when playback has at least 10 s buffered. A Skip button appears over intros, recaps, and credits; over a series episode's credits it plays the next episode instead. Spans come from the addon, chapter names, or TheIntroDB (looked up by IMDb id; a Settings switch turns it off, since it sends what you watch). The player menu has a sleep timer (15, 30, 60, or 90 min) that pauses playback, and Settings can pause playback while the window is minimized. Settings can also hide subtitles while the audio is in the same language (off by default): they return when you switch to audio in another language, picking the track in the Subtitles panel shows them anyway, and subtitles marked as forced always show. The bottom-right buttons open the Audio, Subtitles, and Playback panels. Playback sets speed, repeat file, an A-B loop (set A and B at the current position), hardware decoding, and can hand the stream to an external player (command set in Settings; quote paths with spaces). For torrents, stay on the player screen while the external player streams: going back stops the torrent.
+Hovering or dragging the seek bar shows a preview frame of that moment (not for YouTube). For a torrent, parts not downloaded yet show a placeholder; rest the pointer there and the frame is fetched when playback has at least 10 s buffered. A Skip button appears over intros, recaps, and credits; over a series episode's credits it plays the next episode instead. Spans come from the addon, chapter names, or TheIntroDB (looked up by IMDb id; a Settings switch turns it off, since it sends what you watch). The player menu has a sleep timer (15, 30, 60, or 90 min) that pauses playback, and Settings can pause playback while the window is minimized. Settings can also hide subtitles while the audio is in the same language (off by default): they return when you switch to audio in another language, picking the track in the Subtitles panel shows them anyway, and subtitles marked as forced always show. The bottom-right buttons open the Audio, Subtitles, Playback, and Cast panels. Playback sets speed, repeat file, an A-B loop (set A and B at the current position), hardware decoding, and can hand the stream to an external player (command set in Settings; quote paths with spaces). For torrents, stay on the player screen while the external player streams: going back stops the torrent.
+
+### Casting to a TV
+
+The cast button in the player lists the Chromecast and DLNA TVs on your network. Pick one and playback moves there from the current position; the player page becomes its remote (pause, seek, volume, skip, next episode), and progress is saved as usual. Stop casting returns to the window, paused where the TV was. The next episode plays on the same TV; leaving the player stops it.
+
+The TV downloads from this computer, so keep the app running, and allow incoming connections if a firewall asks. Things that don't work:
+
+- Files are sent as they are. Chromecasts officially play MP4 and WebM with H.264, VP8/VP9 or, on newer models, HEVC; MKV files and AC3 or DTS sound depend on the device.
+- Only separate subtitle files (SRT, WebVTT) are sent, the one selected when casting starts. Subtitles inside the video, the choice of audio track, and playback speed are not.
+- YouTube, DASH, and HLS streams that need special headers or your proxy can't be cast. The TV opens other HLS streams itself, without this computer.
 
 ### Torrents
 
@@ -156,6 +166,7 @@ STREMFLIX_RS_DATA=/tmp/stremflix-rs-demo STREMFLIX_RS_NO_DHT=1 cargo run --bin s
 2. Home: open Test Pattern in the Test Addon - Test Movies row and play the HTTP stream (subtitle loads), then the torrent stream. Or paste the printed magnet into Library → Torrent.
 3. Library: add the absolute path of `demo-media/library` and play test-pattern-local.
 4. Close and restart with the same command: Continue Watching resumes at the saved position.
+5. Casting without a TV: `cargo test --test cast -- --ignored --nocapture serve_fakes` puts a fake Chromecast and a fake DLNA TV on your network and prints what they are told.
 
 Query player state while it runs: `printf '{"command":["get_property","time-pos"]}\n' | socat - /tmp/stremflix-rs-mpv.sock`. With `STREMFLIX_RS_DATA` set, use `<data>/mpv.sock`.
 

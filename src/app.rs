@@ -1,5 +1,6 @@
 pub(crate) mod account;
 pub(crate) mod addons_page;
+pub(crate) mod casting;
 pub(crate) mod catalog;
 pub(crate) mod cli;
 pub(crate) mod discover_page;

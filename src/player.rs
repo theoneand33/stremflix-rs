@@ -148,7 +148,7 @@ const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
 
 /// Observed properties, in `reply_userdata` order.
-const PROPS: [(&str, c_int); 20] = [
+const PROPS: [(&str, c_int); 21] = [
     ("time-pos", FORMAT_DOUBLE),
     ("duration", FORMAT_DOUBLE),
     ("pause", FORMAT_FLAG),
@@ -169,6 +169,7 @@ const PROPS: [(&str, c_int); 20] = [
     ("demuxer-cache-duration", FORMAT_DOUBLE),
     ("chapter-list", FORMAT_STRING),
     ("eof-reached", FORMAT_FLAG),
+    ("file-format", FORMAT_STRING),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +182,8 @@ pub struct Track {
     pub selected: bool,
     /// Only translates what the audio leaves foreign (signs, other languages).
     pub forced: bool,
+    /// URL or path of its own file, when it isn't part of the video's.
+    pub external: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -196,6 +199,8 @@ pub struct State {
     pub eof: bool,
     /// Absolute time in seconds the demuxer cache reaches; 0 until known.
     pub cached_to: f64,
+    /// Container, by mpv's name for it (`mov,mp4,m4a,…`, `mkv`, `hls`).
+    pub format: String,
     /// Display size of the video in pixels; 0 until known.
     pub video: [usize; 2],
     pub tracks: Vec<Track>,
@@ -219,6 +224,9 @@ pub enum Asked {
     Screenshot = 1,
     Subtitle = 2,
 }
+
+/// `reply_userdata` of the `sub-add` for a subtitle the file is opened with; apart from every [`Asked`].
+const SUB_OPENED: u64 = 3;
 
 /// Subtitle appearance chosen in the player menu; persisted as one setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -367,6 +375,11 @@ pub struct Player {
     source: String,
     /// The file is open (FILE_LOADED seen since the last `loadfile`).
     loaded: bool,
+    /// `subs` still being opened, and those that opened.
+    subs_opening: usize,
+    subs_opened: usize,
+    /// The state [`suspend`](Self::suspend) left off at.
+    suspended: Option<State>,
     /// Subtitles off (last choice was "Off").
     subs_off: Cell<bool>,
     smart: SmartSubs,
@@ -540,7 +553,7 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
                 (Some(x), None) | (None, Some(x)) => x.to_owned(),
                 (None, None) => format!("Track {id}"),
             };
-            Some(Track { id, kind, label, lang: lang.map(str::to_owned), selected: t["selected"].as_bool().unwrap_or(false), forced: t["forced"].as_bool().unwrap_or(false) })
+            Some(Track { id, kind, label, lang: lang.map(str::to_owned), selected: t["selected"].as_bool().unwrap_or(false), forced: t["forced"].as_bool().unwrap_or(false), external: t["external-filename"].as_str().map(str::to_owned) })
         })
         .collect()
 }
@@ -936,7 +949,7 @@ impl Player {
         if mpv.is_null() {
             bail!("failed to create mpv instance");
         }
-        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), source: source.to_string(), loaded: false, alive: true, ytdl_error: None, done: vec![], state: State::default() };
+        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), source: source.to_string(), loaded: false, subs_opening: 0, subs_opened: 0, suspended: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
         let socket = ipc_socket_path();
         let _ = std::fs::remove_file(&socket);
         let mut opts: Vec<(String, String)> = [
@@ -1032,6 +1045,10 @@ impl Player {
         if self.state.dur > 0.0 {
             t = t.min(self.state.dur);
         }
+        self.reopen(t)
+    }
+
+    fn reopen(&mut self, t: f64) -> Result<()> {
         // `start` then `loadfile`, not loadfile's per-file options: their position changed across mpv versions.
         self.command(&["set", "start", &format!("{t:.1}")])?;
         self.command(&["loadfile", &self.source, "replace"])?;
@@ -1039,6 +1056,30 @@ impl Player {
         // Shown at once, and the base for further skips before the reopened file reports its position.
         self.state.pos = t;
         Ok(())
+    }
+
+    /// The file is open and its format and tracks, the added subtitles included, are known.
+    pub fn ready(&self) -> bool {
+        self.loaded && !self.state.format.is_empty() && self.subs_opening == 0 && self.state.tracks.iter().filter(|t| t.kind == "sub" && t.external.is_some()).count() >= self.subs_opened
+    }
+
+    /// Closes the file while something else plays it: a host may allow one connection, and a torrent's bandwidth goes where it is read.
+    /// Until [`resume`](Self::resume), [`state`](Self::state) stays as it is for whoever plays the file to update.
+    pub fn suspend(&mut self) -> Result<()> {
+        self.command(&["set", "pause", "yes"])?;
+        self.command(&["stop"])?;
+        self.loaded = false;
+        (self.state.buffering, self.state.seeking, self.state.cached_to) = (false, false, 0.0);
+        self.suspended = Some(self.state.clone());
+        Ok(())
+    }
+
+    /// Opens the file again at `t` seconds, paused.
+    pub fn resume(&mut self, t: f64) -> Result<()> {
+        if let Some(s) = self.suspended.take() {
+            self.state = State { paused: true, eof: false, ..s };
+        }
+        self.reopen(t)
     }
 
     /// Saves the current frame, without subtitles, to `path`; the outcome lands in [`done`](Self::done).
@@ -1083,9 +1124,16 @@ impl Player {
                     // A yt-dlp error before a successful load did not stop it, so a later failure is not its fault.
                     self.ytdl_error = None;
                     let pick = if self.subs_off.get() { None } else if self.slang.is_empty() { Some(0) } else { pick_sub(&self.subs, &self.slang) };
+                    (self.subs_opening, self.subs_opened) = (0, 0);
                     for (i, (url, lang)) in self.subs.iter().enumerate() {
-                        let _ = self.command(&["sub-add", url, if Some(i) == pick { "select" } else { "auto" }, "", lang]);
+                        if command_on(self.mpv, SUB_OPENED, &["sub-add", url, if Some(i) == pick { "select" } else { "auto" }, "", lang]).is_ok() {
+                            self.subs_opening += 1;
+                        }
                     }
+                }
+                EVENT_COMMAND_REPLY if ev.reply_userdata == SUB_OPENED => {
+                    self.subs_opening = self.subs_opening.saturating_sub(1);
+                    self.subs_opened += (ev.error >= 0) as usize;
                 }
                 EVENT_COMMAND_REPLY => {
                     if let Some(asked) = [Asked::Screenshot, Asked::Subtitle].into_iter().find(|a| *a as u64 == ev.reply_userdata) {
@@ -1099,6 +1147,7 @@ impl Player {
                         self.state.error = Some(format!("playback failed: {why}"));
                     }
                 }
+                EVENT_PROPERTY_CHANGE if self.suspended.is_some() => {}
                 EVENT_PROPERTY_CHANGE => self.on_property(ev.reply_userdata as usize, unsafe { &*(ev.data as *const MpvEventProperty) }),
                 _ => {}
             }
@@ -1120,6 +1169,7 @@ impl Player {
                 11 => s.cached_to = 0.0,
                 18 => s.chapters.clear(),
                 19 => s.eof = false,
+                20 => s.format.clear(),
                 _ => {}
             }
             return;
@@ -1149,6 +1199,7 @@ impl Player {
                 17 => s.cache = f(),
                 18 => s.chapters = parse_chapters(&CStr::from_ptr(*(p.data as *const *const c_char)).to_string_lossy()),
                 19 => s.eof = flag(),
+                20 => s.format = CStr::from_ptr(*(p.data as *const *const c_char)).to_string_lossy().into_owned(),
                 _ => {}
             }
         }
