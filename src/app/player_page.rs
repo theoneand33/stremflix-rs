@@ -520,12 +520,7 @@ impl App {
             let menus = &menus[if tv.is_some() { menus.len() - 1 } else { 0 }..];
             let button_x = |i: usize| rect.right() - 52.0 - (menus.len() - 1 - i) as f32 * 64.0;
             for (i, &(m, glyph, label)) in menus.iter().enumerate() {
-                let bx = button_x(i);
-                let b = icon(ui, pos2(bx, y), glyph, label);
-                if p.menu == Some(m) {
-                    paint.rect_filled(egui::Rect::from_center_size(pos2(bx, y + 22.0), vec2(18.0, 3.0)), 2, accent(ui.ctx()).gamma_multiply(a));
-                }
-                if b.clicked() {
+                if icon(ui, pos2(button_x(i), y), glyph, label).clicked() {
                     p.menu = if p.menu == Some(m) { None } else { Some(m) };
                     find_tvs = p.menu == Some(Menu::Cast) && self.cast.devices.is_empty();
                 }
