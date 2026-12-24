@@ -391,8 +391,6 @@ struct App {
     /// Highest scale so far: card posters are sized for it, so zooming back in stays sharp.
     poster_ppp: f32,
     images: ImageCache,
-    /// Marks this run as live in the database.
-    session: Option<tokio::task::JoinHandle<()>>,
     /// When to hand freed memory back to the system; see [`App::trim_soon`].
     trim_at: Option<Instant>,
     /// Limits concurrent poster decodes; a screenful arrives at once.
@@ -724,7 +722,6 @@ impl App {
             page_frame: 0,
             poster_ppp: 0.0,
             images,
-            session: None,
             trim_at: None,
             poster_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             player: None,
@@ -751,15 +748,8 @@ impl App {
             Ok(None) => {}
             Err(e) => eprintln!("database check: {e:#}"),
         }
-        if let Ok((crashed, mark)) = app.db.begin_session() {
-            if crashed {
-                app.notice = Some("Stremflix did not exit cleanly last time. Playback progress is saved every second.".into());
-            }
-            app.session = Some(app.rt.spawn_blocking(move || {
-                if let Err(e) = mark() {
-                    eprintln!("marking the session: {e:#}");
-                }
-            }));
+        if app.db.begin_session().unwrap_or(false) {
+            app.notice = Some("Stremflix did not exit cleanly last time. Playback progress is saved every second.".into());
         }
         let [kind, addr, user, pass] = &app.proxy;
         match stremflix_rs::addon::proxy_url(kind, addr, user, pass) {
@@ -1651,10 +1641,6 @@ impl eframe::App for App {
         self.stop_casting_on_exit();
         self.stop_player();
         self.sync_before_exit();
-        // The mark it clears must have been written.
-        if let Some(mark) = self.session.take() {
-            let _ = self.rt.block_on(mark);
-        }
         let _ = self.db.end_session();
     }
 }

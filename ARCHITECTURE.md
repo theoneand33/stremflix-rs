@@ -73,7 +73,7 @@ packaging/windows/  setup.iss, the Inno Setup installer (per user, so src/update
 
 ## Persistence
 
-SQLite in WAL mode at `$STREMFLIX_RS_DATA/stremflix-rs.db`. A profile other than the default uses `profiles/<name>/` under the data folder as its whole data folder (database, downloads, torrents), so one profile's startup cleanup never touches another's files; the instance socket, the log and the image cache stay in the root. Progress keys are `<type>:<id>` for addon items, `file:<path>` for local files, and `btih:<hash>` for raw magnets. Each row stores a resumable source: URL, magnet, or path.
+SQLite in WAL mode at `$STREMFLIX_RS_DATA/stremflix-rs.db`. A profile other than the default uses `profiles/<name>/` under the data folder as its whole data folder (database, downloads, torrents), so one profile's startup cleanup never touches another's files; the instance socket, the log and the image cache stay in the root. An empty `running` file next to the database marks a live run; one found at startup means the last run did not exit cleanly. Progress keys are `<type>:<id>` for addon items, `file:<path>` for local files, and `btih:<hash>` for raw magnets. Each row stores a resumable source: URL, magnet, or path.
 
 Settings > Data exports addons, saved titles, progress, watched marks and safe settings to `exports/stremflix-rs-<time>.json` (`{"format":"stremflix-rs-export","version":1}`; no auth key, no local paths). Import treats the file as untrusted (16 MiB cap, validated entries) and merges it in one transaction, keeping newer progress.
 
