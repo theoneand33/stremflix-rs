@@ -17,8 +17,14 @@ const SIZE: u32 = 64;
 
 pub struct Tray {
     up: Arc<AtomicBool>,
+    /// Set once the service runs.
+    #[cfg(target_os = "linux")]
+    service: Arc<std::sync::OnceLock<ksni::Handle<Sni>>>,
     #[cfg(any(windows, target_os = "macos"))]
     _icon: tray_icon::TrayIcon,
+    /// In the order of `ITEMS`.
+    #[cfg(any(windows, target_os = "macos"))]
+    items: Vec<tray_icon::menu::MenuItem>,
 }
 
 impl Tray {
@@ -26,6 +32,26 @@ impl Tray {
     pub fn is_up(&self) -> bool {
         self.up.load(Ordering::Relaxed)
     }
+
+    /// Show the menu in the language chosen since.
+    #[cfg(target_os = "linux")]
+    pub fn relabel(&self, rt: &tokio::runtime::Runtime) {
+        if let Some(service) = self.service.get().cloned() {
+            // An update without changes: ksni asks for the menu again and sends what differs.
+            rt.spawn(async move { service.update(|_| ()).await });
+        }
+    }
+
+    /// Show the menu in the language chosen since. Call on the main thread.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn relabel(&self, _rt: &tokio::runtime::Runtime) {
+        for (item, (_, label)) in self.items.iter().zip(ITEMS) {
+            item.set_text(tr(label));
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    pub fn relabel(&self, _rt: &tokio::runtime::Runtime) {}
 }
 
 /// The app icon scaled to tray size, as RGBA.
@@ -79,14 +105,18 @@ pub fn spawn(rt: &tokio::runtime::Runtime, png: &[u8], on: impl Fn(Action) + Sen
     use ksni::TrayMethods;
     let up = Arc::new(AtomicBool::new(false));
     let sni = Sni { icon: argb(&pixels(png).unwrap_or_default()), on: Arc::new(on), up: up.clone() };
-    let flag = up.clone();
+    let service = Arc::new(std::sync::OnceLock::new());
+    let (flag, started) = (up.clone(), service.clone());
     rt.spawn(async move {
         match sni.spawn().await {
-            Ok(_handle) => flag.store(true, Ordering::Relaxed), // the service runs on after the handle drops
+            Ok(handle) => {
+                flag.store(true, Ordering::Relaxed);
+                let _ = started.set(handle);
+            }
             Err(e) => crate::elog!("tray: {e}"),
         }
     });
-    Some(Tray { up })
+    Some(Tray { up, service })
 }
 
 /// Builds the tray icon; call on the main thread once the event loop runs. A failure logs and stays down.
@@ -95,13 +125,14 @@ pub fn spawn(_rt: &tokio::runtime::Runtime, png: &[u8], on: impl Fn(Action) + Se
     use tray_icon::menu::{Menu, MenuEvent, MenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     let menu = Menu::new();
-    let mut ids = Vec::new();
+    let (mut ids, mut items) = (Vec::new(), Vec::new());
     for (a, label) in ITEMS {
         let item = MenuItem::new(tr(label), true, None);
         ids.push((item.id().clone(), a));
         if let Err(e) = menu.append(&item) {
             crate::elog!("tray menu: {e}");
         }
+        items.push(item);
     }
     let on = Arc::new(on);
     let on2 = on.clone();
@@ -119,7 +150,7 @@ pub fn spawn(_rt: &tokio::runtime::Runtime, png: &[u8], on: impl Fn(Action) + Se
     if let Some(icon) = pixels(png).and_then(|p| tray_icon::Icon::from_rgba(p, SIZE, SIZE).ok()) {
         b = b.with_icon(icon);
     }
-    b.build().inspect_err(|e| crate::elog!("tray: {e}")).ok().map(|icon| Tray { up: Arc::new(AtomicBool::new(true)), _icon: icon })
+    b.build().inspect_err(|e| crate::elog!("tray: {e}")).ok().map(|icon| Tray { up: Arc::new(AtomicBool::new(true)), _icon: icon, items })
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]

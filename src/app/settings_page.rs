@@ -90,8 +90,11 @@ impl App {
         if combo_row(ui, tr("Language"), &mut self.language, &languages) {
             stremflix_rs::i18n::set(&self.language, &self.locales);
             save.push(settings::LANGUAGE.entry(&self.language));
-            // Home rows were titled when they were built.
+            // Home rows and the tray menu were labelled when they were built.
             self.build_rows(ui.ctx());
+            if let Some(t) = &self.tray {
+                t.relabel(&self.rt);
+            }
         }
         field_row(ui, tr("Theme"), |ui, _| {
             for (name, light) in [(tr("Dark"), false), (tr("Light"), true)] {
