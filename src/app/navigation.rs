@@ -104,10 +104,18 @@ impl App {
         }
     }
 
+    /// Stop every torrent but the playing one. Not on the way to the next episode, whose torrent may already run:
+    /// the rest stops when it plays or fails.
+    pub(crate) fn release_unused(&self) {
+        if self.handover.is_none() {
+            self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
+        }
+    }
+
     /// Drop a pending file picker and stop its torrent, which nothing else will play.
     pub(crate) fn clear_file_pick(&mut self) {
         if self.file_pick.take().is_some() {
-            self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
+            self.release_unused();
         }
     }
 

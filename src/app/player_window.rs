@@ -202,7 +202,17 @@ impl App {
         }
         self.poll_player(&ctx);
         if self.player.is_none() {
-            ui.painter().rect_filled(ui.max_rect(), 0, Color32::BLACK);
+            let rect = ui.max_rect();
+            ui.painter().rect_filled(rect, 0, Color32::BLACK);
+            // The mini player has no frame to close or move it by.
+            if self.mini {
+                if ui.interact(rect, ui.scope_id().with("video"), Sense::CLICK | Sense::DRAG).drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if mini_close(ui, 1.0) {
+                    self.stop_player();
+                }
+            }
             if self.handover.is_some() {
                 egui::Spinner::new().size(56.0).color(accent(&ctx)).paint_at(ui, egui::Rect::from_center_size(ui.max_rect().center(), vec2(56.0, 56.0)));
             }
@@ -271,23 +281,11 @@ impl App {
         if a <= 0.01 {
             ui.painter().rect_filled(line(2.0), 0, accent(&ctx));
         } else {
-            let white = Color32::WHITE.gamma_multiply(a);
             ui.painter().rect_filled(rect, 0, Color32::from_black_alpha((110.0 * a) as u8));
-            // Its `id` stays while the label changes, or pressing it would lose the keyboard focus.
-            let button = |ui: &mut egui::Ui, id: &str, c: egui::Pos2, size: f32, glyph: &str, family: egui::FontFamily, label: &str| {
-                let r = ui.interact(egui::Rect::from_center_size(c, vec2(size, size)), ui.scope_id().with(id), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                if r.hovered() {
-                    ui.painter().rect_filled(r.rect, 8, Color32::from_white_alpha((30.0 * a) as u8));
-                }
-                focus_ring(ui, &r, 8);
-                ui.painter().text(c, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(size * 0.5, family), white);
-                r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked()
-            };
-            expand |= button(ui, "expand", rect.min + vec2(24.0, 24.0), 36.0, icons::ARROWS_OUT, phosphor(), tr("Back to the full player"));
-            close = button(ui, "close", pos2(rect.right() - 24.0, rect.top() + 24.0), 36.0, icons::X, phosphor(), tr("Close player"));
+            expand |= mini_button(ui, "expand", rect.min + vec2(24.0, 24.0), 36.0, (icons::ARROWS_OUT, phosphor()), tr("Back to the full player"), a);
+            close = mini_close(ui, a);
             let (glyph, label) = if st.paused { (icons::PLAY, tr("Play")) } else { (icons::PAUSE, tr("Pause")) };
-            if button(ui, "pause", rect.center(), 56.0, glyph, fill(), label) {
+            if mini_button(ui, "pause", rect.center(), 56.0, (glyph, fill()), label, a) {
                 cmds.push(&["cycle", "pause"]);
             }
             let bar = egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - 16.0), rect.max);
@@ -331,6 +329,24 @@ impl App {
             }
         }
     }
+}
+
+/// A button of the mini player at opacity `a`; whether it was clicked.
+/// Its `id` stays while the label changes, or pressing it would lose the keyboard focus.
+fn mini_button(ui: &mut egui::Ui, id: &str, c: egui::Pos2, size: f32, (glyph, family): (&str, egui::FontFamily), label: &str, a: f32) -> bool {
+    let r = ui.interact(egui::Rect::from_center_size(c, vec2(size, size)), ui.scope_id().with(id), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if r.hovered() {
+        ui.painter().rect_filled(r.rect, 8, Color32::from_white_alpha((30.0 * a) as u8));
+    }
+    focus_ring(ui, &r, 8);
+    ui.painter().text(c, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(size * 0.5, family), Color32::WHITE.gamma_multiply(a));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked()
+}
+
+fn mini_close(ui: &mut egui::Ui, a: f32) -> bool {
+    let rect = ui.max_rect();
+    mini_button(ui, "close", pos2(rect.right() - 24.0, rect.top() + 24.0), 36.0, (icons::X, phosphor()), tr("Close player"), a)
 }
 
 #[cfg(test)]

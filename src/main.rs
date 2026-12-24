@@ -847,6 +847,7 @@ impl App {
                 if self.awaits(&key) {
                     report(&mut self.error, e);
                     self.end_handover();
+                    self.release_unused();
                     self.show_main_for_player(ctx);
                 }
             }
@@ -1271,7 +1272,7 @@ impl App {
                     // A download's picker comes back once this one is done.
                     self.more_picks.extend(self.file_pick.replace(pick).filter(|p| !p.plays()));
                 } else {
-                    self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
+                    self.release_unused();
                 }
             }
             Msg::PickDownloads(d, source, files, hint) => {
@@ -1287,7 +1288,7 @@ impl App {
                     self.end_page_handover();
                     // A torrent resolved after the user moved on: drop it, keeping only what is playing.
                     if torrent.is_some() {
-                        self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
+                        self.release_unused();
                     }
                     return;
                 }
@@ -2501,6 +2502,38 @@ mod tests {
         assert!(app.file_pick.as_ref().is_some_and(FilePick::plays) && app.more_picks.len() == 1);
         app.begin_nav();
         assert!(app.file_pick.is_none(), "browsing on drops the file to play");
+    }
+
+    #[test]
+    fn cancelling_a_file_pick_leaves_the_next_episodes_torrent_running() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let src = dir.path().join("a.mkv");
+        std::fs::write(&src, vec![7u8; 64 * 1024]).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let engine = rt.block_on(async {
+            let t = librqbit::create_torrent(&src, Default::default(), &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
+            let file = dir.path().join("a.torrent");
+            std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
+            // Without a cache a stopped torrent is deleted.
+            let o = torrent::Options { dht: false, cache: 0, profile: torrent::Profile::Default, limits: (0, 0), seed: Default::default(), listen: Default::default() };
+            let engine = TorrentEngine::start(dir.path().join("dl"), o).await.unwrap();
+            engine.stream_url(file.to_str().unwrap(), false).await.unwrap();
+            engine
+        });
+        assert!(app.torrent.set(engine.clone()).is_ok());
+        // Whether every release asked so far, and one more that keeps the torrent, leaves it there.
+        let id = engine.list()[0].id;
+        let there = || {
+            rt.block_on(engine.release_except(Some(id)));
+            !engine.list().is_empty()
+        };
+        app.handover = Some(Handover { key: "series:s:1:2".into(), on_page: false });
+        app.handle(&ctx, Msg::PickFile(request("movie:b", "magnet:b", app.nav), vec![(0, "b.mkv".into(), 1)]));
+        app.clear_file_pick();
+        assert!(there(), "still wanted by the next episode");
+        app.handle(&ctx, Msg::NextFailed("series:s:1:2".into(), "boom".into()));
+        assert!(!there(), "nothing is left to play it");
     }
 
     #[test]
