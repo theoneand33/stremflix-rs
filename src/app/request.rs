@@ -48,6 +48,14 @@ pub(crate) struct Request {
     pub(crate) sleep: Option<Sleep>,
     pub(crate) origin: Option<Origin>,
     /// The `nav` it was asked at: a later navigation drops it. `None` for the episode the player's window goes on to
-    /// (`App::handover`), which browsing in the main window leaves alone.
+    /// ([`Handover`]), which browsing in the main window leaves alone.
     pub(crate) nav: Option<u64>,
+}
+
+/// The episode the player goes on to, while it is being opened. The TV and the player's window wait for it.
+pub(crate) struct Handover {
+    pub(crate) key: String,
+    /// Opened through its page in the main window, so leaving that page or failing there ends it.
+    /// Otherwise only its own replies do: the user is browsing something else.
+    pub(crate) on_page: bool,
 }

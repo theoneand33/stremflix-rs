@@ -92,7 +92,7 @@ impl App {
                 let Ok(_permit) = slots.acquire_owned().await else { return };
                 if let Ok(m) = client.first_meta(&addons, &meta.kind, &meta.id, |m| !m.videos.is_empty()).await {
                     let _ = tx.send(Msg::NewEpisodes(epoch, meta, m.videos));
-                    ctx.request_repaint();
+                    wake_main(&ctx);
                 }
             });
         }
@@ -265,7 +265,7 @@ impl App {
                     let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, tr("Download"))).inner;
                     ui.advance_cursor_after_rect(r.rect);
                     if dl.clicked() {
-                        let d = self.download_of(&key.0, key.1.clone());
+                        let d = download_of(&key.0, key.1.clone(), self.selected.as_ref().map(|(m, ..)| m));
                         let url = match s.target() { Some(PlayTarget::Http(u)) => Some(u), _ => None };
                         let hint = s.hints.filename.clone().or_else(|| url.as_ref().map(|u| u.path().to_string()));
                         let headers = if url.is_some() { s.hints.request_headers.clone() } else { vec![] };

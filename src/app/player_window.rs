@@ -49,6 +49,12 @@ pub(crate) struct PlayerWindow {
     now: Geo,
 }
 
+/// Wakes the main window, the only one that reads messages. From other threads, a plain `request_repaint` would wake
+/// whichever window is drawing at that moment.
+pub(crate) fn wake_main(ctx: &egui::Context) {
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
 /// Wakes the window the player is in; mpv calls it from its own threads.
 #[derive(Clone)]
 pub(crate) struct Waker {
@@ -252,8 +258,9 @@ impl App {
         } else {
             let white = Color32::WHITE.gamma_multiply(a);
             ui.painter().rect_filled(rect, 0, Color32::from_black_alpha((110.0 * a) as u8));
-            let button = |ui: &mut egui::Ui, c: egui::Pos2, size: f32, glyph: &str, family: egui::FontFamily, label: &str| {
-                let r = ui.interact(egui::Rect::from_center_size(c, vec2(size, size)), ui.scope_id().with(label), Sense::click());
+            // Its `id` stays while the label changes, or pressing it would lose the keyboard focus.
+            let button = |ui: &mut egui::Ui, id: &str, c: egui::Pos2, size: f32, glyph: &str, family: egui::FontFamily, label: &str| {
+                let r = ui.interact(egui::Rect::from_center_size(c, vec2(size, size)), ui.scope_id().with(id), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 if r.hovered() {
                     ui.painter().rect_filled(r.rect, 8, Color32::from_white_alpha((30.0 * a) as u8));
@@ -262,10 +269,10 @@ impl App {
                 ui.painter().text(c, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(size * 0.5, family), white);
                 r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked()
             };
-            expand |= button(ui, rect.min + vec2(24.0, 24.0), 36.0, icons::ARROWS_OUT, phosphor(), tr("Back to the full player"));
-            close = button(ui, pos2(rect.right() - 24.0, rect.top() + 24.0), 36.0, icons::X, phosphor(), tr("Close player"));
+            expand |= button(ui, "expand", rect.min + vec2(24.0, 24.0), 36.0, icons::ARROWS_OUT, phosphor(), tr("Back to the full player"));
+            close = button(ui, "close", pos2(rect.right() - 24.0, rect.top() + 24.0), 36.0, icons::X, phosphor(), tr("Close player"));
             let (glyph, label) = if st.paused { (icons::PLAY, tr("Play")) } else { (icons::PAUSE, tr("Pause")) };
-            if button(ui, rect.center(), 56.0, glyph, fill(), label) {
+            if button(ui, "pause", rect.center(), 56.0, glyph, fill(), label) {
                 cmds.push(&["cycle", "pause"]);
             }
             let bar = egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - 16.0), rect.max);
@@ -303,6 +310,10 @@ impl App {
             self.stop_player();
         } else if expand {
             self.mini = false;
+            // It may be minimized or in the tray.
+            if self.view(&ctx) == View::Main {
+                self.show_window(&ctx, true);
+            }
         }
     }
 }

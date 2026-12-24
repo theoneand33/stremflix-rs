@@ -82,14 +82,14 @@ impl FilePick {
     }
 }
 
-impl App {
-    /// What a download of the item with progress key `key` is saved as.
-    pub(crate) fn download_of(&self, key: &str, title: String) -> Download {
-        let (kind, video_id) = key::split(key).unwrap_or((key::MAGNET, key));
-        let meta_id = self.selected.as_ref().filter(|_| self.play_key().is_some_and(|(k, _)| k == key)).map_or(video_id, |(m, ..)| &m.id);
-        Download { path: PathBuf::new(), kind: kind.into(), meta_id: meta_id.into(), video_id: video_id.into(), title }
-    }
+/// What a download of the item with progress key `key` is saved as; `meta` is the title it was opened from.
+pub(crate) fn download_of(key: &str, title: String, meta: Option<&MetaPreview>) -> Download {
+    let (kind, video_id) = key::split(key).unwrap_or((key::MAGNET, key));
+    let meta_id = meta.map_or(video_id, |m| &m.id);
+    Download { path: PathBuf::new(), kind: kind.into(), meta_id: meta_id.into(), video_id: video_id.into(), title }
+}
 
+impl App {
     /// Download the stream `source`, first asking which files when it is a torrent with several and none chosen.
     pub(crate) fn download_stream(&mut self, ctx: &egui::Context, d: Download, source: String, headers: Vec<(String, String)>, hint: Option<String>) {
         if parse_magnet_hash(&source).is_none() || torrent::magnet_chooses_file(&source) {
@@ -135,6 +135,15 @@ mod tests {
         let title = Download { path: PathBuf::new(), kind: "series".into(), meta_id: "tt1".into(), video_id: "tt1:1:1".into(), title: "Show S1E1".into() };
         let files = vec![(4, "Pack/Show S01E02.mkv".into(), 9), (2, "Pack/Show S01E01.mp4".into(), 5)];
         FilePick::new(title, format!("magnet:?xt=urn:btih:{}", "a".repeat(40)), files, None)
+    }
+
+    #[test]
+    fn a_download_is_saved_under_the_title_it_came_from() {
+        let series = MetaPreview { id: "tt1".into(), ..Default::default() };
+        let d = download_of("series:tt1:1:2", "Show".into(), Some(&series));
+        assert_eq!((d.kind.as_str(), d.meta_id.as_str(), d.video_id.as_str()), ("series", "tt1", "tt1:1:2"));
+        let alone = download_of("series:tt1:1:2", "Show".into(), None);
+        assert_eq!(alone.meta_id, "tt1:1:2");
     }
 
     #[test]

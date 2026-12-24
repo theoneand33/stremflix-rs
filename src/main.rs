@@ -114,6 +114,8 @@ enum Msg {
     PickFile(Request, Vec<MediaFile>),
     /// The episode the player's window goes on to, its streams and subtitles, the series' binge group, the sleep timer.
     NextStreams(Box<Origin>, Vec<Stream>, Subs, Option<String>, Option<Sleep>),
+    /// The episode with this key, which the player was going on to while the user browses, can't be opened.
+    NextFailed(String, String),
     /// What to save, its magnet, the media files to choose from (none: save it as it is), and a file name for the extension.
     PickDownloads(Download, String, Vec<MediaFile>, Option<String>),
     /// progress key, poster URL found for a Continue Watching entry
@@ -243,7 +245,7 @@ fn media_controls(cc: &eframe::CreationContext, tx: Sender<Msg>) -> Option<souvl
     // shortcut: without a D-Bus session souvlaki's MPRIS thread panics (logged on stderr) and the app runs on without controls; pre-check the bus if that noise matters.
     let attached = controls.attach(move |e| {
         let _ = tx.send(Msg::Media(e));
-        ctx.request_repaint();
+        wake_main(&ctx);
     });
     attached.inspect_err(|e| stremflix_rs::elog!("media controls: {e:?}")).ok().map(|()| controls)
 }
@@ -541,8 +543,7 @@ struct App {
     seek_steps: [u32; 2],
     /// Last error, shown in a dismissible red line until cleared.
     error: Option<String>,
-    /// Key of the episode the player goes on to, while it is being opened. Its TV and its window wait for it.
-    handover: Option<String>,
+    handover: Option<Handover>,
     /// A multi-file torrent waiting for the user to pick files.
     file_pick: Option<FilePick>,
     /// Release page of a newer build and its download for this platform, shown until dismissed.
@@ -804,10 +805,15 @@ impl App {
     }
 
     fn spawn<F: Future<Output = anyhow::Result<Msg>> + Send + 'static>(&self, ctx: &egui::Context, f: F) {
+        self.spawn_or(ctx, Msg::Error, f);
+    }
+
+    /// Like `spawn`, with a message of its own for a failure.
+    fn spawn_or<F: Future<Output = anyhow::Result<Msg>> + Send + 'static>(&self, ctx: &egui::Context, failed: impl FnOnce(String) -> Msg + Send + 'static, f: F) {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         self.rt.spawn(async move {
-            let _ = tx.send(f.await.unwrap_or_else(|e| Msg::Error(format!("{e:#}"))));
-            ctx.request_repaint();
+            let _ = tx.send(f.await.unwrap_or_else(|e| failed(format!("{e:#}"))));
+            wake_main(&ctx);
         });
     }
 
@@ -829,7 +835,13 @@ impl App {
             Msg::Error(e) => {
                 self.opening = None;
                 report(&mut self.error, e);
-                self.end_handover();
+                self.end_page_handover();
+            }
+            Msg::NextFailed(key, e) => {
+                if self.awaits(&key) {
+                    report(&mut self.error, e);
+                    self.end_handover();
+                }
             }
             // A resume still plays its saved stream, only without the next episode to autoplay.
             Msg::NoEpisodes(id, why, nav) => {
@@ -956,7 +968,7 @@ impl App {
             Msg::Streams(meta, episode, streams, subs, autoplay, nav) => {
                 // Stale reply for a title the user has since left.
                 if nav != self.nav {
-                    self.end_handover();
+                    self.end_page_handover();
                     return;
                 }
                 self.opening = None;
@@ -989,7 +1001,7 @@ impl App {
                         }
                         _ => {
                             self.show_streams = true;
-                            self.end_handover();
+                            self.end_page_handover();
                         }
                     }
                 }
@@ -1241,9 +1253,9 @@ impl App {
             }
             Msg::PickFile(r, files) => {
                 let wanted = self.wanted(&r);
-                self.end_handover();
+                if wanted && r.nav.is_none() { self.end_handover() } else { self.end_page_handover() }
                 if wanted {
-                    self.file_pick = Some(FilePick::new(self.download_of(&r.key, r.title.clone()), r.source.clone(), files, Some(r)));
+                    self.file_pick = Some(FilePick::new(download_of(&r.key, r.title.clone(), r.origin.as_ref().map(|o| &o.meta)), r.source.clone(), files, Some(r)));
                 } else {
                     self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
                 }
@@ -1252,7 +1264,7 @@ impl App {
             Msg::PickDownloads(d, source, files, _) => self.file_pick = Some(FilePick::new(d, source, files, None)),
             Msg::Play(r, url, torrent) => {
                 if !self.wanted(&r) {
-                    self.end_handover();
+                    self.end_page_handover();
                     // A torrent resolved after the user moved on: drop it, keeping only what is playing.
                     if torrent.is_some() {
                         self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
@@ -1270,7 +1282,7 @@ impl App {
                 let asked = r.nav.is_some() && r.sleep.is_none();
                 let Request { key, title, source, subs, sleep, origin, .. } = r;
                 // Something other than the episode the player went on to.
-                if self.handover.take().as_ref() != Some(&key) {
+                if self.handover.take().is_none_or(|h| h.key != key) {
                     self.end_handover();
                 }
                 self.end_playback();
@@ -1321,6 +1333,8 @@ impl App {
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
+                            // Hidden if the player was closed in this very frame.
+                            ctx.send_viewport_cmd_to(w.view.id(), egui::ViewportCommand::Visible(true));
                             ctx.send_viewport_cmd_to(w.view.id(), egui::ViewportCommand::Focus);
                         }
                         self.shed_posters();
@@ -1344,8 +1358,13 @@ impl App {
     fn wanted(&self, r: &Request) -> bool {
         match r.nav {
             Some(nav) => nav == self.nav,
-            None => self.handover.as_ref() == Some(&r.key),
+            None => self.awaits(&r.key),
         }
+    }
+
+    /// The player goes on to the episode `key` while the user browses.
+    fn awaits(&self, key: &str) -> bool {
+        self.handover.as_ref().is_some_and(|h| !h.on_page && h.key == key)
     }
 
     fn apply_imported_watched(&mut self, series: &MetaPreview, videos: &[Video]) {
@@ -1428,20 +1447,22 @@ impl App {
         }
     }
 
-    /// Shows and focuses the window, or hides it to the tray.
+    /// Shows and focuses the main window, or hides it to the tray.
     fn show_window(&mut self, ctx: &egui::Context, show: bool) {
         self.hidden = !show;
         if !show {
             self.shed_posters();
         }
         // shortcut: Wayland can't hide a window (winit ignores Visible), so it minimizes there instead.
+        // To the main window by name: the mini player's own pass calls this too.
+        let send = |cmd| ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, cmd);
         if !show && wayland() {
-            return ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            return send(egui::ViewportCommand::Minimized(true));
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(show));
+        send(egui::ViewportCommand::Visible(show));
         if show {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            send(egui::ViewportCommand::Minimized(false));
+            send(egui::ViewportCommand::Focus);
         }
     }
 
@@ -1512,7 +1533,7 @@ impl App {
             self.rt.spawn(async move {
                 if let Ok(Meta { poster: Some(poster), .. }) = client.first_meta(&addons, &kind, &id, |m| m.poster.is_some()).await {
                     let _ = tx.send(Msg::RecentPoster(key, poster));
-                    ctx.request_repaint();
+                    wake_main(&ctx);
                 }
             });
         }
@@ -1726,7 +1747,7 @@ fn main() -> eframe::Result {
         move |link: String| {
             let _ = tx.send(Msg::Link(link));
             if let Some(c) = cell.get() {
-                c.request_repaint();
+                wake_main(c);
             }
         }
     };
@@ -1743,7 +1764,7 @@ fn main() -> eframe::Result {
             let (reply, got) = channel();
             let _ = tx.send(Msg::Api(call, reply));
             if let Some(c) = cell.get() {
-                c.request_repaint();
+                wake_main(c);
             }
             got.recv_timeout(api::WAIT).unwrap_or_else(|_| Err((503, "the app did not answer".into())))
         };
@@ -1789,7 +1810,7 @@ fn main() -> eframe::Result {
         app.rt.spawn_blocking(move || images.prune());
         app.tray = tray::spawn(&app.rt, include_bytes!("../assets/icon.png"), move |a| {
             let _ = tx.send(Msg::Tray(a));
-            ctx.request_repaint();
+            wake_main(&ctx);
         });
         // SIGTERM (logout, shutdown) and Ctrl+C quit like the tray's Quit, so the session ends cleanly and the window is saved.
         #[cfg(unix)]
@@ -1801,7 +1822,7 @@ fn main() -> eframe::Result {
                 let mut next = async || tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} };
                 next().await;
                 let _ = tx.send(Msg::Tray(tray::Action::Quit));
-                ctx.request_repaint();
+                wake_main(&ctx);
                 // A second signal means the UI did not get to it.
                 next().await;
                 std::process::exit(1);
@@ -2404,14 +2425,24 @@ mod tests {
         let second = Origin { meta: MetaPreview { id: "s".into(), kind: "series".into(), name: "S".into(), ..Default::default() }, episode: Some(series[1].clone()), episodes: series, ..Default::default() };
         let one = Stream { url: Some("https://x.example/2".into()), ..Default::default() };
         let played = |app: &mut App| app.rx.try_iter().find_map(|m| if let Msg::Play(r, ..) = m { Some(r) } else { None });
-        app.handover = Some(second.key().0);
+        app.handover = Some(Handover { key: second.key().0, on_page: false });
         app.begin_nav();
+        // Whatever goes wrong or needs a choice in the main window is about the browsed title.
+        let movie = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
+        app.handle(&ctx, Msg::Error("boom".into()));
+        app.handle(&ctx, Msg::Streams(movie.clone(), None, vec![], vec![], Autoplay::Only, 0));
+        app.handle(&ctx, Msg::Streams(movie, None, vec![], vec![], Autoplay::Only, app.nav));
+        app.handle(&ctx, Msg::Play(request("movie:a", "https://x.example/a", 0), "https://x.example/a".into(), None));
+        app.handle(&ctx, Msg::PickFile(request("movie:a", "magnet:x", app.nav), vec![(0, "a.mkv".into(), 1)]));
+        app.handle(&ctx, Msg::NextFailed("series:other".into(), "boom".into()));
         let nav = app.nav;
         app.play_next_from(&ctx, second.clone(), vec![one.clone()], vec![], None, None);
         let r = played(&mut app).expect("the next episode is asked for");
         assert_eq!((r.key.as_str(), app.nav), ("series:s:1:2", nav), "the browsed page stays");
         app.begin_nav();
         assert!(app.wanted(&r), "browsing on doesn't drop it");
+        app.handle(&ctx, Msg::NextFailed(r.key.clone(), "boom".into()));
+        assert!(app.handover.is_none(), "its own failure ends it");
         // The player's window closed: nothing plays any more.
         app.handover = None;
         assert!(!app.wanted(&r));

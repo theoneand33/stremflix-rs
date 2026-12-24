@@ -294,7 +294,7 @@ impl App {
                                     if let Err(e) = engine.remove(id).await {
                                         let _ = tx.send(Msg::Error(format!("{e:#}")));
                                     }
-                                    ctx.request_repaint();
+                                    wake_main(&ctx);
                                 });
                             }
                         }

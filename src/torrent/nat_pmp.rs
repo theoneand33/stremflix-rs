@@ -50,31 +50,42 @@ async fn map_tcp(router: SocketAddr, port: u16) -> Result<u32> {
     let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
     // Connected: only the router's own replies are received.
     sock.connect(router).await?;
-    let mut ask = [0u8; 12];
-    ask[1] = MAP_TCP;
-    ask[4..6].copy_from_slice(&port.to_be_bytes());
-    ask[6..8].copy_from_slice(&port.to_be_bytes());
-    ask[8..].copy_from_slice(&LIFETIME.to_be_bytes());
+    let ask = request(port, port, LIFETIME);
     let mut buf = [0u8; 16];
     // The RFC doubles the wait from 250 ms; a router on the LAN answers well within 4 s.
     for wait in [250, 500, 1000, 2000] {
         sock.send(&ask).await?;
         if let Ok(n) = tokio::time::timeout(Duration::from_millis(wait), sock.recv(&mut buf)).await {
-            return parse_reply(&buf[..n?], port);
+            let (external, secs) = parse_reply(&buf[..n?], port)?;
+            // Peers are told the port that was asked for, so another one is of no use: take it back.
+            if external != port {
+                sock.send(&request(port, 0, 0)).await?;
+                bail!("the router gave port {external} instead of {port}");
+            }
+            return Ok(secs);
         }
     }
     bail!("the router did not answer")
 }
 
-fn parse_reply(b: &[u8], port: u16) -> Result<u32> {
+/// No external port and no lifetime delete the mapping.
+fn request(internal: u16, external: u16, lifetime: u32) -> [u8; 12] {
+    let mut b = [0u8; 12];
+    b[1] = MAP_TCP;
+    b[4..6].copy_from_slice(&internal.to_be_bytes());
+    b[6..8].copy_from_slice(&external.to_be_bytes());
+    b[8..].copy_from_slice(&lifetime.to_be_bytes());
+    b
+}
+
+/// The external port and the seconds the router granted for `port`.
+fn parse_reply(b: &[u8], port: u16) -> Result<(u16, u32)> {
     ensure!(b.len() >= 4 && b[0] == 0 && b[1] == 128 + MAP_TCP, "unexpected reply");
     let u16_at = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]);
     let code = u16_at(2);
     ensure!(code == 0, "the router refused (code {code})");
     ensure!(b.len() == 16 && u16_at(8) == port, "unexpected reply");
-    // Peers are told the port that was asked for, so another one is of no use.
-    ensure!(u16_at(10) == port, "the router gave port {} instead of {port}", u16_at(10));
-    Ok(u32::from_be_bytes([b[12], b[13], b[14], b[15]]))
+    Ok((u16_at(10), u32::from_be_bytes([b[12], b[13], b[14], b[15]])))
 }
 
 #[cfg(test)]
@@ -101,10 +112,25 @@ mod tests {
         assert_eq!(serve.await.unwrap(), [0, 2, 0, 0, 0x1a, 0xe1, 0x1a, 0xe1, 0, 0, 0x0e, 0x10]);
     }
 
+    #[tokio::test]
+    async fn gives_back_a_mapping_of_another_port() {
+        let router = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = router.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let mut buf = [0; 64];
+            let (_, from) = router.recv_from(&mut buf).await.unwrap();
+            router.send_to(&reply(0, 6881, 7000, 1200), from).await.unwrap();
+            let n = router.recv(&mut buf).await.unwrap();
+            buf[..n].to_vec()
+        });
+        assert!(map_tcp(addr, 6881).await.is_err());
+        assert_eq!(serve.await.unwrap(), [0, 2, 0, 0, 0x1a, 0xe1, 0, 0, 0, 0, 0, 0]);
+    }
+
     #[test]
-    fn only_a_mapping_of_the_same_port_counts() {
-        assert_eq!(parse_reply(&reply(0, 6881, 6881, 60), 6881).unwrap(), 60);
-        for bad in [reply(2, 6881, 6881, 60), reply(0, 6881, 7000, 60), reply(0, 1, 6881, 60), vec![], vec![0, 130, 0], reply(0, 6881, 6881, 60)[..12].to_vec()] {
+    fn only_a_reply_about_the_same_port_counts() {
+        assert_eq!(parse_reply(&reply(0, 6881, 6881, 60), 6881).unwrap(), (6881, 60));
+        for bad in [reply(2, 6881, 6881, 60), reply(0, 1, 6881, 60), vec![], vec![0, 130, 0], reply(0, 6881, 6881, 60)[..12].to_vec()] {
             assert!(parse_reply(&bad, 6881).is_err(), "{bad:?}");
         }
     }

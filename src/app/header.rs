@@ -218,7 +218,7 @@ impl App {
                             let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
                             self.rt.spawn(async move {
                                 let _ = tx.send(Msg::UpdateInstalled(stremflix_rs::update::install(&asset).await.map_err(|e| format!("{e:#}"))));
-                                ctx.request_repaint();
+                                wake_main(&ctx);
                             });
                         }
                         ui.hyperlink_to(tr("Release page"), url);

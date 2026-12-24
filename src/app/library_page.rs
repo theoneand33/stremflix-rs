@@ -23,7 +23,7 @@ impl App {
             let engine = self.engine();
             self.rt.spawn(download::run(t, engine, move |e| {
                 let _ = tx.send(Msg::Download(e));
-                ctx.request_repaint();
+                wake_main(&ctx);
             }));
         }
     }

@@ -23,7 +23,12 @@ impl App {
             return;
         }
         let (start, client) = (self.engine(), self.client.clone());
-        self.spawn(ctx, async move {
+        let next = r.nav.is_none().then(|| r.key.clone());
+        let failed = |e| match next {
+            Some(key) => Msg::NextFailed(key, e),
+            None => Msg::Error(e),
+        };
+        self.spawn_or(ctx, failed, async move {
             let (url, id) = match torrent {
                 true => {
                     let engine = start.await?;
@@ -142,7 +147,7 @@ impl App {
         self.rt.spawn(async move {
             if let Ok(m) = client.first_meta(&addons, &kind, &id, |_| true).await {
                 let _ = tx.send(Msg::Details(m));
-                ctx.request_repaint();
+                wake_main(&ctx);
             }
         });
     }

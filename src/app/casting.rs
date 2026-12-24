@@ -114,7 +114,7 @@ impl App {
         self.spawn(ctx, async move {
             cast::discover(move |d| {
                 let _ = tx.send(Msg::Tv(d));
-                wake.request_repaint();
+                wake_main(&wake);
             })
             .await;
             Ok(Msg::TvSearched)
@@ -138,9 +138,9 @@ impl App {
                 report(&mut self.error, e);
             }
         }
-        let wake = ctx.clone();
+        let wake = self.waker.callback(ctx);
         let _rt = self.rt.enter();
-        self.cast.session = Some(Session::start(device, Box::new(move || wake.request_repaint())));
+        self.cast.session = Some(Session::start(device, wake));
     }
 
     /// Stop the TV and go back to the window, paused where the TV was.
@@ -170,6 +170,13 @@ impl App {
         self.handover = None;
         if self.player.is_none() {
             self.stop_casting();
+        }
+    }
+
+    /// The main window's page failed or was left: that ends a handover through it, not one the user browses beside.
+    pub(crate) fn end_page_handover(&mut self) {
+        if self.handover.as_ref().is_none_or(|h| h.on_page) {
+            self.end_handover();
         }
     }
 

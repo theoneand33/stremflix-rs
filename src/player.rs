@@ -583,6 +583,11 @@ pub fn parse_chapters(json: &str) -> Vec<(f64, String)> {
     list.iter().filter_map(|c| Some((c["time"].as_f64().filter(|t| t.is_finite())?, c["title"].as_str().unwrap_or_default().to_owned()))).collect()
 }
 
+/// Whether the chosen `device` is not among those mpv lists; an empty list only means mpv has not looked yet.
+fn device_gone(device: &str, listed: &[(String, String)]) -> bool {
+    !device.is_empty() && !listed.is_empty() && !listed.iter().any(|(n, _)| n == device)
+}
+
 /// mpv's `audio-device-list` JSON as (name, description); unknown shapes yield an empty list.
 fn parse_audio_devices(json: &str) -> Vec<(String, String)> {
     let Ok(serde_json::Value::Array(list)) = serde_json::from_str(json) else { return Vec::new() };
@@ -1076,8 +1081,7 @@ impl Player {
 
     /// An unplugged device would leave the video silent: play through the default one until it is picked again.
     fn check_audio_device(&mut self) -> Result<()> {
-        let known = self.audio_device.is_empty() || self.state.audio_devices.iter().any(|(n, _)| *n == self.audio_device);
-        if known || self.state.audio_devices.is_empty() { Ok(()) } else { self.set_audio_device("") }
+        if device_gone(&self.audio_device, &self.state.audio_devices) { self.set_audio_device("") } else { Ok(()) }
     }
 
     /// The selected subtitles are hidden because the audio is in their language.
@@ -1389,6 +1393,8 @@ mod tests {
         let got = parse_audio_devices(r#"[{"name":"auto","description":"Autoselect device"},{"name":"alsa/hdmi"},{"description":"no name"},{"name":"x","description":""}]"#);
         assert_eq!(got, [("auto", "Autoselect device"), ("alsa/hdmi", "alsa/hdmi"), ("x", "x")].map(|(a, b)| (a.to_string(), b.to_string())));
         assert!(parse_audio_devices("junk").is_empty());
+        assert!(device_gone("alsa/usb", &got));
+        assert!(!device_gone("alsa/hdmi", &got) && !device_gone("", &got) && !device_gone("alsa/usb", &[]));
     }
 
     #[test]

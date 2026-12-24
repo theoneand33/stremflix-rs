@@ -211,7 +211,9 @@ impl TorrentEngine {
             opts
         };
         // Peers connecting straight to this computer would go around the proxy.
-        let listen = (o.listen.port != 0 && proxy.is_none()).then(|| ListenerOptions { listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, o.listen.port).into(), enable_upnp_port_forwarding: o.listen.forward, ..Default::default() });
+        // [::] takes IPv4 too, but needs a system with IPv6.
+        let any: std::net::IpAddr = if std::net::UdpSocket::bind("[::]:0").is_ok() { std::net::Ipv6Addr::UNSPECIFIED.into() } else { std::net::Ipv4Addr::UNSPECIFIED.into() };
+        let listen = (o.listen.port != 0 && proxy.is_none()).then(|| ListenerOptions { listen_addr: (any, o.listen.port).into(), enable_upnp_port_forwarding: o.listen.forward, ..Default::default() });
         let session = match listen {
             Some(l) => match Session::new_with_opts(download_dir.clone(), options(Some(l))).await {
                 Ok(s) => s,

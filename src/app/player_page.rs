@@ -158,30 +158,37 @@ impl App {
         {
             report(&mut self.error, e);
         }
-        // Its page is still open and covered by the player, so it moves on with it; otherwise the user is browsing.
-        let on_page = !self.detached(ctx) && self.play_key().is_some_and(|(k, _)| self.player.as_ref().is_some_and(|p| p.key == k));
+        let on_page = self.play_key().is_some_and(|(k, _)| self.player.as_ref().is_some_and(|p| p.key == k));
         let next = self.playing_episode().and_then(|o| Some(Origin { episode: Some(o.next_episode()?.clone()), stream: None, ..o.clone() }));
         let binge = next.as_ref().and_then(|o| self.saved_binge(&o.meta));
         let sleep = self.sleep;
         let preload = self.preload.take();
         // The next episode may come from the same torrent (a season pack), so it keeps running until the next one plays.
         self.end_playback();
-        self.handover = next.as_ref().map(|o| o.key().0);
         let Some(o) = next else {
+            self.handover = None;
             self.stop_casting();
             self.release_torrents(None);
             return;
         };
         let found = preload.filter(|(id, _)| o.episode.as_ref().is_some_and(|v| v.id == *id)).and_then(|(_, found)| found);
-        if !on_page {
+        let key = o.key().0;
+        self.handover = Some(Handover { key: key.clone(), on_page: !self.detached(ctx) });
+        if self.detached(ctx) {
             let fetch = self.fetch_streams(&o.meta.kind, o.episode.as_ref().map_or("", |v| &v.id));
-            return self.spawn(ctx, async move {
+            return self.spawn_or(ctx, |e| Msg::NextFailed(key, e), async move {
                 let (streams, subs) = match found {
                     Some(f) => f,
                     None => fetch.await?,
                 };
                 Ok(Msg::NextStreams(Box::new(o), streams, subs, binge, sleep))
             });
+        }
+        // The player covers the main window, so its page moves on with it.
+        if !on_page {
+            self.selected = Some((o.meta.clone(), vec![], vec![]));
+            self.episode = o.episode.clone();
+            self.open_series_of(&o);
         }
         let autoplay = Autoplay::Next(binge, sleep);
         match found {
@@ -193,12 +200,19 @@ impl App {
         }
     }
 
+    /// Show the series of `o` in the main window, whatever it showed.
+    fn open_series_of(&mut self, o: &Origin) {
+        (self.tab, self.search_page) = (Tab::Home, None);
+        self.season = o.episode.as_ref().and_then(|v| v.season);
+        self.episodes = o.episodes.clone();
+    }
+
     /// Streams of the episode the player goes on to while the user browses elsewhere: play one like `Autoplay::Next`
     /// does, or open the episode's page when the user must choose.
     pub(crate) fn play_next_from(&mut self, ctx: &egui::Context, mut o: Origin, streams: Vec<Stream>, subs: Subs, binge: Option<String>, sleep: Option<Sleep>) {
         let (key, title) = o.key();
         // Something else was played, or the player's window closed, meanwhile.
-        if self.handover.as_ref() != Some(&key) {
+        if !self.awaits(&key) {
             return;
         }
         if let Some(source) = next_source(&streams, binge.as_deref()) {
@@ -206,9 +220,8 @@ impl App {
             return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None });
         }
         let nav = self.begin_nav();
-        (self.tab, self.search_page) = (Tab::Home, None);
-        self.season = o.episode.as_ref().and_then(|v| v.season);
-        self.episodes = o.episodes;
+        self.handover = Some(Handover { key, on_page: true });
+        self.open_series_of(&o);
         self.handle(ctx, Msg::Streams(o.meta, o.episode, streams, subs, Autoplay::Next(binge, sleep), nav));
     }
 
@@ -426,8 +439,9 @@ impl App {
             fade(rect.top(), rect.top() + 110.0, [170.0, 0.0]);
             fade(rect.bottom() - 170.0, rect.bottom(), [0.0, 200.0]);
             // Icon button: Stremio-style glyph on a rounded highlight that appears on hover.
-            let icon = |ui: &mut egui::Ui, c: egui::Pos2, glyph: &str, label: &str| {
-                let r = ui.interact(egui::Rect::from_center_size(c, vec2(56.0, 56.0)), ui.scope_id().with(label), Sense::click());
+            // Its `id` stays while the label changes, or pressing it would lose the keyboard focus.
+            let icon = |ui: &mut egui::Ui, id: &str, c: egui::Pos2, glyph: &str, label: &str| {
+                let r = ui.interact(egui::Rect::from_center_size(c, vec2(56.0, 56.0)), ui.scope_id().with(id), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 control(ui, &r, 8);
                 if r.hovered() {
@@ -437,15 +451,15 @@ impl App {
                 r.on_hover_cursor(egui::CursorIcon::PointingHand)
             };
             // Top bar: back chevron + title on the left, full screen on the right.
-            back |= icon(ui, rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, tr("Back to browse")).clicked();
+            back |= icon(ui, "back", rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, tr("Back to browse")).clicked();
             // Truncated with an ellipsis so a long title stops short of the buttons.
             let mut job = egui::text::LayoutJob::simple_singleline(p.title.clone(), egui::FontId::proportional(17.0), white);
             job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 160.0).max(0.0));
             let title = paint.layout_job(job);
             paint.galley(rect.min + vec2(82.0, 46.0 - title.size().y / 2.0), title, white);
             // Without windows of its own (egui's tests) there is no mini player.
-            mini = !ctx.embed_viewports() && icon(ui, pos2(rect.right() - 116.0, rect.top() + 46.0), icons::PICTURE_IN_PICTURE, tr("Mini player")).clicked();
-            toggle_fs |= icon(ui, pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { tr("Exit full screen") } else { tr("Full screen") }).clicked();
+            mini = !ctx.embed_viewports() && icon(ui, "mini", pos2(rect.right() - 116.0, rect.top() + 46.0), icons::PICTURE_IN_PICTURE, tr("Mini player")).clicked();
+            toggle_fs |= icon(ui, "full screen", pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { tr("Exit full screen") } else { tr("Full screen") }).clicked();
 
             // Seek bar between elapsed and total time: thin track, purple progress and knob; drag or click to seek.
             let font = egui::FontId::proportional(15.0);
@@ -528,12 +542,12 @@ impl App {
             // Control row: play, next episode, volume on the left; audio, subtitles, playback on the right.
             let y = rect.bottom() - 38.0;
             let x = |i: f32| rect.left() + 48.0 + i * 64.0;
-            if icon(ui, pos2(x(0.0), y), if st.paused { icons::PLAY } else { icons::PAUSE }, if st.paused { tr("Play") } else { tr("Pause") }).clicked() {
+            if icon(ui, "pause", pos2(x(0.0), y), if st.paused { icons::PLAY } else { icons::PAUSE }, if st.paused { tr("Play") } else { tr("Pause") }).clicked() {
                 cmd(&["cycle", "pause"]);
             }
-            next = has_next && icon(ui, pos2(x(1.0), y), icons::SKIP_FORWARD, tr("Next episode")).clicked();
+            next = has_next && icon(ui, "next", pos2(x(1.0), y), icons::SKIP_FORWARD, tr("Next episode")).clicked();
             let vx = x(if has_next { 2.0 } else { 1.0 });
-            let vol = icon(ui, pos2(vx, y), if st.muted || p.volume <= 0.0 { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, tr("Mute"));
+            let vol = icon(ui, "mute", pos2(vx, y), if st.muted || p.volume <= 0.0 { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, tr("Mute"));
             if vol.clicked() {
                 cmd(&["cycle", "mute"]);
             }
@@ -569,7 +583,7 @@ impl App {
             let menus = &menus[if tv.is_some() { menus.len() - 1 } else { 0 }..];
             let button_x = |i: usize| rect.right() - 52.0 - (menus.len() - 1 - i) as f32 * 64.0;
             for (i, &(m, glyph, label)) in menus.iter().enumerate() {
-                if icon(ui, pos2(button_x(i), y), glyph, label).clicked() {
+                if icon(ui, label, pos2(button_x(i), y), glyph, label).clicked() {
                     p.menu = if p.menu == Some(m) { None } else { Some(m) };
                     find_tvs = p.menu == Some(Menu::Cast) && self.cast.devices.is_empty();
                 }
@@ -873,10 +887,10 @@ impl App {
         if p.stats && tv.is_none() {
             if let (Some(id), Some(engine), true) = (p.torrent, self.torrent.get(), now >= p.net_next) {
                 p.net_next = now + 1.0;
-                let (engine, net, ctx) = (engine.clone(), p.net.clone(), ctx.clone());
+                let (engine, net, ctx, window) = (engine.clone(), p.net.clone(), ctx.clone(), ctx.viewport_id());
                 self.rt.spawn(async move {
                     *net.lock().unwrap() = engine.net_stats(id);
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(window);
                 });
             }
             ctx.request_repaint_after(Duration::from_secs(1));
