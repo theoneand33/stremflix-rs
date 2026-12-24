@@ -1267,7 +1267,9 @@ impl App {
                     self.end_page_handover();
                 }
                 if wanted {
-                    self.file_pick = Some(FilePick::new(download_of(&r.key, r.title.clone(), r.origin.as_ref().map(|o| &o.meta)), r.source.clone(), files, Some(r)));
+                    let pick = FilePick::new(download_of(&r.key, r.title.clone(), r.origin.as_ref().map(|o| &o.meta)), r.source.clone(), files, Some(r));
+                    // A download's picker comes back once this one is done.
+                    self.more_picks.extend(self.file_pick.replace(pick).filter(|p| !p.plays()));
                 } else {
                     self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
                 }
@@ -2489,6 +2491,14 @@ mod tests {
         app.handle(&ctx, Msg::PickDownloads(d("movie:a"), magnet("a"), files(), None));
         assert!(app.file_pick.as_ref().is_some_and(FilePick::plays), "the open picker stays");
         assert!(app.listing.is_empty() && app.more_picks.len() == 1);
+        // The other way round: neither browsing nor a file to play drops a download's open picker.
+        app.file_pick = app.more_picks.pop_front();
+        app.begin_nav();
+        assert!(app.file_pick.is_some());
+        app.handle(&ctx, Msg::PickFile(request("movie:b", "magnet:b", app.nav), files()));
+        assert!(app.file_pick.as_ref().is_some_and(FilePick::plays) && app.more_picks.len() == 1);
+        app.begin_nav();
+        assert!(app.file_pick.is_none(), "browsing on drops the file to play");
     }
 
     #[test]

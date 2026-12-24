@@ -124,9 +124,12 @@ impl App {
         self.begin_nav();
     }
 
-    /// Start a navigation (open a title or episode, play, Back): replies for earlier ones are dropped, a file pick is closed.
+    /// Start a navigation (open a title or episode, play, Back): replies for earlier ones are dropped, and so is a file
+    /// pick to play. One for a download stays: it doesn't depend on the page.
     pub(crate) fn begin_nav(&mut self) -> u64 {
-        self.clear_file_pick();
+        if self.file_pick.as_ref().is_some_and(FilePick::plays) {
+            self.clear_file_pick();
+        }
         self.nav += 1;
         self.nav
     }
