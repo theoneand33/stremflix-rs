@@ -118,6 +118,12 @@ pub struct TorrentRow {
     pub paused: bool,
 }
 
+/// Bytes of `h` fetched so far, in every file. `progress_bytes` leaves out files no longer selected, such as the
+/// episodes of a season pack played before the last one.
+fn downloaded(h: &librqbit::ManagedTorrent) -> u64 {
+    h.stats().file_progress.iter().sum()
+}
+
 /// Torrent ids (oldest first, with their downloaded bytes) to delete so the rest fit in `cache` bytes.
 pub fn evict(torrents: &[(usize, u64)], cache: u64) -> Vec<usize> {
     let mut total: u64 = torrents.iter().map(|t| t.1).sum();
@@ -478,7 +484,7 @@ impl TorrentEngine {
             }
         }
         // shortcut: counts downloaded bytes, not on-disk size (sparse files make them close); use file lengths if they drift.
-        let sizes: Vec<(usize, u64)> = stopped.iter().map(|(id, h)| (*id, h.stats().progress_bytes)).collect();
+        let sizes: Vec<(usize, u64)> = stopped.iter().map(|(id, h)| (*id, downloaded(h))).collect();
         for id in evict(&sizes, self.cache) {
             if let Err(e) = self.session.delete(id.into(), true).await {
                 crate::elog!("delete torrent {id}: {e:#}");
@@ -635,6 +641,34 @@ mod tests {
         assert_eq!(selected().len(), 2, "still playing");
         engine.release_except(None).await;
         assert_eq!(selected(), [other], "playback stopped, the download goes on");
+    }
+
+    #[tokio::test]
+    async fn the_cache_counts_every_file_played_not_only_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pack");
+        let write = |to: &std::path::Path| {
+            std::fs::create_dir_all(to).unwrap();
+            for n in 1..=2u8 {
+                std::fs::write(to.join(format!("e{n}.mkv")), vec![n; 64 * 1024]).unwrap();
+            }
+        };
+        write(&src);
+        // Pieces smaller than a file, or selecting one file would take in the other.
+        let options = librqbit::CreateTorrentOptions { piece_length: Some(16 * 1024), ..Default::default() };
+        let t = librqbit::create_torrent(&src, options, &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
+        let file = dir.path().join("pack.torrent");
+        std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
+        // Room for one of the two files.
+        let engine = TorrentEngine::start(dir.path().join("dl"), offline(100 * 1024)).await.unwrap();
+        // Both were downloaded before.
+        write(&dir.path().join("dl").join("pack"));
+        let (_, id) = engine.stream_url(file.to_str().unwrap(), false).await.unwrap();
+        let h = engine.session.get(id.into()).unwrap();
+        assert_eq!(downloaded(&h), 128 * 1024);
+        assert_eq!(h.only_files().unwrap().len(), 1, "one is selected");
+        engine.release_except(None).await;
+        assert!(engine.list().is_empty(), "over the limit, so deleted");
     }
 
     #[tokio::test(flavor = "multi_thread")]
