@@ -116,9 +116,9 @@ impl App {
                 ui.set_min_height(32.0);
                 // The menu's fill is the field's: without the page color behind it the field can't be seen.
                 let field = ui.visuals().panel_fill;
-                let r = ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text("New list…").char_limit(60).desired_width(140.0).background_color(field)).accessible_name("New list name");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("New list…")).char_limit(60).desired_width(140.0).background_color(field)).accessible_name(tr("New list name"));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.list_name.trim().is_empty();
-                if small_button(ui, "Create").clicked() || enter {
+                if small_button(ui, tr("Create")).clicked() || enter {
                     match self.db.create_list(&self.list_name) {
                         Ok(id) => {
                             self.list_name.clear();
@@ -133,7 +133,7 @@ impl App {
                 self.lists_changed(res);
             }
         });
-        r.0.accessible_name("Add to list").on_hover_text("Add to list");
+        r.0.accessible_name(tr("Add to list")).on_hover_text(tr("Add to list"));
     }
 
     /// Actions on the selected titles; `shown` are the keys of the cards on the page.
@@ -146,19 +146,19 @@ impl App {
         let (mut to_list, mut remove) = (None, false);
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
-            field_label(ui, &if hidden > 0 { format!("{n} selected ({hidden} not shown)") } else { format!("{n} selected") });
-            if small_button(ui, "Select all").on_hover_text("Every title shown below").clicked() {
+            field_label(ui, &if hidden > 0 { trf!("{n} selected ({hidden} not shown)", n, hidden) } else { trf!("{n} selected", n) });
+            if small_button(ui, tr("Select all")).on_hover_text(tr("Every title shown below")).clicked() {
                 sel.add(shown.iter().cloned());
             }
             if n == 0 {
                 return;
             }
-            if small_button(ui, "Clear selection").clicked() {
+            if small_button(ui, tr("Clear selection")).clicked() {
                 sel.clear();
             }
-            dropdown(ui, "bulk_list", "Add to list", "Add to list", |ui| {
+            dropdown(ui, "bulk_list", tr("Add to list"), tr("Add to list"), |ui| {
                 if self.lists.is_empty() {
-                    muted(ui, "No lists yet: name one above and press New list.");
+                    muted(ui, tr("No lists yet: name one above and press New list."));
                 }
                 for l in &self.lists {
                     if ui.selectable_label(picked.iter().all(|t| l.keys.contains(&t.key)), &l.name).clicked() {
@@ -167,17 +167,17 @@ impl App {
                 }
             });
             if let Some(id) = self.lib_list
-                && small_button(ui, "Remove from list").on_hover_text("They stay saved").clicked()
+                && small_button(ui, tr("Remove from list")).on_hover_text(tr("They stay saved")).clicked()
             {
                 to_list = Some((id, false));
             }
             if !sel.confirm {
-                sel.confirm = small_button(ui, "Remove from library").clicked();
+                sel.confirm = small_button(ui, tr("Remove from library")).clicked();
                 return;
             }
-            field_label(ui, &format!("Remove {n} title{}?", if n == 1 { "" } else { "s" }));
-            remove = small_button(ui, "Yes").clicked();
-            if small_button(ui, "No").clicked() {
+            field_label(ui, &if n == 1 { tr("Remove 1 title?").into() } else { trf!("Remove {n} titles?", n) });
+            remove = small_button(ui, tr("Yes")).clicked();
+            if small_button(ui, tr("No")).clicked() {
                 sel.confirm = false;
             }
         });
@@ -207,9 +207,9 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
-            section_heading(ui, "Saved titles");
+            section_heading(ui, tr("Saved titles"));
             let before = self.lib_sort;
-            dropdown(ui, "lib_sort", "Sort by", self.lib_sort.label(), |ui| {
+            dropdown(ui, "lib_sort", tr("Sort by"), self.lib_sort.label(), |ui| {
                 for s in [LibSort::Added, LibSort::Title, LibSort::Watched, LibSort::Rating, LibSort::Year] {
                     ui.selectable_value(&mut self.lib_sort, s, s.label());
                 }
@@ -218,28 +218,28 @@ impl App {
             if self.lib_sort != before {
                 self.saved = self.db.saved_titles().unwrap_or_default();
             }
-            dropdown(ui, "lib_kind", "Type", self.lib_kind.label(), |ui| {
+            dropdown(ui, "lib_kind", tr("Type"), self.lib_kind.label(), |ui| {
                 for k in [LibKind::All, LibKind::Movie, LibKind::Series] {
                     ui.selectable_value(&mut self.lib_kind, k, k.label());
                 }
             });
             let list = self.lists.iter().find(|l| Some(l.id) == self.lib_list);
-            dropdown(ui, "lib_list", "List", list.map_or("All saved", |l| l.name.as_str()), |ui| {
-                ui.selectable_value(&mut self.lib_list, None, "All saved");
+            dropdown(ui, "lib_list", tr("List"), list.map_or(tr("All saved"), |l| l.name.as_str()), |ui| {
+                ui.selectable_value(&mut self.lib_list, None, tr("All saved"));
                 for l in &self.lists {
                     ui.selectable_value(&mut self.lib_list, Some(l.id), &l.name);
                 }
             });
-            ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text("List name").char_limit(60).desired_width(140.0)).accessible_name("List name");
+            ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("List name")).char_limit(60).desired_width(140.0)).accessible_name(tr("List name"));
             let mut res = None;
-            if small_button(ui, "New list").clicked() {
+            if small_button(ui, tr("New list")).clicked() {
                 res = Some(self.db.create_list(&self.list_name).map(|id| self.lib_list = Some(id)));
             }
             if let Some(id) = self.lib_list {
-                if small_button(ui, "Rename").clicked() {
+                if small_button(ui, tr("Rename")).clicked() {
                     res = Some(self.db.rename_list(id, &self.list_name));
                 }
-                if small_button(ui, "Delete list").on_hover_text("Its titles stay saved").clicked() {
+                if small_button(ui, tr("Delete list")).on_hover_text(tr("Its titles stay saved")).clicked() {
                     res = Some(self.db.delete_list(id));
                 }
             }
@@ -249,14 +249,14 @@ impl App {
                 }
                 self.lists_changed(res);
             }
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.lib_query).hint_text("Filter by title").desired_width(180.0)).accessible_name("Filter library");
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.lib_query).hint_text(tr("Filter by title")).desired_width(180.0)).accessible_name(tr("Filter library"));
             // `lost_focus`: egui takes the focus on Escape before this runs.
-            if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && small_button(ui, icons::X).accessible_name("Clear filter").on_hover_text("Clear filter").clicked()) {
+            if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && small_button(ui, icons::X).accessible_name(tr("Clear filter")).on_hover_text(tr("Clear filter")).clicked()) {
                 self.lib_query.clear();
             }
             if self.saved.is_empty() {
                 self.lib_select = None;
-            } else if small_button(ui, if self.lib_select.is_some() { "Done" } else { "Select" }).on_hover_text("Pick several titles to list or remove").clicked() {
+            } else if small_button(ui, if self.lib_select.is_some() { tr("Done") } else { tr("Select") }).on_hover_text(tr("Pick several titles to list or remove")).clicked() {
                 self.lib_select = if self.lib_select.is_some() { None } else { Some(Selection::default()) };
             }
         });
@@ -268,9 +268,9 @@ impl App {
             .filter_map(SavedTitle::preview)
             .collect();
         if self.saved.is_empty() {
-            muted(ui, "Nothing saved yet. Open a title and choose \"+ Library\".");
+            muted(ui, tr("Nothing saved yet. Open a title and choose \"+ Library\"."));
         } else if items.is_empty() {
-            muted(ui, if list.is_some() { "No titles match in this list." } else { "No saved titles match." });
+            muted(ui, if list.is_some() { tr("No titles match in this list.") } else { tr("No saved titles match.") });
         }
         if self.lib_select.is_some() {
             let shown: Vec<String> = items.iter().map(|m| key::item(&m.kind, &m.id)).collect();
@@ -310,11 +310,11 @@ impl App {
         ui.add_space(18.0);
         let mut cal_open = None;
         if self.show_calendar {
-            egui::CollapsingHeader::new(heading_text(ui, "Calendar", 20.0)).id_salt("calendar").show(ui, |ui| {
+            egui::CollapsingHeader::new(heading_text(ui, tr("Calendar"), 20.0)).id_salt("calendar").show(ui, |ui| {
                 let live: Vec<_> = self.upcoming.iter().filter(|(m, _)| self.saved.iter().any(|t| t.key == key::item("series", &m.id))).cloned().collect();
                 let groups = calendar_groups(&live, unix_days());
                 if groups.is_empty() {
-                    muted(ui, "No upcoming episodes for saved series in the next 30 days (or still loading).");
+                    muted(ui, tr("No upcoming episodes for saved series in the next 30 days (or still loading)."));
                 }
                 for (head, eps) in groups {
                     ui.label(RichText::new(head).strong());
@@ -331,9 +331,9 @@ impl App {
             self.tab = Tab::Home;
             self.open_meta(&ctx, m, false);
         }
-        row_title(ui, "Downloads");
+        row_title(ui, tr("Downloads"));
         if self.downloads.is_empty() && self.queue.jobs().is_empty() {
-            muted(ui, "Nothing downloaded yet. Open a title and choose \"Download\" on a stream.");
+            muted(ui, tr("Nothing downloaded yet. Open a title and choose \"Download\" on a stream."));
         }
         // (index, 0 pause, 1 resume, 2 remove)
         let mut act = None;
@@ -341,22 +341,22 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
                 let (txt, frac) = match j.state {
-                    State::Queued => ("Queued".to_string(), 0.0),
-                    State::Active if j.total == 0 => ("Starting".to_string(), 0.0),
-                    State::Failed => ("Failed".to_string(), 0.0),
+                    State::Queued => (tr("Queued").to_string(), 0.0),
+                    State::Active if j.total == 0 => (tr("Starting").to_string(), 0.0),
+                    State::Failed => (tr("Failed").to_string(), 0.0),
                     s => {
                         let (got, total) = (fmt_size(j.got), fmt_size(j.total));
-                        let speed = if s == State::Active { format!(" - {}/s", fmt_size(j.speed as u64)) } else { " - Paused".into() };
+                        let speed = if s == State::Active { format!(" - {}/s", fmt_size(j.speed as u64)) } else { format!(" - {}", tr("Paused")) };
                         (format!("{got} / {total}{speed}"), j.got as f32 / j.total.max(1) as f32)
                     }
                 };
                 ui.add(egui::ProgressBar::new(frac).desired_width(160.0).text(txt));
                 match j.state {
-                    State::Active | State::Queued if small_button(ui, "Pause").clicked() => act = Some((i, 0)),
-                    State::Paused | State::Failed if small_button(ui, "Resume").clicked() => act = Some((i, 1)),
+                    State::Active | State::Queued if small_button(ui, tr("Pause")).clicked() => act = Some((i, 0)),
+                    State::Paused | State::Failed if small_button(ui, tr("Resume")).clicked() => act = Some((i, 1)),
                     _ => {}
                 }
-                if small_button(ui, if j.state == State::Failed { "Remove" } else { "Cancel" }).clicked() {
+                if small_button(ui, if j.state == State::Failed { tr("Remove") } else { tr("Cancel") }).clicked() {
                     act = Some((i, 2));
                 }
                 // Last and truncated: a long title would push the buttons out of the window.
@@ -377,19 +377,19 @@ impl App {
             ui.horizontal(|ui| {
                 // Stale if the file was removed outside the app; Delete still clears the row.
                 let on_disk = d.path.exists();
-                let btn = ui.add_enabled_ui(on_disk, |ui| primary_button(ui, &format!("Play {}", d.title))).inner;
-                if btn.on_disabled_hover_text("File is missing").clicked() {
+                let btn = ui.add_enabled_ui(on_disk, |ui| primary_button(ui, &trf!("Play {title}", title = d.title))).inner;
+                if btn.on_disabled_hover_text(tr("File is missing")).clicked() {
                     play = Some(d.clone());
                 }
                 if self.confirm_delete_dl.as_ref() == Some(&d.path) {
-                    field_label(ui, "Delete file?");
-                    if small_button(ui, "Yes").clicked() {
+                    field_label(ui, tr("Delete file?"));
+                    if small_button(ui, tr("Yes")).clicked() {
                         delete = Some(d.clone());
                     }
-                    if small_button(ui, "No").clicked() {
+                    if small_button(ui, tr("No")).clicked() {
                         self.confirm_delete_dl = None;
                     }
-                } else if small_button(ui, "Delete").on_hover_text("Delete the downloaded file").clicked() {
+                } else if small_button(ui, tr("Delete")).on_hover_text(tr("Delete the downloaded file")).clicked() {
                     self.confirm_delete_dl = Some(d.path.clone());
                 }
                 ui.add(egui::Label::new(d.path.display().to_string()).truncate());
@@ -409,23 +409,23 @@ impl App {
                 Err(e) => report(&mut self.error, format!("delete {}: {e:#}", d.path.display())),
             }
         }
-        row_title(ui, "Local files");
-        let tip = "Or drop a .torrent file on the window, or paste a magnet anywhere";
-        if form_row(ui, "Torrent", &mut self.magnet, "magnet:?xt=urn:btih:... or /path/to/file.torrent", "Play torrent", Some(tip), false) {
+        row_title(ui, tr("Local files"));
+        let tip = tr("Or drop a .torrent file on the window, or paste a magnet anywhere");
+        if form_row(ui, "Torrent", &mut self.magnet, "magnet:?xt=urn:btih:... or /path/to/file.torrent", tr("Play torrent"), Some(tip), false) {
             let m = self.magnet.clone();
             self.play_torrent(&ctx, &m);
         }
-        if form_row(ui, "Folder path", &mut self.folder, "/path/to/videos", "Add folder", None, false) {
+        if form_row(ui, tr("Folder path"), &mut self.folder, "/path/to/videos", tr("Add folder"), None, false) {
             self.scan_folder(&ctx, PathBuf::from(self.folder.trim()), false);
         }
         let (mut rescan, mut forget) = (None, None);
         for f in &self.library_folders {
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
-                if small_button(ui, "Rescan").on_hover_text("Look for added and removed files").clicked() {
+                if small_button(ui, tr("Rescan")).on_hover_text(tr("Look for added and removed files")).clicked() {
                     rescan = Some(f.clone());
                 }
-                if small_button(ui, "Remove").on_hover_text("Take this folder out of the library; its files stay on disk").clicked() {
+                if small_button(ui, tr("Remove")).on_hover_text(tr("Take this folder out of the library; its files stay on disk")).clicked() {
                     forget = Some(f.clone());
                 }
                 // Last and truncated: a long path would push the buttons out of the window.
@@ -444,7 +444,7 @@ impl App {
         let mut play = None;
         for it in self.library.iter().filter(|it| title_matches(&it.title, &self.lib_query)) {
             ui.horizontal(|ui| {
-                if primary_button(ui, &format!("Play {}", it.title)).clicked() {
+                if primary_button(ui, &trf!("Play {title}", title = it.title)).clicked() {
                     play = Some(it.clone());
                 }
                 ui.add(egui::Label::new(it.path.display().to_string()).truncate());

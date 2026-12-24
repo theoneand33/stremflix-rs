@@ -26,10 +26,10 @@ impl App {
         // Cinemeta names its popular catalog "top".
         let matches = |c: &CatalogDef, word: &str| text(c).contains(word) || (word == "popular" && c.id == "top");
         let generic = [
-            ("Movies - Trending", "movie", "trending"),
-            ("Shows - Trending", "series", "trending"),
-            ("Movies - Popular", "movie", "popular"),
-            ("Shows - Popular", "series", "popular"),
+            (tr("Movies - Trending"), "movie", "trending"),
+            (tr("Shows - Trending"), "series", "trending"),
+            (tr("Movies - Popular"), "movie", "popular"),
+            (tr("Shows - Popular"), "series", "popular"),
         ];
         let (mut rows, mut used) = (Vec::new(), Vec::new());
         for (title, kind, word) in generic {
@@ -122,7 +122,7 @@ impl App {
             .map(|(title, src)| Row { title, src, page: Paged::default(), error: None })
             .collect();
         if rows.is_empty() {
-            report(&mut self.error, "no installed addon supports search");
+            report(&mut self.error, tr("no installed addon supports search"));
             return;
         }
         for src in rows.iter().map(|r| r.src.clone()) {
@@ -152,7 +152,7 @@ impl App {
         let (mut want, mut open, mut quick) = (Vec::new(), None, None);
         let scroll = std::mem::take(&mut self.scroll_top);
         let Some(page) = &self.search_page else { return };
-        let heading = page_heading(ui, format!("Results for \"{}\"", page.query));
+        let heading = page_heading(ui, trf!("Results for \"{query}\"", query = page.query));
         if scroll {
             scroll_below_header(ui, heading.rect);
         }
@@ -171,7 +171,7 @@ impl App {
         }
         if page.rows.iter().all(|r| r.page.items.as_ref().is_some_and(Vec::is_empty)) && page.failed.len() < page.rows.len() {
             ui.add_space(22.0);
-            muted(ui, "No results.");
+            muted(ui, tr("No results."));
         }
         want.sort();
         want.dedup();
@@ -199,7 +199,7 @@ impl App {
             Some(meta) => self.ui_hero(ui, &meta, &mut want, &mut open, &mut play, &mut trailer),
             None if self.rows.is_empty() => {
                 ui.add_space(40.0);
-                muted(ui, "Install an addon with a catalog in Addons to start browsing.");
+                muted(ui, tr("Install an addon with a catalog in Addons to start browsing."));
             }
             None => {
                 ui.add_space(40.0);
@@ -213,7 +213,8 @@ impl App {
         {
             // Not `play`: its `nav` bump would drop the title's still-loading streams and episodes.
             let key = format!("{TRAILER}{}", t.yt_id.clone().unwrap_or_default());
-            let _ = self.tx.send(Msg::Play(key, format!("{} - {}", d.name, t.title.as_deref().unwrap_or("Trailer")), src.clone(), src, vec![], None, None, self.nav));
+            let title = format!("{} - {}", d.name, t.title.as_deref().unwrap_or(tr("Trailer")));
+            let _ = self.tx.send(Msg::Play(Request { key, title, source: src.clone(), subs: vec![], sleep: None, origin: None, nav: Some(self.nav) }, src, None));
         }
         // The open title's page reads in a centered column, like its banner.
         let col_w = ui.available_width().min(1024.0);
@@ -229,26 +230,26 @@ impl App {
         let mut bulk: Option<(Vec<String>, bool)> = None;
         let mut save = None;
         // Movies show their streams; a series shows them once an episode is picked.
-        if let Some((m, streams, subs)) = &self.selected
+        if let Some((_, streams, subs)) = &self.selected
             && let Some(key) = self.play_key()
             && (self.episodes.is_empty() || self.episode.is_some())
         {
             ui.add_space(36.0);
             ui.horizontal(|ui| {
-                let r = page_heading(ui, "Streams");
+                let r = page_heading(ui, tr("Streams"));
                 if std::mem::take(&mut self.show_streams) {
                     scroll_below_header(ui, r.rect);
                 }
                 let seen = self.watched_keys.contains(&key.0);
-                if small_button(ui, if seen { "Mark unwatched" } else { "Mark watched" }).clicked() {
+                if small_button(ui, if seen { tr("Mark unwatched") } else { tr("Mark watched") }).clicked() {
                     toggle = Some((key.0.clone(), !seen));
                 }
                 // Last and truncated: a long title would push the button out of the window.
-                ui.add(egui::Label::new(RichText::new(format!("{}  ·  {} subtitle track{}", key.1, subs.len(), if subs.len() == 1 { "" } else { "s" })).size(15.0).color(ui.visuals().weak_text_color())).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", key.1, if subs.len() == 1 { tr("1 subtitle track").into() } else { trf!("{n} subtitle tracks", n = subs.len()) })).size(15.0).color(ui.visuals().weak_text_color())).truncate());
             });
             ui.add_space(8.0);
             if streams.is_empty() {
-                muted(ui, "No streams found.");
+                muted(ui, tr("No streams found."));
             }
             for (i, s) in streams.iter().enumerate() {
                 if (i == 0 || streams[i - 1].addon != s.addon) && !s.addon.is_empty() {
@@ -261,11 +262,10 @@ impl App {
                 if let Some(src) = src {
                     // Overlaid like the episode rows' "Mark watched".
                     let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
-                    let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, "Download")).inner;
+                    let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, tr("Download"))).inner;
                     ui.advance_cursor_after_rect(r.rect);
                     if dl.clicked() {
-                        let video_id = self.episode.as_ref().map_or(&m.id, |v| &v.id).clone();
-                        let d = Download { path: PathBuf::new(), kind: m.kind.clone(), meta_id: m.id.clone(), video_id, title: key.1.clone() };
+                        let d = self.download_of(&key.0, key.1.clone());
                         let url = match s.target() { Some(PlayTarget::Http(u)) => Some(u), _ => None };
                         let hint = s.hints.filename.clone().or_else(|| url.as_ref().map(|u| u.path().to_string()));
                         let headers = if url.is_some() { s.hints.request_headers.clone() } else { vec![] };
@@ -288,21 +288,21 @@ impl App {
         {
             ui.add_space(36.0);
             ui.horizontal(|ui| {
-                let r = page_heading(ui, "Episodes");
+                let r = page_heading(ui, tr("Episodes"));
                 if self.episode.is_none() && std::mem::take(&mut self.show_streams) {
                     scroll_below_header(ui, r.rect);
                 }
                 let mut seasons: Vec<Option<u32>> = self.episodes.iter().map(|v| v.season).collect();
                 seasons.dedup();
-                dropdown(ui, "season", "Season", season_label(self.season), |ui| {
+                dropdown(ui, "season", tr("Season"), season_label(self.season), |ui| {
                     for s in seasons {
                         ui.selectable_value(&mut self.season, s, season_label(s));
                     }
                 });
-                for (scope, season) in [("season", Some(self.season)), ("series", None)] {
+                for (season, mark, unmark) in [(Some(self.season), tr("Mark season watched"), tr("Mark season unwatched")), (None, tr("Mark series watched"), tr("Mark series unwatched"))] {
                     let keys: Vec<String> = self.episodes.iter().filter(|v| season.is_none_or(|s| v.season == s)).map(|v| key::item(&meta.kind, &v.id)).collect();
                     let all = keys.iter().all(|k| self.watched_keys.contains(k));
-                    if small_button(ui, &format!("Mark {scope} {}", if all { "unwatched" } else { "watched" })).clicked() {
+                    if small_button(ui, if all { unmark } else { mark }).clicked() {
                         bulk = Some((keys, !all));
                     }
                 }
@@ -319,7 +319,7 @@ impl App {
                 }
                 // Overlaid left of the play circle; the topmost widget wins the click.
                 let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
-                let label = if seen { "Mark unwatched" } else { "Mark watched" };
+                let label = if seen { tr("Mark unwatched") } else { tr("Mark watched") };
                 let mark = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, label)).inner;
                 // The overlay moved the cursor to the button's bottom; put it back under the row.
                 ui.advance_cursor_after_rect(r.rect);
@@ -336,7 +336,7 @@ impl App {
             ui.advance_cursor_after_rect(used);
         }
         if !self.recent.is_empty() {
-            row_title(ui, "Continue Watching");
+            row_title(ui, tr("Continue Watching"));
             egui::ScrollArea::horizontal().id_salt("recent").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for p in &self.recent {
@@ -354,8 +354,8 @@ impl App {
                         }
                         // Corner X, shown like the play button; registered after the card so it takes the click.
                         let x = egui::Rect::from_center_size(rect.right_top() + vec2(-18.0, 18.0), vec2(28.0, 28.0));
-                        let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Remove from Continue Watching");
-                        xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {} from Continue Watching", p.title)));
+                        let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Remove from Continue Watching"));
+                        xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Remove {title} from Continue Watching", title = p.title)));
                         if r.contains_pointer() || xr.has_focus() {
                             ui.painter().circle_filled(x.center(), 14.0, Color32::from_black_alpha(if xr.hovered() { 210 } else { 140 }));
                             ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::new(16.0, phosphor()), Color32::WHITE);
@@ -379,7 +379,7 @@ impl App {
             .collect();
         fresh.sort_by(|a, b| b.1.released.cmp(&a.1.released));
         if !fresh.is_empty() {
-            row_title(ui, "New Episodes");
+            row_title(ui, tr("New Episodes"));
             egui::ScrollArea::horizontal().id_salt("new_episodes").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (m, v) in fresh {
@@ -395,18 +395,23 @@ impl App {
             });
         }
         if !self.watched.is_empty() {
-            row_title(ui, "Watch It Again");
+            row_title(ui, tr("Watch It Again"));
             egui::ScrollArea::horizontal().id_salt("watched").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for w in &self.watched {
                         let (r, rect) = card(ui, CARD, &w.title);
                         self.paint_poster(ui, &r, rect, &w.poster, &w.title, &mut want);
-                        card_caption(ui, &r, &w.title, &if w.episodes > 0 { format!("{} episodes watched", w.episodes) } else { "Watched".to_string() });
+                        let seen = match w.episodes {
+                            0 => tr("Watched").into(),
+                            1 => tr("1 episode watched").into(),
+                            n => trf!("{n} episodes watched", n),
+                        };
+                        card_caption(ui, &r, &w.title, &seen);
                         let meta = key::split(&w.key).map(|(kind, id)| MetaPreview { id: id.into(), kind: kind.into(), name: w.title.clone(), poster: w.poster.clone(), ..Default::default() });
                         if card_play(ui, &r, rect, &w.title) {
                             quick = meta.clone();
                         }
-                        let hint = if w.episodes > 0 { format!("{} · {} episodes watched", w.title, w.episodes) } else { format!("{} · Watched", w.title) };
+                        let hint = format!("{} · {seen}", w.title);
                         if r.on_hover_text(hint).clicked()
                             && let Some(meta) = meta
                         {
@@ -473,7 +478,7 @@ impl App {
             }
         }
         if let Some((d, src, headers, hint)) = save {
-            self.download(&ctx, d, src, headers, hint);
+            self.download_stream(&ctx, d, src, headers, hint);
         }
         if let Some((m, autoplay)) = open {
             self.open_meta(&ctx, m, autoplay);
@@ -586,8 +591,8 @@ impl App {
         }
         let (strong, soft, weak) = (ui.visuals().strong_text_color(), ui.visuals().text_color(), ui.visuals().weak_text_color());
         let kind = match meta.kind.as_str() {
-            "movie" => "Movie",
-            "series" => "Series",
+            "movie" => tr("Movie"),
+            "series" => tr("Series"),
             k => k,
         };
         let in_lib = self.saved.iter().any(|t| t.key == key::item(&meta.kind, &meta.id));
@@ -604,9 +609,9 @@ impl App {
             ui.scope_builder(UiBuilder::new().max_rect(col).layout(Layout::bottom_up(Align::LEFT)), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    let (main, arrow) = split_button(ui, "Play", "Choose source");
+                    let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
                     (do_play, choose) = (main.clicked(), arrow.clicked());
-                    let label = if in_lib { format!("{}  In library", icons::CHECK) } else { format!("{}  Library", icons::PLUS) };
+                    let label = if in_lib { format!("{}  {}", icons::CHECK, tr("In library")) } else { format!("{}  {}", icons::PLUS, tr("Library")) };
                     if dark_pill(ui, &label).clicked() {
                         self.toggle_saved(meta);
                     }
@@ -614,26 +619,26 @@ impl App {
                     match trailers.as_slice() {
                         [] => {}
                         [t] => {
-                            if dark_pill(ui, &format!("{}  Trailer", icons::PLAY)).clicked() {
+                            if dark_pill(ui, &format!("{}  {}", icons::PLAY, tr("Trailer"))).clicked() {
                                 *trailer = Some(t.clone());
                             }
                         }
                         // Scoped: the pill's style must not carry over to the buttons after it.
                         many => drop(ui.scope(|ui| {
-                            let button = dark_pill_widget(ui, &format!("{}  Trailers", icons::PLAY));
+                            let button = dark_pill_widget(ui, &format!("{}  {}", icons::PLAY, tr("Trailers")));
                             let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
                                 ui.set_width(200.0);
                                 for (i, t) in many.iter().enumerate() {
                                     let name = match t.title.as_deref() {
                                         Some(title) if title != meta.name => title.to_string(),
-                                        _ => format!("Trailer {}", i + 1),
+                                        _ => trf!("Trailer {n}", n = i + 1),
                                     };
                                     if menu_item(ui, icons::PLAY, &name).clicked() {
                                         *trailer = Some(t.clone());
                                     }
                                 }
                             });
-                            r.accessible_name("Trailers"); // without the icon's glyph
+                            r.accessible_name(tr("Trailers")); // without the icon's glyph
                         })),
                     }
                     self.list_menu(ui, meta);
@@ -677,12 +682,12 @@ impl App {
                     ui.add(egui::Label::new(ui.painter().layout_job(job)));
                 }
                 ui.add_space(18.0);
-                let row_w = split_button_width(ui, "Play") + 2.0 * (10.0 + 47.0);
+                let row_w = split_button_width(ui, tr("Play")) + 2.0 * (10.0 + 47.0);
                 ui.allocate_ui_with_layout(vec2(row_w, 47.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    let (main, arrow) = split_button(ui, "Play", "Choose source");
+                    let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
                     (do_play, choose) = (main.clicked(), arrow.clicked());
-                    let (icon, label) = if in_lib { (icons::CHECK, "Remove from library") } else { (icons::PLUS, "Add to library") };
+                    let (icon, label) = if in_lib { (icons::CHECK, tr("Remove from library")) } else { (icons::PLUS, tr("Add to library")) };
                     if round_button(ui, icon, label).clicked() {
                         self.toggle_saved(meta);
                     }
@@ -696,7 +701,7 @@ impl App {
                     Some(t) => ui.add(egui::Image::from_texture(t).alt_text(&meta.name).max_height(150.0).max_width(col_w.min(460.0)).sense(Sense::click())),
                     None => ui.add(capped(&meta.name, egui::FontId::new(52.0, bold()), strong, col_w, 2).sense(Sense::click())),
                 };
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("More info").clicked() {
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("More info")).clicked() {
                     *open = Some((meta.clone(), false));
                 }
             });
@@ -729,7 +734,7 @@ impl App {
                 ui.label(RichText::new(t).size(12.5).color(weak));
             };
             if !d.director.is_empty() {
-                heading(ui, "Director");
+                heading(ui, tr("Director"));
                 ui.horizontal_wrapped(|ui| {
                     // Flush: the separators carry their own spaces.
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -737,7 +742,7 @@ impl App {
                         if i > 0 {
                             ui.label(RichText::new(", ").size(15.0).color(soft));
                         }
-                        if ui.link(RichText::new(person).size(15.0).color(soft)).on_hover_text(format!("Search for {person}")).clicked() {
+                        if ui.link(RichText::new(person).size(15.0).color(soft)).on_hover_text(trf!("Search for {name}", name = person)).clicked() {
                             *search = Some(person.clone());
                         }
                     }
@@ -745,7 +750,7 @@ impl App {
                 ui.add_space(14.0);
             }
             if !d.genres.is_empty() {
-                heading(ui, "Genre");
+                heading(ui, tr("Genre"));
                 chip_row(ui, |ui| {
                     for g in &d.genres {
                         tag(ui, g);
@@ -754,7 +759,7 @@ impl App {
                 ui.add_space(14.0);
             }
             if !d.links.is_empty() {
-                heading(ui, "Links");
+                heading(ui, tr("Links"));
                 ui.horizontal_wrapped(|ui| {
                     for l in &d.links {
                         // `links` holds only http(s) URLs (checked in `parse_meta`).
@@ -788,12 +793,12 @@ impl App {
         }
         if !d.cast.is_empty() {
             ui.add_space(32.0);
-            ui.label(heading_text(ui, "Cast", 18.0));
+            ui.label(heading_text(ui, tr("Cast"), 18.0));
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
                 for name in &d.cast {
-                    if person(ui, name).on_hover_text(format!("Search for {name}")).clicked() {
+                    if person(ui, name).on_hover_text(trf!("Search for {name}", name)).clicked() {
                         *search = Some(name.clone());
                     }
                 }

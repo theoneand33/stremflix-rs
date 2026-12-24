@@ -1,6 +1,7 @@
 //! Tray icon with Show/Hide, Play/Pause and Quit. Linux speaks StatusNotifierItem over D-Bus
 //! (ksni on zbus, no GTK); Windows and macOS use tray-icon. Clicks go to `on`, from any thread.
 
+use crate::i18n::{mark, tr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,7 +12,7 @@ pub enum Action {
     Quit,
 }
 
-const ITEMS: [(Action, &str); 3] = [(Action::Toggle, "Show/Hide"), (Action::PlayPause, "Play/Pause"), (Action::Quit, "Quit")];
+const ITEMS: [(Action, &str); 3] = [(Action::Toggle, mark("Show/Hide")), (Action::PlayPause, mark("Play/Pause")), (Action::Quit, mark("Quit"))];
 const SIZE: u32 = 64;
 
 pub struct Tray {
@@ -61,7 +62,7 @@ impl ksni::Tray for Sni {
         (self.on)(Action::Toggle)
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        ITEMS.into_iter().map(|(a, label)| ksni::menu::StandardItem { label: label.into(), activate: Box::new(move |t: &mut Self| (t.on)(a)), ..Default::default() }.into()).collect()
+        ITEMS.into_iter().map(|(a, label)| ksni::menu::StandardItem { label: tr(label).into(), activate: Box::new(move |t: &mut Self| (t.on)(a)), ..Default::default() }.into()).collect()
     }
     fn watcher_online(&self) {
         self.up.store(true, Ordering::Relaxed);
@@ -96,7 +97,7 @@ pub fn spawn(_rt: &tokio::runtime::Runtime, png: &[u8], on: impl Fn(Action) + Se
     let menu = Menu::new();
     let mut ids = Vec::new();
     for (a, label) in ITEMS {
-        let item = MenuItem::new(label, true, None);
+        let item = MenuItem::new(tr(label), true, None);
         ids.push((item.id().clone(), a));
         if let Err(e) = menu.append(&item) {
             crate::elog!("tray menu: {e}");

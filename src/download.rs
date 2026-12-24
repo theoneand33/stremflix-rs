@@ -322,8 +322,8 @@ pub async fn run(t: Transfer, engine: impl Future<Output = Result<std::sync::Arc
     let res = async {
         let (url, headers, pin) = if is_torrent(&source) {
             let engine = engine.await?;
-            let (url, id) = engine.stream_url(&source, None, true).await?;
-            (url, vec![], Some((engine, id)))
+            let (url, _) = engine.stream_url(&source, true).await?;
+            (url.clone(), vec![], Some((engine, url)))
         } else {
             (source, headers, None)
         };
@@ -331,8 +331,8 @@ pub async fn run(t: Transfer, engine: impl Future<Output = Result<std::sync::Arc
         // Pausing or dropping the job sends or drops the sender; fetch flushes its file before returning.
         let res = fetch(&url, &headers, &path, (&prev.0, prev.1), &mut cancel, progress).await;
         // shortcut: a paused torrent is unpinned but keeps its cache copy until the next playback releases it; resume re-adds it.
-        if let Some((engine, id)) = pin {
-            engine.unpin(id).await;
+        if let Some((engine, url)) = pin {
+            engine.unpin(&url).await;
         }
         res
     };

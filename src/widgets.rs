@@ -4,6 +4,8 @@
 use eframe::egui;
 use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
 use std::sync::Arc;
+use stremflix_rs::i18n::{mark, tr};
+use stremflix_rs::trf;
 
 /// Dark palette (warm "stone" grays): page, raised surface, hairline border, card year text.
 pub const BG: Color32 = Color32::from_rgb(12, 10, 9);
@@ -24,10 +26,10 @@ pub const HEADER_H: f32 = 64.0;
 pub const ERROR: Color32 = Color32::from_rgb(230, 90, 90);
 /// Selectable accent colors; the first is the logo's purple.
 pub const ACCENTS: [(&str, Color32); 4] = [
-    ("Purple", Color32::from_rgb(124, 58, 237)),
-    ("Blue", Color32::from_rgb(37, 120, 235)),
-    ("Green", Color32::from_rgb(30, 160, 90)),
-    ("Orange", Color32::from_rgb(230, 120, 20)),
+    (mark("Purple"), Color32::from_rgb(124, 58, 237)),
+    (mark("Blue"), Color32::from_rgb(37, 120, 235)),
+    (mark("Green"), Color32::from_rgb(30, 160, 90)),
+    (mark("Orange"), Color32::from_rgb(230, 120, 20)),
 ];
 /// The accent color [`apply_theme`] set.
 pub fn accent(ctx: &egui::Context) -> Color32 {
@@ -111,6 +113,7 @@ pub mod icons {
     pub const CHECK: &str = "\u{E182}";
     pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
     pub const PAUSE: &str = "\u{E39E}";
+    pub const PICTURE_IN_PICTURE: &str = "\u{E64C}";
     pub const PLAY: &str = "\u{E3D0}";
     pub const PLUS: &str = "\u{E3D4}";
     pub const LIST_PLUS: &str = "\u{E2F8}";
@@ -206,7 +209,7 @@ pub fn field_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
 // Buttons
 
 /// Keyboard-focus outline for the custom-painted controls.
-fn focus_ring(ui: &egui::Ui, r: &egui::Response, radius: u8) {
+pub fn focus_ring(ui: &egui::Ui, r: &egui::Response, radius: u8) {
     if r.has_focus() {
         ui.painter().rect_stroke(r.rect, radius, egui::Stroke::new(2.0, accent(ui.ctx())), egui::StrokeKind::Inside);
     }
@@ -337,6 +340,33 @@ pub fn swatch_row(ui: &mut egui::Ui, label: &str, choices: &[(&str, &str)], sele
     });
 }
 
+/// What a screen reader asked of a slider.
+#[derive(Debug, PartialEq)]
+pub enum SliderMove {
+    /// Steps up or down.
+    By(f64),
+    To(f64),
+}
+
+/// Tell screen readers about the custom-painted slider `r` from 0 to `max`, read out as `text`, and return what they asked of it.
+pub fn slider_node(ui: &egui::Ui, r: &egui::Response, label: &str, value: f64, max: f64, text: String) -> Option<SliderMove> {
+    use egui::accesskit::{Action, ActionData};
+    r.widget_info(|| egui::WidgetInfo::slider(true, value, label));
+    ui.ctx().accesskit_node_builder(r.id, |n| {
+        n.set_min_numeric_value(0.0);
+        n.set_max_numeric_value(max);
+        n.set_value(text);
+        for a in [Action::Increment, Action::Decrement, Action::SetValue] {
+            n.add_action(a);
+        }
+    });
+    ui.input(|i| {
+        let to = i.accesskit_action_requests(r.id, Action::SetValue).filter_map(|q| if let Some(ActionData::NumericValue(v)) = q.data { Some(v) } else { None }).last();
+        let by = i.num_accesskit_action_requests(r.id, Action::Increment) as f64 - i.num_accesskit_action_requests(r.id, Action::Decrement) as f64;
+        to.map(|v| SliderMove::To(v.clamp(0.0, max))).or((by != 0.0).then_some(SliderMove::By(by)))
+    })
+}
+
 /// Label on the left, `− value +` on the right; returns -1, 0 or 1.
 pub fn stepper(ui: &mut egui::Ui, label: &str, value: &str) -> i32 {
     let mut step = 0;
@@ -344,11 +374,11 @@ pub fn stepper(ui: &mut egui::Ui, label: &str, value: &str) -> i32 {
         ui.set_min_height(36.0);
         field_label(ui, label);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if pill(ui, "+", false, egui::Role::Button).on_hover_text(format!("Increase {label}")).clicked() {
+            if pill(ui, "+", false, egui::Role::Button).on_hover_text(trf!("Increase {label}", label)).clicked() {
                 step = 1;
             }
             ui.add_sized([56.0, 30.0], egui::Label::new(RichText::new(value).size(14.0).color(ui.visuals().strong_text_color())));
-            if pill(ui, "−", false, egui::Role::Button).on_hover_text(format!("Decrease {label}")).clicked() {
+            if pill(ui, "−", false, egui::Role::Button).on_hover_text(trf!("Decrease {label}", label)).clicked() {
                 step = -1;
             }
         });
@@ -409,7 +439,7 @@ pub fn field_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::
 /// Labeled dropdown over `(name, value)` choices; a value not listed shows as "Custom". True when one is picked.
 pub fn combo_row<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &mut T, choices: &[(&str, T)]) -> bool {
     field_row(ui, label, |ui, _| {
-        let shown = choices.iter().find(|c| c.1 == *value).map_or("Custom", |c| c.0);
+        let shown = choices.iter().find(|c| c.1 == *value).map_or(tr("Custom"), |c| c.0);
         let mut changed = false;
         ui.spacing_mut().combo_width = 160.0; // one width down a column of dropdowns
         dropdown(ui, label, label, shown, |ui| {
@@ -502,9 +532,9 @@ pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, a
 pub fn load_error(ui: &mut egui::Ui, error: &str) -> bool {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        let retry = small_button(ui, "Retry").clicked();
+        let retry = small_button(ui, tr("Retry")).clicked();
         // Last and truncated: a long error would push the button out of the window. egui shows a cut-off label's full text on hover.
-        ui.add(egui::Label::new(RichText::new(format!("Couldn't load: {error}")).color(ui.visuals().weak_text_color())).truncate());
+        ui.add(egui::Label::new(RichText::new(trf!("Couldn't load: {error}", error)).color(ui.visuals().weak_text_color())).truncate());
         retry
     })
     .inner
@@ -520,7 +550,7 @@ pub fn dismissible(ui: &mut egui::Ui, message: impl Into<egui::WidgetText>) -> b
             ui.set_max_width((ui.available_width() - 100.0).max(40.0));
             ui.add(egui::Label::new(message).wrap());
         });
-        small_button(ui, "Dismiss").clicked()
+        small_button(ui, tr("Dismiss")).clicked()
     })
     .inner
 }
@@ -583,7 +613,7 @@ pub fn list_row(ui: &mut egui::Ui, n: usize, head: String, details: String, rese
     let block = hg.size().y + if has_details { 8.0 + dg.size().y } else { 0.0 };
     let h = (pad * 2.0 + block).max(88.0);
     let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play {head}")));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Play {title}", title = head)));
     let t = ui.ctx().animate_bool(r.id, r.hovered() || r.has_focus());
     // Hover wash: strong text at alpha 34 is the old gray 51 on the dark panel.
     let hover = tint(ui, 34);
@@ -666,7 +696,7 @@ pub fn island_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Respon
 /// Round avatar with the profile's initial, ringed like the header's profile button.
 pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Profile menu"));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Profile menu")));
     let c = rect.center();
     ui.painter().circle_filled(c, 17.5, Color32::from_rgba_unmultiplied(231, 229, 228, 40));
     ui.painter().circle_filled(c, 16.5, Color32::from_black_alpha(160));
@@ -873,7 +903,7 @@ pub fn card_edge(ui: &egui::Ui, rect: egui::Rect) {
 pub fn card_play(ui: &mut egui::Ui, card: &egui::Response, rect: egui::Rect, label: &str) -> bool {
     let b = egui::Rect::from_center_size(rect.center(), vec2(56.0, 56.0));
     let r = ui.interact(b, card.id.with("play"), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play {label}")));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Play {title}", title = label)));
     if card.contains_pointer() || r.has_focus() {
         let p = ui.painter();
         p.circle_filled(b.center(), 28.0, Color32::from_black_alpha(if r.hovered() { 210 } else { 140 }));
@@ -899,7 +929,7 @@ pub fn card_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
 /// Draw `text` as a QR code of egui rects (no image files); dark on white so phones scan it in any theme.
 pub fn qr_ui(ui: &mut egui::Ui, text: &str) {
     let Ok(code) = qrcode::QrCode::new(text) else {
-        muted(ui, "Link too long for a QR code");
+        muted(ui, tr("Link too long for a QR code"));
         return;
     };
     let (w, quiet, px) = (code.width(), 2, 4.0);
@@ -958,6 +988,31 @@ mod tests {
             .clear();
         }
         assert!((HEADER_H..HEADER_H + 40.0).contains(&top), "heading at {top}");
+    }
+
+    #[test]
+    fn a_painted_slider_is_read_out_and_moved_by_a_screen_reader() {
+        use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |asked: Option<(NodeId, Action, Option<ActionData>)>| {
+            let events = asked.map(|(target_node, action, data)| egui::Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node, data })).into_iter().collect();
+            let mut moved = None;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let r = ui.interact(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 20.0)), ui.scope_id().with("s"), Sense::click());
+                moved = slider_node(ui, &r, "Seek", 30.0, 60.0, "0:30 of 1:00".into());
+            });
+            out.textures_delta.clear();
+            let slider = out.platform_output.accesskit_update.unwrap().nodes.into_iter().find(|(_, n)| n.role() == Role::Slider).unwrap();
+            (slider, moved)
+        };
+        let ((id, node), moved) = frame(None);
+        assert_eq!((node.label(), node.value(), node.max_numeric_value()), (Some("Seek"), Some("0:30 of 1:00"), Some(60.0)));
+        assert!(moved.is_none());
+        assert!(matches!(frame(Some((id, Action::Increment, None))).1, Some(SliderMove::By(1.0))));
+        assert!(matches!(frame(Some((id, Action::Decrement, None))).1, Some(SliderMove::By(-1.0))));
+        let far = Some(ActionData::NumericValue(900.0));
+        assert!(matches!(frame(Some((id, Action::SetValue, far))).1, Some(SliderMove::To(60.0))), "kept within the range");
     }
 
     #[test]

@@ -14,7 +14,7 @@ impl App {
             .collect();
         if cats.is_empty() {
             ui.add_space(40.0);
-            muted(ui, "Install an addon with a catalog in Addons to start browsing.");
+            muted(ui, tr("Install an addon with a catalog in Addons to start browsing."));
             return;
         }
         let d = &mut self.discover;
@@ -53,23 +53,23 @@ impl App {
         let d = &mut self.discover;
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            dropdown(ui, "discover_kind", "Type", kind_label(&d.kind).to_owned(), |ui| {
+            dropdown(ui, "discover_kind", tr("Type"), kind_label(&d.kind).to_owned(), |ui| {
                 for k in &kinds {
                     ui.selectable_value(&mut d.kind, k.to_string(), kind_label(k));
                 }
             });
             let cat_label = |addon: &str, c: &CatalogDef| format!("{addon} - {}", c.name.as_deref().unwrap_or(&c.id));
-            dropdown(ui, "discover_cat", "Catalog", cat_label(cur.1, cur.2), |ui| {
+            dropdown(ui, "discover_cat", tr("Catalog"), cat_label(cur.1, cur.2), |ui| {
                 for (u, addon, c) in &in_kind {
                     ui.selectable_value(&mut d.cat, ((*u).clone(), c.id.clone()), cat_label(addon, c));
                 }
             });
             for e in cur.2.pickers() {
                 let at = d.extras.iter().position(|(n, _)| *n == e.name);
-                let text = at.map_or_else(|| format!("Any {}", e.name), |i| d.extras[i].1.clone());
+                let text = at.map_or_else(|| trf!("Any {filter}", filter = e.name), |i| d.extras[i].1.clone());
                 dropdown(ui, ("discover_extra", &e.name), &e.name, text, |ui| {
                     let mut pick = None;
-                    if !cur.2.is_required(&e.name) && ui.selectable_label(at.is_none(), format!("Any {}", e.name)).clicked() {
+                    if !cur.2.is_required(&e.name) && ui.selectable_label(at.is_none(), trf!("Any {filter}", filter = e.name)).clicked() {
                         pick = Some(None);
                     }
                     for o in &e.options {
@@ -94,7 +94,7 @@ impl App {
                 retry = load_error(ui, self.discover.error.as_deref().unwrap_or_default());
             }
             Some(items) if items.is_empty() => {
-                muted(ui, "Nothing in this catalog.");
+                muted(ui, tr("Nothing in this catalog."));
             }
             Some(items) => {
                 let mut near_end = false;

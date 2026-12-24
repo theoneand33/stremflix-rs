@@ -7,12 +7,13 @@ src/db.rs       SQLite (rusqlite, bundled): addons, library folders/items, setti
 src/key.rs      Item keys: `<type>:<id>` (an episode's id is its video id), `file:<path>`, `btih:<hash>`
 src/lang.rs     Compares language tags (`en`, `eng`, `en-US`)
 src/settings.rs Every setting: its key, default and stored form (`Setting<T>`); what an export carries
+src/i18n.rs     UI translations: English text is the key, `assets/lang/<code>.json` holds the others; a test compares them with the source
 src/library.rs  Recursive media-file scan (walkdir)
 src/profile.rs  Household profiles: one data folder each, the active one named in `<data>/profile`
 src/download.rs Offline downloads: the download queue (at most 2 transfers, pause/resume), safe file names, streaming a URL (or the local torrent stream) to a file
-src/player.rs   libmpv (FFI) in-process: OpenGL-rendered frames, observed properties, IPC server, launch options; player/tuning.rs has the picture, shader, buffering and audio passthrough ones
+src/player.rs   libmpv (FFI) in-process: OpenGL-rendered frames, observed properties, IPC server, launch options; player/tuning.rs has the picture, shader, buffering and audio (passthrough, device, normalize, boost) ones
 src/cast/       Casting to Chromecast and DLNA TVs: discovery (mDNS, SSDP), one driver per protocol behind `Session`, and the LAN relay a TV downloads from
-src/torrent.rs  librqbit session + its HTTP streaming API on 127.0.0.1; releases run in the background, ordered before later streams
+src/torrent.rs  librqbit session + its HTTP streaming API on 127.0.0.1; releases run in the background, ordered before later streams. Only the files in use are fetched. torrent/nat_pmp.rs asks the router for the listen port next to librqbit's UPnP
 src/tray.rs     Tray icon (Show/Hide, Play/Pause, Quit): ksni StatusNotifierItem over D-Bus on Linux (no GTK), tray-icon on Windows/macOS
 src/update.rs   Self-update: checks GitHub releases, picks this platform's asset, unpacks it with the system tar, swaps it in for the install
 src/stremio_import.rs  Reads a local Stremio's localStorage (WebKit SQLite or Chromium LevelDB via rusty-leveldb); library items and watched-episode bitfields
@@ -20,7 +21,8 @@ src/stremio_account.rs  Two-way sync with a Stremio account (api.strem.io)
 src/main.rs     The GUI binary: `App` state, the message loop (`handle`), `logic`/`ui`, startup
 src/app/        One file per GUI feature. account decides when the Stremio account syncs. Rules without egui: cli, catalog (rows, paging), episodes (watch order, new/upcoming,
                 notified), playback (minimize pause, sleep timer, autoplay), posters (image cache), saved (Library sort/filter/selection),
-                streams (autoplay pick, headers, hash-matched subtitles), casting (the player page as a TV's remote), geo, video (mpv framebuffer). Pages as `impl App`:
+                streams (autoplay pick, headers, hash-matched subtitles), casting (the player page as a TV's remote), geo, video (mpv framebuffer), request (what is played and the title it came from),
+                file_picker (files of a torrent), player_window (separate window and mini player). Pages as `impl App`:
                 home_page, discover_page, addons_page, library_page, settings_page, player_page, header, navigation, images
 src/widgets.rs  Reusable egui widgets, theme and fonts; no app state or addon types
 test-addon/     Std-only HTTP addon server (lib + bin). The bin can also seed via librqbit.
@@ -46,6 +48,8 @@ packaging/windows/  setup.iss, the Inno Setup installer (per user, so src/update
 - **Minimize to tray vs. egui's loop.** A hidden window gets no `App::ui`, only `App::logic`, so messages, tray clicks and player polling run in `logic`. mpv's frames aren't rendered meanwhile, which would stall its core, so the video track is off (`vid=no`) while hidden and restored when shown. Without a tray host (no D-Bus, no StatusNotifierWatcher) closing quits as before. Wayland can't hide windows, so the window minimizes there.
 - **OS media controls: souvlaki** (MPRIS on Linux, SMTC on Windows via the window's HWND, MPNowPlaying on macOS). Its `use_zbus` feature talks D-Bus in pure Rust, so there is no libdbus build dependency. Media-key events come back over the same `mpsc` channel with `ctx.request_repaint()`. Without a D-Bus session (CI, Xvfb) its MPRIS thread fails, logs, and the app runs on without controls.
 - **librqbit's HTTP API** needs the `http-api` feature and also `tracing-subscriber-utils` (librqbit 9.1 fails to compile without it). It also needs `librqbit-dualstack-sockets` for its listener type.
+
+- **Player windows.** The separate window and the mini player are egui deferred viewports: they draw by themselves, so they play on while the main window is minimized and gets no frames, in the same GL context, so mpv's framebuffer works in each. eframe calls them outside `App`'s own callbacks, so `Shell` (the `eframe::App`) shares `App` through an `Rc<RefCell>`. mpv wakes the window the player is in (`Waker`). What is played carries its `Origin` (title, episodes, stream), so the next episode doesn't depend on the page the main window shows.
 
 ## Protocol notes
 
@@ -75,4 +79,4 @@ Settings > Data exports addons, saved titles, progress, watched marks and safe s
 
 Saved titles (`saved_titles`) are the default library. User lists live in `lists` (name unique ignoring case) and `list_items` (`list_id`, saved-title key; cascades when a list is deleted); adding to a list saves the title, and unsaving removes it from every list.
 
-Downloads go to `$STREMFLIX_RS_DATA/downloads/`, named from the sanitized title (never from addon or torrent file paths), written to `<name>.part` and renamed when complete. The `downloads` table keeps path, type, meta id, video id and title; playing one uses the streaming progress key `<type>:<video id>`. A downloading torrent is pinned so other playback doesn't stop it. Downloads form a queue (the same table, `status` queued/active/paused/failed, plus `source` and `headers`): at most `MAX_ACTIVE` (2) transfer, the rest wait. Pause stops the transfer, flushes and keeps the `.part`, and the job cannot restart until its task has reported. The row stores the ETag (else Last-Modified) and total size seen at start; Resume sends `Range: bytes=<part length>-` with `If-Range` and continues only on a 206 whose `Content-Range` starts there with the same total, otherwise (or with no validator) restarts. Torrent downloads pause by dropping the stream and unpinning, and resume by re-adding the magnet. Progress reaches the UI about 4 times a second; active rows reload as paused after a restart.
+Downloads go to `$STREMFLIX_RS_DATA/downloads/`, named from the sanitized title (never from addon file names; when several files of a torrent are picked, each from its own sanitized file name), written to `<name>.part` and renamed when complete. The `downloads` table keeps path, type, meta id, video id and title; playing one uses the streaming progress key `<type>:<video id>`. A downloading torrent is pinned so other playback doesn't stop it. Downloads form a queue (the same table, `status` queued/active/paused/failed, plus `source` and `headers`): at most `MAX_ACTIVE` (2) transfer, the rest wait. Pause stops the transfer, flushes and keeps the `.part`, and the job cannot restart until its task has reported. The row stores the ETag (else Last-Modified) and total size seen at start; Resume sends `Range: bytes=<part length>-` with `If-Range` and continues only on a 206 whose `Content-Range` starts there with the same total, otherwise (or with no validator) restarts. Torrent downloads pause by dropping the stream and unpinning, and resume by re-adding the magnet. Progress reaches the UI about 4 times a second; active rows reload as paused after a restart.

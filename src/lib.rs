@@ -4,6 +4,7 @@ pub mod cast;
 pub mod db;
 pub mod diag;
 pub mod download;
+pub mod i18n;
 pub mod instance;
 pub mod key;
 pub mod lang;

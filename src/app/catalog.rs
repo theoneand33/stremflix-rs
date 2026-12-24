@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use stremflix_rs::addon::{CatalogDef, MetaPreview};
+use stremflix_rs::i18n::tr;
 
 /// One horizontal catalog row on Home or the search page; empty rows are hidden.
 pub(crate) struct Row {
@@ -159,8 +160,8 @@ pub(crate) fn append_page(items: &mut Vec<MetaPreview>, page: Vec<MetaPreview>) 
 
 pub(crate) fn kind_label(kind: &str) -> &str {
     match kind {
-        "movie" => "Movies",
-        "series" => "Shows",
+        "movie" => tr("Movies"),
+        "series" => tr("Shows"),
         k => k,
     }
 }

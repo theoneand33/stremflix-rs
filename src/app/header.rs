@@ -38,20 +38,20 @@ impl App {
             }
             if self.selected.is_some() && self.tab == Tab::Home {
                 ui.add_space(14.0);
-                if island_button(ui, icons::ARROW_LEFT, "Back to browse").clicked() {
+                if island_button(ui, icons::ARROW_LEFT, tr("Back to browse")).clicked() {
                     self.close_details();
                 }
             }
             // A clicked title shows no page until its addons reply.
             if let Some(title) = self.loading() {
                 ui.add_space(12.0);
-                ui.spinner().on_hover_text(format!("Loading {title}"));
+                ui.spinner().on_hover_text(trf!("Loading {title}", title));
             }
             ui.min_rect().right()
         }).inner;
         let locked = self.locked();
         // Nav island and search button, centered on the window as one group; a narrow window shifts it clear of its neighbors.
-        let tabs = [(Tab::Home, "Home", true), (Tab::Discover, "Discover", self.show_discover), (Tab::Library, "Library", self.show_library)];
+        let tabs = [(Tab::Home, tr("Home"), true), (Tab::Discover, tr("Discover"), self.show_discover), (Tab::Library, tr("Library"), self.show_library)];
         let tabs: Vec<(Tab, &str)> = tabs.into_iter().filter(|t| t.2).map(|(tab, name, _)| (tab, name)).collect();
         let tab_w: f32 = tabs.iter().map(|(_, n)| ui.painter().layout_no_wrap((*n).into(), egui::FontId::proportional(14.0), Color32::WHITE).size().x + 30.0).sum();
         let nav_w = tab_w + 2.0 * (tabs.len() - 1) as f32 + 10.0;
@@ -80,21 +80,21 @@ impl App {
             ui.painter().set(pill_slot, nav_pill(rect));
         }
         let search = egui::Rect::from_min_size(pos2(nav.right() + 10.0, bar.center().y - 21.0), vec2(42.0, 42.0));
-        let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, "Search"));
+        let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, tr("Search")));
         // "/" (when not typing) or Ctrl+F opens search too.
         if r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F) || (!self.had_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))) {
             // Opens empty, so recent searches show.
             (self.search_open, self.search) = (true, String::new());
         }
-        let shown = if self.profile.is_empty() { "Default".to_string() } else { self.profile.clone() };
+        let shown = if self.profile.is_empty() { tr("Default").to_string() } else { self.profile.clone() };
         let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown));
         egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_END).show(|ui| {
             ui.set_width(200.0);
             menu_heading(ui, &shown);
-            if !locked && menu_item(ui, icons::PUZZLE_PIECE, "Addons").clicked() {
+            if !locked && menu_item(ui, icons::PUZZLE_PIECE, tr("Addons")).clicked() {
                 self.go_tab(Tab::Addons);
             }
-            if menu_item(ui, icons::GEAR, "Settings").clicked() {
+            if menu_item(ui, icons::GEAR, tr("Settings")).clicked() {
                 self.go_tab(Tab::Settings);
             }
         });
@@ -117,8 +117,8 @@ impl App {
                     // Tall enough for the ESC tag, so the icon and the field center on it.
                     ui.set_min_height(28.0);
                     ui.label(RichText::new(icons::MAGNIFYING_GLASS).family(phosphor()).size(18.0).color(weak));
-                    let edit = egui::TextEdit::singleline(&mut self.search).hint_text("Search titles, people, genres…").frame(egui::Frame::NONE).font(egui::FontId::proportional(16.0)).desired_width(ui.available_width() - 52.0);
-                    let r = ui.add(edit).accessible_name("Search");
+                    let edit = egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search titles, people, genres…")).frame(egui::Frame::NONE).font(egui::FontId::proportional(16.0)).desired_width(ui.available_width() - 52.0);
+                    let r = ui.add(edit).accessible_name(tr("Search"));
                     // Checked before focus is taken back below, which would clear `lost_focus`.
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty() {
                         run = Some(self.search.clone());
@@ -135,26 +135,26 @@ impl App {
                 if !self.search.trim().is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(18.0);
-                        muted(ui, "Press Enter to search");
+                        muted(ui, tr("Press Enter to search"));
                         ui.add_space(18.0);
                     });
                 } else if self.search_history.is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(28.0);
-                        muted(ui, "Start typing to search...");
+                        muted(ui, tr("Start typing to search..."));
                         ui.add_space(28.0);
                     });
                 } else {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
-                        caption(ui, "Recent searches");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| clear = link_button(ui, "Clear").clicked());
+                        caption(ui, tr("Recent searches"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| clear = link_button(ui, tr("Clear")).clicked());
                     });
                     for (i, q) in self.search_history.iter().enumerate() {
                         let r = menu_item(ui, icons::MAGNIFYING_GLASS, q);
                         let x = egui::Rect::from_center_size(pos2(r.rect.right() - 20.0, r.rect.center().y), vec2(28.0, 28.0));
-                        let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_text("Remove");
-                        xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {q} from recent searches")));
+                        let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_text(tr("Remove"));
+                        xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Remove {q} from recent searches", q)));
                         if r.hovered() || xr.hovered() {
                             ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::new(14.0, phosphor()), weak);
                         }
@@ -194,7 +194,7 @@ impl App {
             ui.set_max_width(440.0);
             let toast = |ui: &mut egui::Ui| egui::Frame::popup(ui.style()).corner_radius(12).inner_margin(egui::Margin::symmetric(14, 8));
             if let Some(e) = self.error.clone()
-                && toast(ui).show(ui, |ui| dismissible(ui, RichText::new(format!("Error: {e}")).color(ERROR))).inner
+                && toast(ui).show(ui, |ui| dismissible(ui, RichText::new(trf!("Error: {e}", e)).color(ERROR))).inner
             {
                 self.error = None;
             }
@@ -207,12 +207,12 @@ impl App {
                 toast(ui).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.set_min_height(32.0);
-                        ui.label("A new version is available.");
+                        ui.label(tr("A new version is available."));
                         if self.installing {
                             ui.spinner();
-                            ui.label("Installing…");
+                            ui.label(tr("Installing…"));
                         } else if let Some(asset) = asset
-                            && small_button(ui, "Install").on_hover_text("Download it and replace this build; it runs after a restart").clicked()
+                            && small_button(ui, tr("Install")).on_hover_text(tr("Download it and replace this build; it runs after a restart")).clicked()
                         {
                             self.installing = true;
                             let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
@@ -221,8 +221,8 @@ impl App {
                                 ctx.request_repaint();
                             });
                         }
-                        ui.hyperlink_to("Release page", url);
-                        if !self.installing && small_button(ui, "Dismiss").clicked() {
+                        ui.hyperlink_to(tr("Release page"), url);
+                        if !self.installing && small_button(ui, tr("Dismiss")).clicked() {
                             self.update = None;
                         }
                     });

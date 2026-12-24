@@ -4,8 +4,9 @@ use crate::*;
 
 impl App {
     /// Leave the player like its Back button does, so what opens next isn't behind it.
+    /// In a window of its own it is not in the way.
     pub(crate) fn leave_player(&mut self, ctx: &egui::Context) {
-        if self.player.is_some() {
+        if self.player.is_some() && !self.detached(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             self.stop_player();
         }
@@ -14,6 +15,7 @@ impl App {
     /// Leave the player and stop every torrent, so none keeps downloading and seeding.
     pub(crate) fn stop_player(&mut self) {
         self.end_playback();
+        self.handover = None;
         self.stop_casting();
         self.release_torrents(None);
     }
@@ -34,7 +36,7 @@ impl App {
             Some(MediaAction::Cmd(args)) => p.command(self.cast.session.as_ref(), args),
             Some(MediaAction::Seek(to, relative)) => p.seek(self.cast.session.as_ref(), to, relative),
             Some(MediaAction::Next) => {
-                if self.playing_episode() {
+                if self.playing_episode().is_some() {
                     self.play_next(ctx);
                 }
                 return;
@@ -85,11 +87,11 @@ impl App {
         let Some(p) = &mut self.player else { return };
         for (asked, res) in std::mem::take(&mut p.player.done) {
             match (asked, res) {
-                (Asked::Screenshot, Ok(())) => p.flash = Some(("Screenshot saved".into(), ctx.input(|i| i.time) + 2.0)),
+                (Asked::Screenshot, Ok(())) => p.flash = Some((tr("Screenshot saved").into(), ctx.input(|i| i.time) + 2.0)),
                 (Asked::Screenshot, Err(e)) => report(&mut self.error, format!("saving the screenshot: {e}")),
                 (Asked::Subtitle, Ok(())) => {}
                 // mpv's reason is only ever "error running command".
-                (Asked::Subtitle, Err(_)) => report(&mut self.error, "couldn't load that subtitle"),
+                (Asked::Subtitle, Err(_)) => report(&mut self.error, tr("couldn't load that subtitle")),
             }
         }
         if self.sleep.is_some_and(|(t, _)| Instant::now() >= t) {
@@ -104,7 +106,7 @@ impl App {
         }
         let st = &p.player.state;
         self.timer_paused = timer_pause_step(self.timer_paused, st.paused);
-        if autoplay_due(self.autoplay_next, self.timer_paused, p.auto_pause, at_end(st.pos, st.dur, st.paused, st.eof)) && !p.looping() && self.playing_episode() {
+        if autoplay_due(self.autoplay_next, self.timer_paused, p.auto_pause, at_end(st.pos, st.dur, st.paused, st.eof)) && !p.looping() && self.playing_episode().is_some() {
             return self.play_next(ctx);
         }
         let Some(p) = &mut self.player else { return };
@@ -154,75 +156,106 @@ impl App {
         {
             report(&mut self.error, e);
         }
-        let binge = self.selected.as_ref().and_then(|(m, ..)| self.saved_binge(m));
-        let next = (self.selected.as_ref().zip(self.episode.as_ref()))
-            .and_then(|((m, ..), cur)| Some((m.clone(), next_episode(&self.episodes, &cur.id)?.clone())));
-        let autoplay = Autoplay::Next(binge, self.sleep);
+        // Its page is still open and covered by the player, so it moves on with it; otherwise the user is browsing.
+        let on_page = !self.detached(ctx) && self.play_key().is_some_and(|(k, _)| self.player.as_ref().is_some_and(|p| p.key == k));
+        let next = self.playing_episode().and_then(|o| Some(Origin { episode: Some(o.next_episode()?.clone()), stream: None, ..o.clone() }));
+        let binge = next.as_ref().and_then(|o| self.saved_binge(&o.meta));
+        let sleep = self.sleep;
         let preload = self.preload.take();
         // The next episode may come from the same torrent (a season pack), so it keeps running until the next one plays.
         self.end_playback();
-        self.cast.next = next.as_ref().map(|(m, v)| Self::episode_key(m, v).0);
-        match next {
-            Some((m, v)) => match preload.filter(|(id, _)| *id == v.id).and_then(|(_, found)| found) {
-                Some((streams, subs)) => {
-                    let nav = self.begin_nav();
-                    self.handle(ctx, Msg::Streams(m, Some(v), streams, subs, autoplay, nav));
-                }
-                None => self.open_streams(ctx, m, Some(v), autoplay),
-            },
-            None => {
-                self.stop_casting();
-                self.release_torrents(None);
-            }
+        self.handover = next.as_ref().map(|o| o.key().0);
+        let Some(o) = next else {
+            self.stop_casting();
+            self.release_torrents(None);
+            return;
+        };
+        let found = preload.filter(|(id, _)| o.episode.as_ref().is_some_and(|v| v.id == *id)).and_then(|(_, found)| found);
+        if !on_page {
+            let fetch = self.fetch_streams(&o.meta.kind, o.episode.as_ref().map_or("", |v| &v.id));
+            return self.spawn(ctx, async move {
+                let (streams, subs) = match found {
+                    Some(f) => f,
+                    None => fetch.await?,
+                };
+                Ok(Msg::NextStreams(Box::new(o), streams, subs, binge, sleep))
+            });
         }
+        let autoplay = Autoplay::Next(binge, sleep);
+        match found {
+            Some((streams, subs)) => {
+                let nav = self.begin_nav();
+                self.handle(ctx, Msg::Streams(o.meta, o.episode, streams, subs, autoplay, nav));
+            }
+            None => self.open_streams(ctx, o.meta, o.episode, autoplay),
+        }
+    }
+
+    /// Streams of the episode the player goes on to while the user browses elsewhere: play one like `Autoplay::Next`
+    /// does, or open the episode's page when the user must choose.
+    pub(crate) fn play_next_from(&mut self, ctx: &egui::Context, mut o: Origin, streams: Vec<Stream>, subs: Subs, binge: Option<String>, sleep: Option<Sleep>) {
+        let (key, title) = o.key();
+        // Something else was played, or the player's window closed, meanwhile.
+        if self.handover.as_ref() != Some(&key) {
+            return;
+        }
+        if let Some(source) = next_source(&streams, binge.as_deref()) {
+            o.stream = streams.into_iter().find(|s| s.source().as_ref() == Some(&source));
+            return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None });
+        }
+        let nav = self.begin_nav();
+        (self.tab, self.search_page) = (Tab::Home, None);
+        self.season = o.episode.as_ref().and_then(|v| v.season);
+        self.episodes = o.episodes;
+        self.handle(ctx, Msg::Streams(o.meta, o.episode, streams, subs, Autoplay::Next(binge, sleep), nav));
     }
 
     /// Near the end of a series episode, fetch the next episode's streams so `play_next` needn't wait on addons.
     pub(crate) fn preload_next(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.player else { return };
-        if self.preload.is_some() || !self.autoplay_next || p.looping() || !preload_due(p.pos, p.dur) || !self.playing_episode() {
+        if self.preload.is_some() || !self.autoplay_next || p.looping() || !preload_due(p.pos, p.dur) {
             return;
         }
-        let Some((m, next)) = (self.selected.as_ref().zip(self.episode.as_ref())).and_then(|((m, ..), cur)| Some((m, next_episode(&self.episodes, &cur.id)?))) else { return };
+        let Some((m, next)) = self.playing_episode().and_then(|o| Some((&o.meta, o.next_episode()?))) else { return };
         let (fetch, id) = (self.fetch_streams(&m.kind, &next.id), next.id.clone());
         self.preload = Some((id.clone(), None));
         self.spawn(ctx, async move { Ok(Msg::Preloaded(id, fetch.await.ok())) });
     }
 
-    /// Full-window Netflix-style player: letterboxed video, controls that fade out after
+    /// The player over its whole window, Netflix-style: letterboxed video, controls that fade out after
     /// 3 s without input, red seek bar, ±10 s skips, volume, Audio / Subtitles / Playback / Cast panels.
     /// While casting it is the TV's remote: no video, and the controls stay.
-    pub(crate) fn ui_player(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    pub(crate) fn ui_player(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
-        let has_next = self.playing_episode() && self.episode.as_ref().is_some_and(|c| next_episode(&self.episodes, &c.id).is_some());
         let mut next = false;
         // Up-next card: series name, episode label, and its still (else the series background, else poster).
         let mut want = Vec::new();
-        let up_next = (self.selected.as_ref().zip(self.episode.as_ref()))
-            .filter(|_| has_next)
-            .and_then(|((m, ..), cur)| Some((m, next_episode(&self.episodes, &cur.id)?)))
-            .map(|(m, v)| {
-                let title = v.title.clone().unwrap_or_else(|| format!("Episode {}", v.episode.unwrap_or(0)));
+        let up_next = self.playing_episode()
+            .and_then(|o| Some((o, o.next_episode()?)))
+            .map(|(o, v)| {
+                let m = &o.meta;
+                let title = v.title.clone().unwrap_or_else(|| trf!("Episode {n}", n = v.episode.unwrap_or(0)));
                 let label = match (v.season, v.episode) {
                     (Some(s), Some(e)) => format!("{title} (S{s}E{e})"),
                     _ => title,
                 };
                 // First source whose fetch hasn't failed.
                 let failed = |u: &String| self.posters.get(u).is_some_and(|p| p.failed);
-                let url = [v.thumbnail.clone(), m.background.clone(), self.selected_details().and_then(|d| d.background.clone()), m.poster.clone()].into_iter().flatten().find(|u| !failed(u));
+                let url = [v.thumbnail.clone(), o.background.clone(), m.poster.clone()].into_iter().flatten().find(|u| !failed(u));
                 (m.name.clone(), label, self.image(&url, &mut want))
             });
         for u in want {
             self.fetch_poster(&ctx, u);
         }
+        let has_next = up_next.is_some();
         let Some(p) = &mut self.player else { return };
         let tv = self.cast.session.as_ref();
         let now = ctx.input(|i| i.time);
         let fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let mut cmds: Vec<Vec<String>> = Vec::new();
         let mut cmd = |a: &[&str]| cmds.push(a.iter().map(|s| s.to_string()).collect());
-        let (mut back, mut toggle_fs, mut external) = (false, false, false);
+        let (mut back, mut toggle_fs, mut external, mut mini) = (false, false, false, false);
         let mut seek: Option<(f64, bool)> = None;
         let mut shot: Option<PathBuf> = None;
         // The device picked in the Cast panel; `Some(None)` stops casting.
@@ -232,37 +265,22 @@ impl App {
         let mut style = self.sub_style;
         ui.painter().rect_filled(rect, 0, Color32::BLACK);
 
-        // Video: mpv renders on the GPU into our framebuffer at on-screen pixel size.
         let [vw, vh] = p.player.state.video;
-        if let (true, Some(gl)) = (vw > 0 && vh > 0 && tv.is_none(), frame.gl().cloned()) {
-            let fit = (rect.width() / vw as f32).min(rect.height() / vh as f32);
-            // Fill renders into the whole window so panscan has something to crop.
-            let vrect = if p.fill { rect } else { egui::Rect::from_center_size(rect.center(), vec2(vw as f32, vh as f32) * fit) };
-            let px = vrect.size() * ctx.pixels_per_point();
-            let size = [(px.x as usize).max(1), (px.y as usize).max(1)];
-            if self.video.is_none() {
-                match VideoSurface::new(&gl, frame) {
-                    Ok(v) => self.video = Some(v),
-                    Err(e) => report(&mut self.error, e),
-                }
-            }
-            if let Some(v) = &mut self.video {
-                let id = v.render(&gl, &mut p.player, size);
-                ui.painter().image(id, vrect, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
+        if let (None, Some(gl), Some(v)) = (tv, &self.gl, &mut self.video) {
+            v.show(gl, ui, rect, &mut p.player, p.fill);
         }
         let st = p.player.state.clone();
         if let Some(tv) = tv {
             let note = match () {
-                _ if !p.on_tv => "Connecting…",
-                _ if st.buffering => "Loading…",
+                _ if !p.on_tv => tr("Connecting…"),
+                _ if st.buffering => tr("Loading…"),
                 _ => p.tv_note.unwrap_or(""),
             };
             let text = |y: f32, text: &str, font: egui::FontId, color: Color32| {
                 ui.painter().text(rect.center() + vec2(0.0, y), egui::Align2::CENTER_CENTER, text, font, color);
             };
             text(-48.0, icons::SCREENCAST, egui::FontId::new(72.0, phosphor()), Color32::WHITE);
-            text(20.0, &format!("Playing on {}", tv.device.name), egui::FontId::new(22.0, bold()), Color32::WHITE);
+            text(20.0, &trf!("Playing on {tv}", tv = tv.device.name), egui::FontId::new(22.0, bold()), Color32::WHITE);
             text(52.0, note, egui::FontId::proportional(15.0), Color32::from_gray(170));
         } else if st.buffering || vw == 0 {
             egui::Spinner::new().size(56.0).color(accent(ui.ctx())).paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(56.0, 56.0)));
@@ -312,9 +330,14 @@ impl App {
             p.after_hold = long;
         }
         let focused = ctx.memory(|m| m.focused());
+        let (seek_id, vol_id) = (ui.scope_id().with("seek"), ui.scope_id().with("volume"));
+        let (on_seek, on_vol) = (focused == Some(seek_id), focused == Some(vol_id));
+        // The player's own controls leave the arrow keys to seek and volume; in a popover they move the focus.
+        let arrows = focused.is_none() || focused == p.control_focus;
+        // Escape drops the focus first. egui already did, so tell it by the last frame's.
+        let had_focus = p.control_focus.is_some();
         let typing = ctx.text_edit_focused(); // read outside ctx.input, like the ones below
         let line = ctx.options(|o| o.input_options.line_scroll_speed); // read outside ctx.input to avoid nested locking
-        let vol_id = ui.scope_id().with("volume");
         let over_vol = ctx.read_response(vol_id).is_some_and(|r| r.hovered()); // also outside ctx.input
         let (old_vol, mut vol_held) = (p.volume, false);
         ctx.input(|i| {
@@ -323,12 +346,15 @@ impl App {
             let k = |key| !typing && i.key_pressed(key);
             // Space activates a focused popover control, so it must not also toggle pause.
             // A short Space press pauses on release; a hold is 2x speed, like the mouse.
-            if (i.key_released(Space) && focused.is_none() && !long) || k(K) { cmd(&["cycle", "pause"]) }
+            if (i.key_released(Space) && (focused.is_none() || on_seek || on_vol) && !long) || k(K) { cmd(&["cycle", "pause"]) }
             let step = |key| self.seek_steps[shift_held(&i.events, key) as usize] as f64;
-            if k(ArrowLeft) { seek = Some((-step(ArrowLeft), true)) }
-            if k(ArrowRight) { seek = Some((step(ArrowRight), true)) }
-            if k(ArrowUp) { p.volume += 5.0 }
-            if k(ArrowDown) { p.volume -= 5.0 }
+            for (key, dir, across) in [(ArrowLeft, -1.0, true), (ArrowRight, 1.0, true), (ArrowDown, -1.0, false), (ArrowUp, 1.0, false)] {
+                if !arrows || !k(key) {
+                    continue;
+                }
+                // Both pairs turn the focused slider.
+                if on_seek || across && !on_vol { seek = Some((dir * step(key), true)) } else { p.volume += dir * 5.0 }
+            }
             if k(M) { cmd(&["cycle", "mute"]) }
             if k(S) && focused.is_none() && tv.is_none() {
                 let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -349,7 +375,7 @@ impl App {
             toggle_fs |= k(F);
             // egui drops the focus on Escape before this runs, so an open popover (the only place to type) closes first.
             if i.key_pressed(Escape) {
-                if p.menu.is_some() { p.menu = None } else if fs { toggle_fs = true } else { back = true }
+                if p.menu.is_some() { p.menu = None } else if had_focus {} else if fs { toggle_fs = true } else { back = true }
             }
             if i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed() || !i.events.is_empty() {
                 p.osd_until = now + 3.0;
@@ -359,7 +385,7 @@ impl App {
         if st.buffering || vw == 0 {
             p.osd_until = now + 3.0;
         }
-        let show = tv.is_some() || st.paused || p.menu.is_some() || p.scrub.is_some() || now < p.osd_until;
+        let show = tv.is_some() || st.paused || focused.is_some() || p.menu.is_some() || p.scrub.is_some() || now < p.osd_until;
         if now < p.osd_until {
             ctx.request_repaint_after(Duration::from_secs_f64(p.osd_until - now));
         }
@@ -371,6 +397,15 @@ impl App {
         if !show {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
+        let held = Cell::new(None);
+        // Every control goes through this: shows the keyboard focus and keeps the arrow keys for seek and volume.
+        let control = |ui: &egui::Ui, r: &egui::Response, radius: u8| {
+            focus_ring(ui, r, radius);
+            if r.has_focus() {
+                held.set(Some(r.id));
+                ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+            }
+        };
         if a > 0.01 {
             let paint = ui.painter().clone().with_layer_id(ui.layer_id());
             let white = Color32::WHITE.gamma_multiply(a);
@@ -390,8 +425,9 @@ impl App {
             fade(rect.bottom() - 170.0, rect.bottom(), [0.0, 200.0]);
             // Icon button: Stremio-style glyph on a rounded highlight that appears on hover.
             let icon = |ui: &mut egui::Ui, c: egui::Pos2, glyph: &str, label: &str| {
-                let r = ui.interact(egui::Rect::from_center_size(c, vec2(56.0, 56.0)), ui.scope_id().with(label), Sense::CLICK);
+                let r = ui.interact(egui::Rect::from_center_size(c, vec2(56.0, 56.0)), ui.scope_id().with(label), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                control(ui, &r, 8);
                 if r.hovered() {
                     paint.rect_filled(r.rect, 8, Color32::from_white_alpha((20.0 * a) as u8));
                 }
@@ -399,20 +435,27 @@ impl App {
                 r.on_hover_cursor(egui::CursorIcon::PointingHand)
             };
             // Top bar: back chevron + title on the left, full screen on the right.
-            back |= icon(ui, rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, "Back to browse").clicked();
-            // Truncated with an ellipsis so a long title stops short of the full screen button.
+            back |= icon(ui, rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, tr("Back to browse")).clicked();
+            // Truncated with an ellipsis so a long title stops short of the buttons.
             let mut job = egui::text::LayoutJob::simple_singleline(p.title.clone(), egui::FontId::proportional(17.0), white);
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 96.0).max(0.0));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 160.0).max(0.0));
             let title = paint.layout_job(job);
             paint.galley(rect.min + vec2(82.0, 46.0 - title.size().y / 2.0), title, white);
-            toggle_fs |= icon(ui, pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { "Exit full screen" } else { "Full screen" }).clicked();
+            // Without windows of its own (egui's tests) there is no mini player.
+            mini = !ctx.embed_viewports() && icon(ui, pos2(rect.right() - 116.0, rect.top() + 46.0), icons::PICTURE_IN_PICTURE, tr("Mini player")).clicked();
+            toggle_fs |= icon(ui, pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { tr("Exit full screen") } else { tr("Full screen") }).clicked();
 
             // Seek bar between elapsed and total time: thin track, purple progress and knob; drag or click to seek.
             let font = egui::FontId::proportional(15.0);
             let by = rect.bottom() - 84.0;
             let bar = egui::Rect::from_min_max(pos2(rect.left() + 100.0, by - 12.0), pos2(rect.right() - 100.0, by + 12.0));
-            let r = ui.interact(bar, ui.scope_id().with("seek"), Sense::CLICK | Sense::DRAG);
-            r.widget_info(|| egui::WidgetInfo::slider(true, st.pos, "Seek"));
+            let r = ui.interact(bar, seek_id, Sense::click_and_drag());
+            control(ui, &r, 6);
+            match slider_node(ui, &r, tr("Seek"), st.pos, st.dur, trf!("{pos} of {total}", pos = fmt_time(st.pos), total = fmt_time(st.dur))) {
+                Some(SliderMove::By(n)) => seek = Some((n * self.seek_steps[0] as f64, true)),
+                Some(SliderMove::To(t)) => seek = Some((t, false)),
+                None => {}
+            }
             let at = |x: f32| (((x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64) * st.dur;
             if (r.dragged() || r.drag_started()) && st.dur > 0.0 {
                 p.scrub = r.interact_pointer_pos().map(|q| at(q.x));
@@ -467,7 +510,7 @@ impl App {
                                 paint.image(tex.id(), img, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(a));
                             }
                             _ => {
-                                paint.text(img.center(), egui::Align2::CENTER_CENTER, "Not downloaded yet", egui::FontId::proportional(13.0), Color32::from_gray(170).gamma_multiply(a));
+                                paint.text(img.center(), egui::Align2::CENTER_CENTER, tr("Not downloaded yet"), egui::FontId::proportional(13.0), Color32::from_gray(170).gamma_multiply(a));
                             }
                         }
                         label_y = img.bottom() + 24.0;
@@ -483,28 +526,32 @@ impl App {
             // Control row: play, next episode, volume on the left; audio, subtitles, playback on the right.
             let y = rect.bottom() - 38.0;
             let x = |i: f32| rect.left() + 48.0 + i * 64.0;
-            if icon(ui, pos2(x(0.0), y), if st.paused { icons::PLAY } else { icons::PAUSE }, if st.paused { "Play" } else { "Pause" }).clicked() {
+            if icon(ui, pos2(x(0.0), y), if st.paused { icons::PLAY } else { icons::PAUSE }, if st.paused { tr("Play") } else { tr("Pause") }).clicked() {
                 cmd(&["cycle", "pause"]);
             }
-            next = has_next && icon(ui, pos2(x(1.0), y), icons::SKIP_FORWARD, "Next episode").clicked();
+            next = has_next && icon(ui, pos2(x(1.0), y), icons::SKIP_FORWARD, tr("Next episode")).clicked();
             let vx = x(if has_next { 2.0 } else { 1.0 });
-            let vol = icon(ui, pos2(vx, y), if st.muted || p.volume <= 0.0 { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, "Mute");
+            let vol = icon(ui, pos2(vx, y), if st.muted || p.volume <= 0.0 { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, tr("Mute"));
             if vol.clicked() {
                 cmd(&["cycle", "mute"]);
             }
             let vmax = if p.on_tv { TV_VOLUME_MAX } else { VOLUME_MAX };
             // Volume slider next to the speaker.
             let vbar = egui::Rect::from_min_size(pos2(vx + 36.0, y - 12.0), vec2(volume_width(vx + 36.0, rect.right()), 24.0));
-            let vr = ui.interact(vbar, vol_id, Sense::CLICK | Sense::DRAG);
-            vr.widget_info(|| egui::WidgetInfo::slider(true, p.volume, "Volume"));
+            let vr = ui.interact(vbar, vol_id, Sense::click_and_drag());
+            control(ui, &vr, 6);
+            match slider_node(ui, &vr, tr("Volume"), p.volume, vmax, if st.muted { tr("Muted").into() } else { format!("{:.0}%", p.volume) }) {
+                Some(SliderMove::By(n)) => p.volume += n * 5.0,
+                Some(SliderMove::To(v)) => p.volume = v,
+                None => {}
+            }
             // Not `dragged`: that waits for egui's click-or-drag decision, so a press did nothing until release or 6 px.
             vol_held = vr.is_pointer_button_down_on();
             // `clicked` too: a tap can press and release within one frame.
-            if vol_held || vr.clicked() {
+            // With a pointer: Space on the focused slider counts as a click too, but pauses.
+            if let Some(q) = vr.interact_pointer_pos().filter(|_| vol_held || vr.clicked()) {
                 p.osd_until = now + 3.0;
-                if let Some(q) = vr.interact_pointer_pos() {
-                    p.volume = volume_at((q.x - vbar.left()) / vbar.width(), vmax);
-                }
+                p.volume = volume_at((q.x - vbar.left()) / vbar.width(), vmax);
                 // The slider shows 0 while muted, so setting a volume also unmutes, even to the value it already had.
                 if st.muted {
                     cmd(&["set", "mute", "no"]);
@@ -516,7 +563,7 @@ impl App {
             paint.rect_filled(egui::Rect::from_min_size(vt.min, vec2(vt.width() * vf, 4.0)), 2, white);
             paint.circle_filled(pos2(vt.left() + vt.width() * vf, vt.center().y), 7.0, white);
             // Audio, subtitles, playback and cast each open their own popover above the button; all but the last are mpv's.
-            let menus = [(Menu::Audio, icons::WAVEFORM, "Audio"), (Menu::Subtitles, icons::SUBTITLES, "Subtitles"), (Menu::Playback, icons::GEAR, "Playback"), (Menu::Cast, icons::SCREENCAST, "Play on TV")];
+            let menus = [(Menu::Audio, icons::WAVEFORM, tr("Audio")), (Menu::Subtitles, icons::SUBTITLES, tr("Subtitles")), (Menu::Playback, icons::GEAR, tr("Playback")), (Menu::Cast, icons::SCREENCAST, tr("Play on TV"))];
             let menus = &menus[if tv.is_some() { menus.len() - 1 } else { 0 }..];
             let button_x = |i: usize| rect.right() - 52.0 - (menus.len() - 1 - i) as f32 * 64.0;
             for (i, &(m, glyph, label)) in menus.iter().enumerate() {
@@ -555,25 +602,25 @@ impl App {
                                         }
                                     }
                                     if self.cast.devices.is_empty() && !searching {
-                                        caption(ui, "No Chromecast or DLNA TV found. It must be on and on this network, and a firewall on this computer can hide it.");
+                                        caption(ui, tr("No Chromecast or DLNA TV found. It must be on and on this network, and a firewall on this computer can hide it."));
                                     }
                                 });
                                 ui.add_space(8.0);
-                                find_tvs |= ui.add_enabled_ui(!searching, |ui| block_button(ui, if searching { "Searching…" } else { "Search again" })).inner.clicked();
+                                find_tvs |= ui.add_enabled_ui(!searching, |ui| block_button(ui, if searching { tr("Searching…") } else { tr("Search again") })).inner.clicked();
                                 if on.is_some() {
                                     ui.add_space(8.0);
-                                    if block_button(ui, "Stop casting").clicked() {
+                                    if block_button(ui, tr("Stop casting")).clicked() {
                                         cast = Some(None);
                                     }
                                 }
                             } else if m != Menu::Playback {
                                 let (kind, prop) = if m == Menu::Audio { ("audio", "aid") } else { ("sub", "sid") };
-                                menu_heading(ui, "Track");
+                                menu_heading(ui, tr("Track"));
                                 let tracks: Vec<_> = st.tracks.iter().filter(|t| t.kind == kind).collect();
                                 let off = !tracks.iter().any(|t| t.selected);
-                                let entries: Vec<_> = (kind == "sub").then_some((None, "Off", None, off)).into_iter().chain(tracks.iter().map(|t| (Some(t.id), t.label.as_str(), t.lang.as_deref(), t.selected))).collect();
+                                let entries: Vec<_> = (kind == "sub").then_some((None, tr("Off"), None, off)).into_iter().chain(tracks.iter().map(|t| (Some(t.id), t.label.as_str(), t.lang.as_deref(), t.selected))).collect();
                                 if entries.is_empty() {
-                                    caption(ui, "No tracks");
+                                    caption(ui, tr("No tracks"));
                                 }
                                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                                     for (id, label, lang, sel) in entries {
@@ -607,25 +654,63 @@ impl App {
                                     }
                                 });
                                 if kind == "sub" && p.player.subs_hidden() {
-                                    caption(ui, "Hidden: the audio is in this language. Pick the track again to show it.");
+                                    caption(ui, tr("Hidden: the audio is in this language. Pick the track again to show it."));
                                 }
                                 if kind == "audio" {
-                                    style.audio_delay += stepper(ui, "Audio delay", &format!("{:+.1}s", style.audio_delay)) as f64 * 0.1;
-                                    if style.audio_delay != 0.0 && link_button(ui, "Reset delay").clicked() {
+                                    style.audio_delay += stepper(ui, tr("Audio delay"), &format!("{:+.1}s", style.audio_delay)) as f64 * 0.1;
+                                    if style.audio_delay != 0.0 && link_button(ui, tr("Reset delay")).clicked() {
                                         style.audio_delay = 0.0;
+                                    }
+                                    menu_heading(ui, tr("Volume"));
+                                    let t = &mut self.tuning;
+                                    let mut save = None;
+                                    if switch_row(ui, tr("Even out loud and quiet scenes"), &mut t.normalize).changed() {
+                                        save = Some(settings::NORMALIZE.entry(&t.normalize));
+                                    }
+                                    field_label(ui, tr("Boost"));
+                                    chip_row(ui, |ui| {
+                                        for (name, db) in BOOSTS {
+                                            if pill(ui, tr(name), t.boost == db, egui::Role::RadioButton).clicked() {
+                                                t.boost = db;
+                                                save = Some(settings::BOOST.entry(&db));
+                                            }
+                                        }
+                                    });
+                                    if save.is_some() {
+                                        cmd(&["set", "af", &t.audio_filters()]);
+                                    }
+                                    // One output is no choice.
+                                    if st.audio_devices.len() > 2 {
+                                        menu_heading(ui, tr("Output device"));
+                                        for (name, label) in &st.audio_devices {
+                                            let auto = name == AUTO_DEVICE;
+                                            let name = if auto { "" } else { name };
+                                            if menu_row(ui, if auto { tr("System default") } else { label }, t.audio_device == name).clicked() {
+                                                t.audio_device = name.into();
+                                                save = Some(settings::AUDIO_DEVICE.entry(&t.audio_device));
+                                                if let Err(e) = p.player.set_audio_device(name) {
+                                                    report(&mut self.error, e);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some((k, v)) = save
+                                        && let Err(e) = self.db.set_setting(k, &v)
+                                    {
+                                        report(&mut self.error, format!("saving {k}: {e:#}"));
                                     }
                                 }
                                 if kind == "sub" {
-                                    menu_heading(ui, "Search");
+                                    menu_heading(ui, tr("Search"));
                                     let s = &mut p.search;
-                                    if block_button(ui, if s.open { "Hide search" } else { "Search subtitles" }).clicked() {
+                                    if block_button(ui, if s.open { tr("Hide search") } else { tr("Search subtitles") }).clicked() {
                                         s.open = !s.open;
                                         search_req = s.open && s.results.is_empty() && !s.busy;
                                     }
                                     if s.open {
-                                        ui.add(egui::TextEdit::singleline(&mut s.filter).hint_text("Filter by language or addon").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).accessible_name("Filter subtitles");
+                                        ui.add(egui::TextEdit::singleline(&mut s.filter).hint_text(tr("Filter by language or addon")).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).accessible_name(tr("Filter subtitles"));
                                         let hits = filter_subs(&s.results, &s.filter);
-                                        let note = if s.busy { "Searching..." } else if hits.is_empty() { "No subtitles found" } else { "" };
+                                        let note = if s.busy { tr("Searching...") } else if hits.is_empty() { tr("No subtitles found") } else { "" };
                                         if !note.is_empty() {
                                             caption(ui, note);
                                         }
@@ -633,7 +718,7 @@ impl App {
                                             // shortcut: first 100 matches only; type a filter to narrow.
                                             for f in hits.into_iter().take(100) {
                                                 ui.horizontal(|ui| {
-                                                    if small_button(ui, "Save").on_hover_text("Save next to the video or in downloads").clicked() {
+                                                    if small_button(ui, tr("Save")).on_hover_text(tr("Save next to the video or in downloads")).clicked() {
                                                         sub_act = Some((true, f.clone()));
                                                     }
                                                     if menu_row(ui, &format!("{} · {}", f.lang, f.addon), false).clicked() {
@@ -646,22 +731,22 @@ impl App {
                                             caption(ui, &s.status);
                                         }
                                     }
-                                    menu_heading(ui, "Style");
-                                    style.scale = (style.scale * 10.0).round() / 10.0 + stepper(ui, "Size", &format!("{:.1}x", style.scale)) as f64 * 0.1;
-                                    swatch_row(ui, "Color", &SUB_COLORS, &mut style.color);
-                                    swatch_row(ui, "Outline", &SUB_OUTLINES, &mut style.outline);
-                                    style.pos += stepper(ui, "Position", &format!("{}%", style.pos)) as f64 * 5.0;
-                                    switch_row(ui, "Background box", &mut style.background);
-                                    style.delay += stepper(ui, "Delay", &format!("{:+.1}s", style.delay)) as f64 * 0.1;
-                                    if style.delay != 0.0 && link_button(ui, "Reset delay").clicked() {
+                                    menu_heading(ui, tr("Style"));
+                                    style.scale = (style.scale * 10.0).round() / 10.0 + stepper(ui, tr("Size"), &format!("{:.1}x", style.scale)) as f64 * 0.1;
+                                    swatch_row(ui, tr("Color"), &SUB_COLORS, &mut style.color);
+                                    swatch_row(ui, tr("Outline"), &SUB_OUTLINES, &mut style.outline);
+                                    style.pos += stepper(ui, tr("Position"), &format!("{}%", style.pos)) as f64 * 5.0;
+                                    switch_row(ui, tr("Background box"), &mut style.background);
+                                    style.delay += stepper(ui, tr("Delay"), &format!("{:+.1}s", style.delay)) as f64 * 0.1;
+                                    if style.delay != 0.0 && link_button(ui, tr("Reset delay")).clicked() {
                                         style.delay = 0.0;
                                     }
                                 }
                                 let (i, lang) = if kind == "audio" { (0, &settings::ALANG) } else { (1, &settings::SLANG) };
-                                menu_heading(ui, "Preferred languages");
+                                menu_heading(ui, tr("Preferred languages"));
                                 let valid = valid_langs(&self.langs[i]);
                                 let r = ui.add(egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
-                                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Preferred {kind} languages")));
+                                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, if kind == "audio" { tr("Preferred audio languages") } else { tr("Preferred subtitle languages") }));
                                 if let Some(v) = &valid
                                     && r.changed()
                                     && let Err(e) = lang.set(&self.db, v)
@@ -677,10 +762,10 @@ impl App {
                                     report(&mut self.error, format!("saving sub_off: {e:#}"));
                                 }
                                 if valid.is_none() {
-                                    error_caption(ui, "Use codes like en,eng,pt-BR (max 8)");
+                                    error_caption(ui, tr("Use codes like en,eng,pt-BR (max 8)"));
                                 }
                             } else {
-                                menu_heading(ui, "Speed");
+                                menu_heading(ui, tr("Speed"));
                                 chip_row(ui, |ui| {
                                     for sp in SPEEDS {
                                         if pill(ui, &format!("{sp}x"), (st.speed - sp).abs() < 0.01, egui::Role::RadioButton).clicked() {
@@ -694,43 +779,43 @@ impl App {
                                     }
                                 });
                                 menu_heading(ui, &match self.sleep {
-                                    Some((t, _)) => format!("Sleep timer ({} min left)", t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
-                                    None => "Sleep timer".into(),
+                                    Some((t, _)) => trf!("Sleep timer ({n} min left)", n = t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
+                                    None => tr("Sleep timer").into(),
                                 });
                                 chip_row(ui, |ui| {
-                                    if pill(ui, "Off", self.sleep.is_none(), egui::Role::RadioButton).clicked() {
+                                    if pill(ui, tr("Off"), self.sleep.is_none(), egui::Role::RadioButton).clicked() {
                                         self.sleep = None;
                                     }
                                     for m in [15u64, 30, 60, 90] {
-                                        if pill(ui, &format!("{m} min"), self.sleep.is_some_and(|(_, c)| c == m), egui::Role::RadioButton).clicked() {
+                                        if pill(ui, &trf!("{m} min", m), self.sleep.is_some_and(|(_, c)| c == m), egui::Role::RadioButton).clicked() {
                                             self.sleep = Some((Instant::now() + Duration::from_secs(m * 60), m));
                                         }
                                     }
                                 });
-                                menu_heading(ui, "Video");
+                                menu_heading(ui, tr("Video"));
                                 chip_row(ui, |ui| {
                                     for (i, (name, v)) in ASPECTS.iter().enumerate() {
-                                        if pill(ui, name, p.aspect == i, egui::Role::RadioButton).clicked() {
+                                        if pill(ui, tr(name), p.aspect == i, egui::Role::RadioButton).clicked() {
                                             p.aspect = i;
                                             cmd(&["set", "video-aspect-override", v]);
                                         }
                                     }
                                 });
-                                if switch_row(ui, "Fill screen (crop)", &mut p.fill).changed() {
+                                if switch_row(ui, tr("Fill screen (crop)"), &mut p.fill).changed() {
                                     cmd(&["set", "panscan", if p.fill { "1.0" } else { "0.0" }]);
                                 }
-                                let step = stepper(ui, "Zoom", &if p.zoom == 0 { "0.0".into() } else { format!("{:+.1}", p.zoom as f64 / 10.0) });
+                                let step = stepper(ui, tr("Zoom"), &if p.zoom == 0 { "0.0".into() } else { format!("{:+.1}", p.zoom as f64 / 10.0) });
                                 if step != 0 {
                                     p.zoom = (p.zoom + step).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
                                     cmd(&["set", "video-zoom", &zoom_value(p.zoom)]);
                                 }
-                                if p.zoom != 0 && link_button(ui, "Reset zoom").clicked() {
+                                if p.zoom != 0 && link_button(ui, tr("Reset zoom")).clicked() {
                                     p.zoom = 0;
                                     cmd(&["set", "video-zoom", "0"]);
                                 }
-                                for (label, prop, setting, v) in [("Brightness", "brightness", &settings::BRIGHTNESS, &mut self.tuning.brightness), ("Contrast", "contrast", &settings::CONTRAST, &mut self.tuning.contrast)] {
+                                for (label, reset, prop, setting, v) in [(tr("Brightness"), tr("Reset brightness"), "brightness", &settings::BRIGHTNESS, &mut self.tuning.brightness), (tr("Contrast"), tr("Reset contrast"), "contrast", &settings::CONTRAST, &mut self.tuning.contrast)] {
                                     let mut new = *v + 5 * stepper(ui, label, &if *v == 0 { "0".into() } else { format!("{v:+}") });
-                                    if *v != 0 && link_button(ui, &format!("Reset {}", label.to_lowercase())).clicked() {
+                                    if *v != 0 && link_button(ui, reset).clicked() {
                                         new = 0;
                                     }
                                     let new = new.clamp(*PICTURE_RANGE.start(), *PICTURE_RANGE.end());
@@ -742,15 +827,15 @@ impl App {
                                         }
                                     }
                                 }
-                                menu_heading(ui, "Loop");
+                                menu_heading(ui, tr("Loop"));
                                 chip_row(ui, |ui| {
                                     // A pill, not a switch row: the panel must stay short enough to clear the seek bar at 700 px.
-                                    if pill(ui, "Repeat", p.repeat, egui::Role::CheckBox).clicked() {
+                                    if pill(ui, tr("Repeat"), p.repeat, egui::Role::CheckBox).clicked() {
                                         p.repeat = !p.repeat;
                                         cmd(&["set", "loop-file", if p.repeat { "inf" } else { "no" }]);
                                     }
                                     for (i, (name, prop)) in [("A", "ab-loop-a"), ("B", "ab-loop-b")].into_iter().enumerate() {
-                                        let label = p.ab[i].map_or(format!("Set {name}"), |t| format!("{name} {t:.0}s"));
+                                        let label = p.ab[i].map_or(trf!("Set {name}", name), |t| format!("{name} {t:.0}s"));
                                         if pill(ui, &label, p.ab[i].is_some(), egui::Role::Button).clicked() {
                                             cmd(&["set", prop, &st.pos.to_string()]);
                                             // Keep A before B so the labels match the loop mpv plays.
@@ -760,22 +845,22 @@ impl App {
                                             }
                                         }
                                     }
-                                    if pill(ui, "Clear", false, egui::Role::Button).clicked() {
+                                    if pill(ui, tr("Clear"), false, egui::Role::Button).clicked() {
                                         p.ab = [None; 2];
                                         cmd(&["set", "ab-loop-a", "no"]);
                                         cmd(&["set", "ab-loop-b", "no"]);
                                     }
                                 });
-                                menu_heading(ui, "Advanced");
-                                if switch_row(ui, "Hardware decoding", &mut self.hwdec).changed() {
+                                menu_heading(ui, tr("Advanced"));
+                                if switch_row(ui, tr("Hardware decoding"), &mut self.hwdec).changed() {
                                     cmd(&["set", "hwdec", hwdec_value(self.hwdec)]);
                                     if let Err(e) = settings::HWDEC.set(&self.db, &self.hwdec) {
                                         report(&mut self.error, format!("saving hwdec: {e:#}"));
                                     }
                                 }
-                                switch_row(ui, "Playback stats (I)", &mut p.stats);
+                                switch_row(ui, tr("Playback stats (I)"), &mut p.stats);
                                 ui.add_space(8.0);
-                                external = block_button(ui, "Open in external player").on_hover_text(format!("Pause here and open in: {}", self.external_player)).clicked();
+                                external = block_button(ui, tr("Open in external player")).on_hover_text(trf!("Pause here and open in: {player}", player = self.external_player)).clicked();
                             }
                         });
                     });
@@ -795,14 +880,14 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
             let net = *p.net.lock().unwrap();
             let mut rows = vec![
-                ("Video", format!("{} {}x{} @ {:.2} fps", if st.codec.is_empty() { "?" } else { &st.codec }, vw, vh, st.fps)),
-                ("Hwdec", if st.hwdec.is_empty() { "no".into() } else { st.hwdec.clone() }),
-                ("Dropped", format!("{} output, {} decoder", st.dropped[0], st.dropped[1])),
-                ("Buffer", format!("{:.1} s", st.cache)),
+                (tr("Video"), format!("{} {}x{} @ {:.2} fps", if st.codec.is_empty() { "?" } else { &st.codec }, vw, vh, st.fps)),
+                (tr("Hwdec"), if st.hwdec.is_empty() { "no".into() } else { st.hwdec.clone() }),
+                (tr("Dropped"), trf!("{output} output, {decoder} decoder", output = st.dropped[0], decoder = st.dropped[1])),
+                (tr("Buffer"), format!("{:.1} s", st.cache)),
             ];
             if p.torrent.is_some() {
-                rows.push(("Peers", net.map_or("-".into(), |n| n.peers.to_string())));
-                rows.push(("Speed", net.map_or("-".into(), |n| format!("{} down, {} up", fmt_rate(n.down), fmt_rate(n.up)))));
+                rows.push((tr("Peers"), net.map_or("-".into(), |n| n.peers.to_string())));
+                rows.push((tr("Speed"), net.map_or("-".into(), |n| trf!("{down} down, {up} up", down = fmt_rate(n.down), up = fmt_rate(n.up)))));
             }
             egui::Area::new(ui.scope_id().with("stats")).order(egui::Order::Foreground).fixed_pos(pos2(rect.left() + 16.0, rect.top() + 72.0)).interactable(false).show(&ctx, |ui| {
                 egui::Frame::new().fill(surface(230)).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
@@ -847,15 +932,16 @@ impl App {
                     job.wrap = egui::text::TextWrapping::truncate_at_width(w);
                     paint.galley(pos2(x, y), paint.layout_job(job), Color32::WHITE);
                 };
-                line(&[("Next on ", bold(), Color32::WHITE), (&series, bold(), Color32::from_gray(170))], 17.0, card.top() + 24.0);
+                line(&[(tr("Next on "), bold(), Color32::WHITE), (&series, bold(), Color32::from_gray(170))], 17.0, card.top() + 24.0);
                 line(&[(&label, egui::FontFamily::Proportional, Color32::from_gray(225))], 16.0, card.top() + 58.0);
                 // Buttons: Dismiss (text) and Watch now (outlined pill), bottom-right.
                 let by = card.bottom() - 42.0;
                 let watch = egui::Rect::from_center_size(pos2(card.right() - 20.0 - 80.0, by), vec2(160.0, 50.0));
                 let dismiss = egui::Rect::from_center_size(pos2(watch.left() - 16.0 - 60.0, by), vec2(120.0, 50.0));
-                for (r, glyph, family, text, id) in [(dismiss, icons::X, phosphor(), "Dismiss", "up_next_dismiss"), (watch, icons::PLAY, fill(), "Watch now", "up_next_watch")] {
-                    let resp = ui.interact(r, ui.scope_id().with(id), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+                for (r, glyph, family, text, id) in [(dismiss, icons::X, phosphor(), tr("Dismiss"), "up_next_dismiss"), (watch, icons::PLAY, fill(), tr("Watch now"), "up_next_watch")] {
+                    let resp = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+                    control(ui, &resp, 25);
                     let color = if id == "up_next_watch" || resp.hovered() { Color32::WHITE } else { Color32::from_gray(150) };
                     if id == "up_next_watch" {
                         paint.rect_stroke(r, 25, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
@@ -883,16 +969,17 @@ impl App {
             && rect.width() >= 250.0
         {
             let to_next = has_next && sk.kind == SkipKind::Credits;
-            let label = if to_next { "Next episode" } else { sk.kind.label() };
+            let label = if to_next { tr("Next episode") } else { tr(sk.kind.label()) };
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - 50.0), vec2(200.0, 50.0));
             let paint = ui.painter().clone();
-            let resp = ui.interact(r, ui.scope_id().with("skip"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let resp = ui.interact(r, ui.scope_id().with("skip"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
             paint.rect_filled(r, 25, surface(255));
             paint.rect_stroke(r, 25, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
             if resp.hovered() {
                 paint.rect_filled(r, 25, Color32::from_white_alpha(20));
             }
+            control(ui, &resp, 25);
             paint.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(17.0), Color32::WHITE);
             if resp.clicked() && to_next {
                 next = true;
@@ -901,6 +988,7 @@ impl App {
                 p.skip_done = Some(sk.end);
             }
         }
+        p.control_focus = held.get();
         let style = style.clamped();
         if style != self.sub_style {
             self.sub_style = style;
@@ -945,14 +1033,14 @@ impl App {
                 report(&mut self.error, e);
             }
         }
-        let (key, source, title) = (p.key.clone(), p.source.clone(), p.title.clone());
+        let (key, source, title, origin) = (p.key.clone(), p.source.clone(), p.title.clone(), p.origin.clone());
         if let Some((save, f)) = sub_act {
             if save {
                 // Beside a local or downloaded video, else in the downloads folder.
                 let src = std::path::Path::new(&source);
                 let dir = src.is_file().then(|| src.parent().map(PathBuf::from)).flatten().unwrap_or_else(|| self.queue.dir().to_path_buf());
                 let client = self.client.clone();
-                p.search.status = "Saving...".into();
+                p.search.status = tr("Saving...").into();
                 self.spawn(&ctx, async move {
                     let res = async { download::save_subtitle(&dir, &title, &f.lang, &client.subtitle_file(&f.url).await?).await }.await;
                     Ok(Msg::SubSaved(res.map_err(|e| format!("{e:#}"))))
@@ -962,11 +1050,11 @@ impl App {
             }
         }
         if search_req {
-            let lookup = self.sub_lookup(&key, &source);
+            let lookup = origin.as_ref().and_then(|o| self.sub_lookup(o));
             let names: Vec<(String, String)> = lookup.iter().flat_map(|l| &l.addons).map(|u| (u.clone(), self.addons.iter().find(|(x, _)| x == u).map(|(_, m)| m.name.clone()).unwrap_or_default())).collect();
             if let Some(p) = &mut self.player {
                 p.search.busy = lookup.is_some();
-                p.search.status = if lookup.is_some() { String::new() } else { "No subtitle addons for this item".into() };
+                p.search.status = if lookup.is_some() { String::new() } else { tr("No subtitle addons for this item").into() };
             }
             if let Some(l) = lookup {
                 let client = self.client.clone();
@@ -1001,6 +1089,13 @@ impl App {
         }
         if toggle_fs {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
+        }
+        if mini {
+            self.mini = true;
+            if fs {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            ctx.request_repaint_of(egui::ViewportId::ROOT); // opens it
         }
         if back {
             if fs {

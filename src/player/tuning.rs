@@ -1,17 +1,22 @@
-//! Picture, buffering and audio passthrough options an mpv instance starts with.
+//! Picture, buffering and audio options an mpv instance starts with.
+
+use crate::i18n::mark;
 
 /// mpv `brightness` and `contrast`; 0 leaves the picture as it is.
 pub const PICTURE_RANGE: std::ops::RangeInclusive<i32> = -100..=100;
 
 /// Most bytes read ahead of playback: label and mpv `demuxer-max-bytes` (0 = mpv's default).
-pub const BUFFER_SIZES: [(&str, u64); 6] = [("Default (150 MB)", 0), ("50 MB", 50 << 20), ("300 MB", 300 << 20), ("500 MB", 500 << 20), ("1 GB", 1 << 30), ("2 GB", 2 << 30)];
+pub const BUFFER_SIZES: [(&str, u64); 6] = [(mark("Default (150 MB)"), 0), ("50 MB", 50 << 20), ("300 MB", 300 << 20), ("500 MB", 500 << 20), ("1 GB", 1 << 30), ("2 GB", 2 << 30)];
 
 /// Longest time read ahead of playback: label and mpv `cache-secs` (0 = until the buffer is full).
 /// None is shorter than a minute: seek previews of a torrent wait until playback has 10 s to spare.
-pub const READ_AHEADS: [(&str, u64); 5] = [("Until full", 0), ("1 minute", 60), ("2 minutes", 120), ("5 minutes", 300), ("10 minutes", 600)];
+pub const READ_AHEADS: [(&str, u64); 5] = [(mark("Until full"), 0), (mark("1 minute"), 60), (mark("2 minutes"), 120), (mark("5 minutes"), 300), (mark("10 minutes"), 600)];
 
 /// Formats sent undecoded: label and mpv `audio-spdif`. An optical link carries no E-AC3.
-pub const PASSTHROUGHS: [(&str, &str); 3] = [("Off", ""), ("AC3, DTS", "ac3,dts"), ("AC3, DTS, E-AC3", "ac3,dts,eac3")];
+pub const PASSTHROUGHS: [(&str, &str); 3] = [(mark("Off"), ""), ("AC3, DTS", "ac3,dts"), ("AC3, DTS, E-AC3", "ac3,dts,eac3")];
+
+/// Volume boosts beyond the original: label and decibels.
+pub const BOOSTS: [(&str, u32); 4] = [(mark("Off"), 0), ("+3 dB", 3), ("+6 dB", 6), ("+12 dB", 12)];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tuning {
@@ -23,11 +28,30 @@ pub struct Tuning {
     pub read_ahead: u64,
     /// One of [`PASSTHROUGHS`].
     pub passthrough: String,
+    /// mpv `audio-device` name; empty is the system's default output.
+    pub audio_device: String,
+    /// Even out quiet and loud scenes.
+    pub normalize: bool,
+    /// One of [`BOOSTS`].
+    pub boost: u32,
     /// GLSL shader files, in the order they run.
     pub shaders: Vec<String>,
 }
 
 impl Tuning {
+    /// mpv `af` value; empty when the sound is left as it is.
+    pub fn audio_filters(&self) -> String {
+        let mut chain = Vec::new();
+        if self.normalize {
+            chain.push("dynaudnorm".to_string());
+        }
+        if self.boost > 0 {
+            // The limiter keeps the boosted peaks from clipping; its own make-up gain is off.
+            chain.push(format!("volume={}dB,alimiter=level=0", self.boost));
+        }
+        if chain.is_empty() { String::new() } else { format!("lavfi=[{}]", chain.join(",")) }
+    }
+
     /// mpv options to start with; what is at mpv's default is left out.
     pub(super) fn options(&self) -> Vec<(String, String)> {
         let number = |k: &str, v: i64| (v != 0).then(|| (k.to_string(), v.to_string()));
@@ -37,6 +61,8 @@ impl Tuning {
             number("demuxer-max-bytes", self.buffer as i64),
             number("cache-secs", self.read_ahead as i64),
             (!self.passthrough.is_empty()).then(|| ("audio-spdif".into(), self.passthrough.clone())),
+            (!self.audio_device.is_empty()).then(|| ("audio-device".into(), self.audio_device.clone())),
+            Some(("af".to_string(), self.audio_filters())).filter(|(_, v)| !v.is_empty()),
         ]
         .into_iter()
         .flatten()
@@ -66,13 +92,22 @@ mod tests {
     }
 
     #[test]
+    fn audio_filters_normalize_before_boosting() {
+        let af = |normalize, boost| Tuning { normalize, boost, ..Default::default() }.audio_filters();
+        assert_eq!(af(false, 0), "");
+        assert_eq!(af(true, 0), "lavfi=[dynaudnorm]");
+        assert_eq!(af(true, 6), "lavfi=[dynaudnorm,volume=6dB,alimiter=level=0]");
+    }
+
+    #[test]
     fn mpv_accepts_every_choice() {
         super::super::load_mpv().unwrap();
         let picture = [*PICTURE_RANGE.start(), *PICTURE_RANGE.end()].map(|v| Tuning { brightness: v, contrast: v, ..Default::default() });
         let buffers = BUFFER_SIZES.map(|(_, buffer)| Tuning { buffer, ..Default::default() });
         let read_aheads = READ_AHEADS.map(|(_, read_ahead)| Tuning { read_ahead, ..Default::default() });
         let passthroughs = PASSTHROUGHS.map(|(_, p)| Tuning { passthrough: p.into(), ..Default::default() });
-        for t in picture.into_iter().chain(buffers).chain(read_aheads).chain(passthroughs) {
+        let sound = BOOSTS.into_iter().flat_map(|(_, boost)| [false, true].map(|normalize| Tuning { normalize, boost, audio_device: "auto".into(), ..Default::default() }));
+        for t in picture.into_iter().chain(buffers).chain(read_aheads).chain(passthroughs).chain(sound) {
             let mpv = unsafe { super::super::mpv_create() };
             let res = super::super::init_mpv(mpv, &t.options());
             unsafe { super::super::mpv_terminate_destroy(mpv) };

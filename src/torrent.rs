@@ -2,15 +2,18 @@
 //! 127.0.0.1, which serves torrent files with Range support for mpv.
 
 use anyhow::{Context, Result, bail};
-use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, Session, SessionOptions};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ListenerOptions, Session, SessionOptions};
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::addon::{magnet_peers, parse_magnet_hash};
+use crate::i18n::mark;
 use crate::library::MEDIA_EXTS;
 
+mod nat_pmp;
 mod preview;
 
 /// What librqbit accepts: it only recognises a lower-case `magnet:` prefix, so trim and lower-case just the scheme.
@@ -43,9 +46,9 @@ impl Profile {
 
     pub fn label(self) -> &'static str {
         match self {
-            Profile::Default => "Default",
-            Profile::Soft => "Soft",
-            Profile::Fast => "Fast",
+            Profile::Default => mark("Default"),
+            Profile::Soft => mark("Soft"),
+            Profile::Fast => mark("Fast"),
         }
     }
 
@@ -81,6 +84,29 @@ impl SeedLimit {
     pub fn reached(self, up: u64, size: u64, elapsed: Duration) -> bool {
         (self.ratio > 0.0 && up as f64 >= self.ratio * size as f64) || (self.secs > 0 && elapsed.as_secs() >= self.secs)
     }
+}
+
+/// The port peers can connect to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Listen {
+    /// 0 takes no incoming connections; peers are then only connected to from here.
+    pub port: u16,
+    /// Ask the router to forward the port, with UPnP and NAT-PMP.
+    pub forward: bool,
+}
+
+/// How a [`TorrentEngine`] runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Off is for offline and CI use.
+    pub dht: bool,
+    /// Bytes of stopped torrents kept on disk for a quick replay; 0 deletes them at once.
+    pub cache: u64,
+    pub profile: Profile,
+    /// (download, upload) in bytes/s; 0 is unlimited.
+    pub limits: (u32, u32),
+    pub seed: SeedLimit,
+    pub listen: Listen,
 }
 
 /// One torrent for the manager list.
@@ -132,17 +158,32 @@ pub fn media_files(files: &[(String, u64)]) -> Vec<(usize, String, u64)> {
     v
 }
 
+/// The files of torrent `id` among `held`.
+fn files_of<'a>(id: usize, held: impl Iterator<Item = &'a (usize, usize)>) -> impl Iterator<Item = usize> {
+    held.filter(move |h| h.0 == id).map(|h| h.1)
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub struct TorrentEngine {
     session: Arc<Session>,
     http: SocketAddr,
+    /// Forwards the listen port while the engine lives.
+    _forward: Option<AbortOnDrop>,
     /// Bytes of stopped torrents kept on disk for a quick replay; 0 deletes them at once.
     cache: u64,
-    /// Torrents being downloaded, once per download: never stopped by [`release_except`](Self::release_except).
+    /// `(torrent, file)` being downloaded, once per download: never stopped by [`release_except`](Self::release_except).
     /// Held across a whole release and across [`stream_url`](Self::stream_url)'s unpause+pin, so neither interleaves.
-    pinned: tokio::sync::Mutex<Vec<usize>>,
+    pinned: tokio::sync::Mutex<Vec<(usize, usize)>>,
     seed: SeedLimit,
-    /// The torrent being played (set by an unpinned `stream_url`, reset by `release_except`): `remove` refuses it.
-    active: std::sync::Mutex<Option<usize>>,
+    /// The torrent and file being played (set by an unpinned `stream_url`, dropped by `release_except`): `remove` refuses it.
+    active: std::sync::Mutex<Option<(usize, usize)>>,
     /// Released, finished torrents still seeding, with when they started.
     seeding: std::sync::Mutex<std::collections::HashMap<usize, Instant>>,
     /// Releases asked for so far, and (watched) how many have run: they run in order, and a `stream_url`
@@ -152,22 +193,37 @@ pub struct TorrentEngine {
 }
 
 impl TorrentEngine {
-    /// Must be called inside a tokio runtime. `dht=false` is for offline/CI use. `limits` is (download, upload) in bytes/s; 0 is unlimited.
+    /// Must be called inside a tokio runtime.
     /// Clears `download_dir` first: without session persistence, leftover files belong to no torrent.
-    pub async fn start(download_dir: PathBuf, dht: bool, cache: u64, profile: Profile, limits: (u32, u32), seed: SeedLimit) -> Result<Arc<Self>> {
+    pub async fn start(download_dir: PathBuf, o: Options) -> Result<Arc<Self>> {
         let _ = std::fs::remove_dir_all(&download_dir);
         std::fs::create_dir_all(&download_dir)?;
-        let mut opts = SessionOptions { persistence: None, fastresume: false, peer_limit: profile.peer_limit(), ..Default::default() };
-        opts.ratelimits.download_bps = std::num::NonZeroU32::new(limits.0);
-        opts.ratelimits.upload_bps = std::num::NonZeroU32::new(limits.1);
-        if !dht {
-            opts.dht = None;
-        }
         // librqbit only speaks SOCKS5: peers and HTTP trackers go through it; DHT and UDP trackers don't.
-        if let Some(p) = crate::addon::PROXY.get().filter(|p| p.scheme() == "socks5h") {
-            opts.connect = Some(librqbit::ConnectionOptions { proxy_url: Some(p.to_string()), ..Default::default() });
-        }
-        let session = Session::new_with_opts(download_dir, opts).await.context("start torrent session")?;
+        let proxy = crate::addon::PROXY.get().filter(|p| p.scheme() == "socks5h");
+        let options = |listen: Option<ListenerOptions>| {
+            let mut opts = SessionOptions { persistence: None, fastresume: false, peer_limit: o.profile.peer_limit(), listen, ..Default::default() };
+            opts.ratelimits.download_bps = std::num::NonZeroU32::new(o.limits.0);
+            opts.ratelimits.upload_bps = std::num::NonZeroU32::new(o.limits.1);
+            if !o.dht {
+                opts.dht = None;
+            }
+            opts.connect = proxy.map(|p| librqbit::ConnectionOptions { proxy_url: Some(p.to_string()), ..Default::default() });
+            opts
+        };
+        // Peers connecting straight to this computer would go around the proxy.
+        let listen = (o.listen.port != 0 && proxy.is_none()).then(|| ListenerOptions { listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, o.listen.port).into(), enable_upnp_port_forwarding: o.listen.forward, ..Default::default() });
+        let session = match listen {
+            Some(l) => match Session::new_with_opts(download_dir.clone(), options(Some(l))).await {
+                Ok(s) => s,
+                // A taken port must not stop playback: go on without incoming connections.
+                Err(e) => {
+                    crate::elog!("torrent port {}: {e:#}", o.listen.port);
+                    Session::new_with_opts(download_dir, options(None)).await.context("start torrent session")?
+                }
+            },
+            None => Session::new_with_opts(download_dir, options(None)).await.context("start torrent session")?,
+        };
+        let forward = session.listen_addr().filter(|_| o.listen.forward).map(|a| AbortOnDrop(tokio::spawn(nat_pmp::keep_forwarded(a.port()))));
         let listener = librqbit_dualstack_sockets::TcpListener::bind_tcp(
             "127.0.0.1:0".parse().unwrap(),
             Default::default(),
@@ -177,7 +233,7 @@ impl TorrentEngine {
         let api = Api::new(session.clone(), None, None);
         let server = librqbit::http_api::HttpApi::new(api, Some(librqbit::http_api::HttpApiOptions { read_only: true, ..Default::default() }));
         tokio::spawn(server.make_http_api_and_run(listener, None));
-        let engine = Arc::new(Self { session, http, cache, pinned: Default::default(), seed, active: Default::default(), seeding: Default::default(), releases: Default::default(), released: tokio::sync::watch::Sender::new(0) });
+        let engine = Arc::new(Self { session, http, _forward: forward, cache: o.cache, pinned: Default::default(), seed: o.seed, active: Default::default(), seeding: Default::default(), releases: Default::default(), released: tokio::sync::watch::Sender::new(0) });
         // Weak: the sweep must not keep a dropped engine alive.
         let weak = Arc::downgrade(&engine);
         tokio::spawn(async move {
@@ -203,7 +259,7 @@ impl TorrentEngine {
             }
             // Held through the pause so stream_url can't unpause and pin this torrent in between.
             let pinned = self.pinned.lock().await;
-            if pinned.contains(&id) || !self.seeding.lock().unwrap().contains_key(&id) {
+            if pinned.iter().any(|p| p.0 == id) || !self.seeding.lock().unwrap().contains_key(&id) {
                 continue;
             }
             // Untracked only once paused, so a failed pause is retried by the next sweep.
@@ -213,6 +269,11 @@ impl TorrentEngine {
             }
             self.seeding.lock().unwrap().remove(&id);
         }
+    }
+
+    /// The port peers can connect to; `None` when off, behind a SOCKS5 proxy, or when the port could not be opened.
+    pub fn listening(&self) -> Option<u16> {
+        self.session.listen_addr().map(|a| a.port())
     }
 
     pub fn list(&self) -> Vec<TorrentRow> {
@@ -229,27 +290,28 @@ impl TorrentEngine {
     pub async fn remove(&self, id: usize) -> Result<()> {
         // Held through the delete so stream_url can't pin the torrent in between.
         let pinned = self.pinned.lock().await;
-        anyhow::ensure!(!pinned.contains(&id) && *self.active.lock().unwrap() != Some(id), "torrent {id} is in use");
+        anyhow::ensure!(!pinned.iter().any(|p| p.0 == id) && self.active.lock().unwrap().is_none_or(|a| a.0 != id), "torrent {id} is in use");
         self.seeding.lock().unwrap().remove(&id);
         self.session.delete(id.into(), true).await.with_context(|| format!("delete torrent {id}"))
     }
 
-    /// Add a magnet or local `.torrent` file; returns its handle and the file index chosen by `file_idx` or a magnet's `so=`.
-    async fn add(&self, magnet: &str, file_idx: Option<usize>) -> Result<(Arc<librqbit::ManagedTorrent>, Option<usize>)> {
-        let (add, peers, file_idx) = if is_magnet(magnet) {
+    /// Add a magnet or local `.torrent` file, downloading nothing of it yet; returns its handle and the file index chosen by a magnet's `so=`.
+    async fn add(&self, magnet: &str) -> Result<(Arc<librqbit::ManagedTorrent>, Option<usize>)> {
+        let (add, peers, so) = if is_magnet(magnet) {
             let magnet = normalize_magnet(magnet);
             let magnet = magnet.as_str();
             parse_magnet_hash(magnet).context("invalid magnet link")?;
             // `so=<idx>` (BEP 53 select-only) carries the addon's fileIdx through saved progress.
             let so = url::Url::parse(magnet).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "so").and_then(|(_, v)| v.parse().ok()));
-            (AddTorrent::from_url(magnet.to_string()), magnet_peers(magnet), file_idx.or(so))
+            (AddTorrent::from_url(magnet.to_string()), magnet_peers(magnet), so)
         } else {
             let len = tokio::fs::metadata(magnet).await.with_context(|| format!("open {magnet}"))?.len();
             anyhow::ensure!(len <= MAX_TORRENT_FILE, "{magnet} is too large for a .torrent file");
-            (AddTorrent::from_bytes(tokio::fs::read(magnet).await?), Vec::new(), file_idx)
+            (AddTorrent::from_bytes(tokio::fs::read(magnet).await?), Vec::new(), None)
         };
         let opts = AddTorrentOptions {
             overwrite: true,
+            only_files: Some(Vec::new()),
             initial_peers: (!peers.is_empty()).then_some(peers),
             ..Default::default()
         };
@@ -258,7 +320,7 @@ impl TorrentEngine {
             .await
             .map_err(|_| anyhow::anyhow!("no peers sent the torrent's metadata within {}s", METADATA_TIMEOUT.as_secs()))??;
         match added {
-            AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => Ok((h, file_idx)),
+            AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => Ok((h, so)),
             AddTorrentResponse::ListOnly(_) => bail!("unexpected list-only response"),
         }
     }
@@ -268,34 +330,40 @@ impl TorrentEngine {
         if magnet_chooses_file(magnet) {
             return Ok(Vec::new());
         }
-        let (handle, _) = self.add(magnet, None).await?;
+        let (handle, _) = self.add(magnet).await?;
         let files: Vec<(String, u64)> = handle.with_metadata(|m| m.file_infos.iter().map(|f| (f.relative_filename.to_string_lossy().into_owned(), f.len)).collect())?;
         let media = media_files(&files);
         Ok(if media.len() > 1 { media } else { Vec::new() })
     }
 
     /// Add a magnet or local `.torrent` file and return a local HTTP URL streaming the chosen (or largest) file, and the torrent's id.
+    /// Only files being streamed or downloaded are fetched, not the rest of the torrent.
     /// `pin` holds the torrent for a download (see `pinned`); undo with [`unpin`](Self::unpin).
-    pub async fn stream_url(&self, magnet: &str, file_idx: Option<usize>, pin: bool) -> Result<(String, usize)> {
+    pub async fn stream_url(&self, magnet: &str, pin: bool) -> Result<(String, usize)> {
         let asked = *self.releases.lock().unwrap();
         self.released_up_to(asked).await;
-        let (handle, file_idx) = self.add(magnet, file_idx).await?;
+        let (handle, so) = self.add(magnet).await?;
         let lengths: Vec<u64> = handle.with_metadata(|m| m.file_infos.iter().map(|f| f.len).collect())?;
-        let idx = match file_idx {
+        let idx = match so {
             Some(i) if i < lengths.len() => i,
             Some(i) => bail!("fileIdx {i} out of range ({} files)", lengths.len()),
             None => (0..lengths.len()).max_by_key(|&i| lengths[i]).context("torrent has no files")?,
         };
+        // librqbit can't change the selection while it checks the files on disk.
+        handle.wait_until_initialized().await?;
         // A cached torrent was paused when its playback stopped. Last, so a pin can't leak on an error above.
         let mut pinned = self.pinned.lock().await;
         self.seeding.lock().unwrap().remove(&handle.id());
+        let playing = if pin { *self.active.lock().unwrap() } else { None };
+        let wanted = files_of(handle.id(), pinned.iter().chain(&playing)).chain([idx]).collect();
+        self.session.update_only_files(&handle, &wanted).await?;
         if handle.is_paused() {
             self.session.unpause(&handle).await?;
         }
         if pin {
-            pinned.push(handle.id());
+            pinned.push((handle.id(), idx));
         } else {
-            *self.active.lock().unwrap() = Some(handle.id());
+            *self.active.lock().unwrap() = Some((handle.id(), idx));
         }
         Ok((format!("http://{}/torrents/{}/stream/{idx}", self.http, handle.id()), handle.id()))
     }
@@ -303,10 +371,16 @@ impl TorrentEngine {
     /// The file behind a `url` from [`stream_url`](Self::stream_url), for seek previews: only what is downloaded, plus a
     /// piece at a time on request. `None` for any other URL or a torrent that is gone. Call inside a tokio runtime.
     pub fn preview_source(&self, url: &str) -> Option<Arc<dyn crate::player::ByteSource>> {
-        let (id, file) = url.strip_prefix(&format!("http://{}/torrents/", self.http))?.split_once("/stream/")?;
-        let torrent = self.session.get(id.parse::<usize>().ok()?.into())?;
+        let (id, file) = self.stream_of(url)?;
+        let torrent = self.session.get(id.into())?;
         let api = Api::new(self.session.clone(), None, None);
-        Some(Arc::new(preview::PreviewSource::new(api, torrent, file.parse().ok()?, tokio::runtime::Handle::current())?))
+        Some(Arc::new(preview::PreviewSource::new(api, torrent, file, tokio::runtime::Handle::current())?))
+    }
+
+    /// Torrent id and file index behind a URL from [`stream_url`](Self::stream_url).
+    fn stream_of(&self, url: &str) -> Option<(usize, usize)> {
+        let (id, file) = url.strip_prefix(&format!("http://{}/torrents/", self.http))?.split_once("/stream/")?;
+        Some((id.parse().ok()?, file.parse().ok()?))
     }
 
     /// Peers and speeds of torrent `id`; `None` if it is gone or not live yet.
@@ -315,11 +389,25 @@ impl TorrentEngine {
         Some(NetStats { peers: live.snapshot.peer_stats.live, down: live.download_speed.as_bytes(), up: live.upload_speed.as_bytes() })
     }
 
-    /// Drop one download's hold on torrent `id` taken by `stream_url(.., pin: true)`.
-    pub async fn unpin(&self, id: usize) {
-        let mut p = self.pinned.lock().await;
-        if let Some(i) = p.iter().position(|&x| x == id) {
-            p.remove(i);
+    /// Drop one download's hold on the file behind `url`, taken by `stream_url(.., pin: true)`.
+    pub async fn unpin(&self, url: &str) {
+        let Some(held) = self.stream_of(url) else { return };
+        let mut pinned = self.pinned.lock().await;
+        if let Some(i) = pinned.iter().position(|p| *p == held) {
+            pinned.remove(i);
+        }
+        self.reselect(held.0, &pinned).await;
+    }
+
+    /// Fetch only the files of torrent `id` that are still in use, after one stopped being.
+    async fn reselect(&self, id: usize, pinned: &[(usize, usize)]) {
+        let active = *self.active.lock().unwrap();
+        let wanted: HashSet<usize> = files_of(id, pinned.iter().chain(&active)).collect();
+        // With none left the selection stays: it tells a finished torrent, which may seed, from a partial one.
+        if let Some(h) = self.session.get(id.into()).filter(|_| !wanted.is_empty())
+            && let Err(e) = self.session.update_only_files(&h, &wanted).await
+        {
+            crate::elog!("torrent {id}: {e:#}");
         }
     }
 
@@ -333,7 +421,7 @@ impl TorrentEngine {
     /// while they fit in the cache; the oldest are deleted with their files first. Takes effect for `stream_url` calls
     /// made after this call even before the returned future runs, so it can run in the background.
     pub fn release_except(self: &Arc<Self>, keep: Option<usize>) -> impl Future<Output = ()> + Send + 'static {
-        *self.active.lock().unwrap() = keep;
+        self.active.lock().unwrap().take_if(|a| Some(a.0) != keep);
         let n = {
             let mut asked = self.releases.lock().unwrap();
             *asked += 1;
@@ -350,12 +438,16 @@ impl TorrentEngine {
     async fn release(&self, keep: Option<usize>) {
         let pinned = self.pinned.lock().await;
         // A torrent played after this release was asked (past `released_up_to`'s bound) is active by now: keep it too.
-        let active = *self.active.lock().unwrap();
-        let candidates: Vec<_> = self.session.with_torrents(|it| it.filter(|(id, _)| Some(*id) != keep && Some(*id) != active && !pinned.contains(id)).map(|(id, h)| (id, h.clone())).collect());
+        let active = self.active.lock().unwrap().map(|a| a.0);
+        for id in pinned.iter().map(|p| p.0).collect::<HashSet<_>>() {
+            self.reselect(id, &pinned).await;
+        }
+        let candidates: Vec<_> = self.session.with_torrents(|it| it.filter(|(id, _)| Some(*id) != keep && Some(*id) != active && !pinned.iter().any(|p| p.0 == *id)).map(|(id, h)| (id, h.clone())).collect());
         // A finished torrent keeps seeding under the limit; its files stay, so it is not evicted.
         let keep_seeding = |id: usize, h: &Arc<librqbit::ManagedTorrent>, seeding: &mut std::collections::HashMap<usize, Instant>| {
             let st = h.stats();
-            if !self.seed.enabled() || !st.finished || h.is_paused() && !seeding.contains_key(&id) {
+            // A torrent only opened to list its files has none selected, which counts as finished.
+            if !self.seed.enabled() || !st.finished || st.progress_bytes == 0 || h.is_paused() && !seeding.contains_key(&id) {
                 return false;
             }
             !self.seed.reached(st.uploaded_bytes, st.total_bytes, seeding.entry(id).or_insert_with(Instant::now).elapsed())
@@ -453,6 +545,26 @@ mod tests {
         assert!(SeedLimit { ratio: 1.0, secs: 0 }.reached(0, 0, s(0)), "zero-byte torrent has nothing to seed: done, not seeding forever");
     }
 
+    /// Offline, with `cache` bytes kept.
+    pub(super) fn offline(cache: u64) -> Options {
+        Options { dht: false, cache, profile: Profile::Default, limits: (0, 0), seed: Default::default(), listen: Default::default() }
+    }
+
+    #[tokio::test]
+    async fn listens_on_the_chosen_port_and_goes_on_without_it_when_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        // Taken by another program, on every address like the engine's own listener.
+        let taken = std::net::TcpListener::bind("[::]:0").or_else(|_| std::net::TcpListener::bind("0.0.0.0:0")).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let start = |name: &str, port| TorrentEngine::start(dir.path().join(name), Options { listen: Listen { port, forward: false }, ..offline(0) });
+        assert_eq!(start("off", 0).await.unwrap().listening(), None);
+        assert_eq!(start("taken", port).await.unwrap().listening(), None);
+        drop(taken);
+        let engine = start("free", port).await.unwrap();
+        assert_eq!(engine.listening(), Some(port));
+        tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    }
+
     #[tokio::test]
     async fn pinned_torrent_survives_release() {
         let dir = tempfile::tempdir().unwrap();
@@ -462,18 +574,54 @@ mod tests {
         let t = librqbit::create_torrent(&src.join("a.mkv"), Default::default(), &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
         let file = dir.path().join("a.torrent");
         std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
-        let engine = TorrentEngine::start(dir.path().join("dl"), false, u64::MAX, Profile::Default, (0, 0), Default::default()).await.unwrap();
-        let (_, id) = engine.stream_url(file.to_str().unwrap(), None, true).await.unwrap();
+        let engine = TorrentEngine::start(dir.path().join("dl"), offline(u64::MAX)).await.unwrap();
+        let (url, id) = engine.stream_url(file.to_str().unwrap(), true).await.unwrap();
         let paused = || engine.session.get(id.into()).unwrap().is_paused();
         engine.release_except(None).await;
         assert!(!paused(), "pinned: kept running");
         assert!(engine.remove(id).await.is_err(), "pinned: delete refused");
-        engine.unpin(id).await;
+        engine.unpin(&url).await;
         engine.release_except(None).await;
         assert!(paused(), "unpinned: stopped");
         assert_eq!(engine.list().len(), 1);
         engine.remove(id).await.unwrap();
         assert!(engine.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_files_in_use_are_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pack");
+        std::fs::create_dir_all(&src).unwrap();
+        for n in 1..=3u8 {
+            std::fs::write(src.join(format!("e{n}.mkv")), vec![n; 64 * 1024 * n as usize]).unwrap();
+        }
+        let t = librqbit::create_torrent(&src, Default::default(), &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
+        let file = dir.path().join("pack.torrent");
+        std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
+        let file = file.to_str().unwrap();
+        let engine = TorrentEngine::start(dir.path().join("dl"), offline(u64::MAX)).await.unwrap();
+        assert_eq!(engine.media_choices(file).await.unwrap().iter().map(|f| f.2 / 1024).collect::<Vec<_>>(), [192, 128, 64]);
+        let id = engine.list()[0].id;
+        let selected = || {
+            let mut v = engine.session.get(id.into()).unwrap().only_files().unwrap();
+            v.sort();
+            v
+        };
+        assert!(selected().is_empty(), "listing files downloads none");
+        let largest = engine.media_choices(file).await.unwrap()[0].0;
+        let (played, _) = engine.stream_url(file, false).await.unwrap();
+        assert_eq!(selected(), [largest]);
+        // Another file is downloaded while that one plays, as a magnet's `so=` would ask.
+        let other = (largest + 1) % 3;
+        engine.pinned.lock().await.push((id, other));
+        let (url, _) = engine.stream_url(file, true).await.unwrap();
+        assert_eq!(url, played);
+        assert_eq!(selected().len(), 2, "the played file and the downloads");
+        engine.unpin(&url).await;
+        assert_eq!(selected().len(), 2, "still playing");
+        engine.release_except(None).await;
+        assert_eq!(selected(), [other], "playback stopped, the download goes on");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -485,13 +633,13 @@ mod tests {
         let t = librqbit::create_torrent(&src.join("a.mkv"), Default::default(), &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
         let file = dir.path().join("a.torrent");
         std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
-        let engine = TorrentEngine::start(dir.path().join("dl"), false, u64::MAX, Profile::Default, (0, 0), Default::default()).await.unwrap();
-        let (_, id) = engine.stream_url(file.to_str().unwrap(), None, false).await.unwrap();
+        let engine = TorrentEngine::start(dir.path().join("dl"), offline(u64::MAX)).await.unwrap();
+        let (_, id) = engine.stream_url(file.to_str().unwrap(), false).await.unwrap();
         // Leave it, then play it again: the release is asked first but runs only after the new play got going.
         let release = engine.release_except(None);
         let play = tokio::spawn({
             let (engine, file) = (engine.clone(), file.clone());
-            async move { engine.stream_url(file.to_str().unwrap(), None, false).await.unwrap().1 }
+            async move { engine.stream_url(file.to_str().unwrap(), false).await.unwrap().1 }
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
         release.await;
@@ -510,10 +658,10 @@ mod tests {
         let file = dir.path().join("a.torrent");
         std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
         let seed = SeedLimit { ratio: 0.0, secs: 1 };
-        let engine = TorrentEngine::start(dir.path().join("dl"), false, u64::MAX, Profile::Default, (0, 0), seed).await.unwrap();
+        let engine = TorrentEngine::start(dir.path().join("dl"), Options { seed, ..offline(u64::MAX) }).await.unwrap();
         // The data is already in place, so the initial check finishes the torrent without peers.
         std::fs::copy(src.join("a.mkv"), dir.path().join("dl/a.mkv")).unwrap();
-        let (_, id) = engine.stream_url(file.to_str().unwrap(), None, false).await.unwrap();
+        let (_, id) = engine.stream_url(file.to_str().unwrap(), false).await.unwrap();
         let h = engine.session.get(id.into()).unwrap();
         for _ in 0..100 {
             if h.stats().finished {

@@ -25,6 +25,8 @@ keepawake = "0.6"
 libloading = "0.8"
 librqbit = { version = "9.1.0", features = ["http-api", "tracing-subscriber-utils"] }
 librqbit-dualstack-sockets = "0.7.0"
+# The router's address, for NAT-PMP.
+netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 # Finds Chromecasts.
 mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 percent-encoding = "2.3"
@@ -39,6 +41,8 @@ souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"
 serde_json = "1.0.154"
 shlex = "2.0.1"
 socket2 = "0.6"
+# The system's languages; already in the tree through eframe.
+sys-locale = "0.3"
 tokio = { version = "1.54.1", features = ["full"] }
 # TLS to Chromecasts, with the crypto provider reqwest uses.
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }

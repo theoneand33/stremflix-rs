@@ -2,7 +2,8 @@
 //! A missing or invalid stored value reads as the default.
 
 use crate::db::Db;
-use crate::player::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX};
+use crate::i18n::LANGUAGES;
+use crate::player::{BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX};
 use crate::torrent::Profile;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -115,6 +116,12 @@ pub const BUFFER: Setting<u64> = Setting::new("buffer", || 0, |s| s.parse().ok()
 pub const READ_AHEAD: Setting<u64> = Setting::new("read_ahead", || 0, |s| s.parse().ok().filter(|v| READ_AHEADS.iter().any(|c| c.1 == *v)), |v| v.to_string());
 /// Audio formats sent to the output undecoded.
 pub const PASSTHROUGH: Setting<String> = Setting::new("audio_passthrough", String::new, |s| PASSTHROUGHS.iter().any(|c| c.1 == s).then(|| s.into()), String::clone);
+/// Output device by mpv's name for it; empty is the system's default.
+pub const AUDIO_DEVICE: Setting<String> = text("audio_device");
+/// Even out quiet and loud scenes.
+pub const NORMALIZE: Setting<bool> = flag("audio_normalize", || false);
+/// Decibels added to the volume.
+pub const BOOST: Setting<u32> = Setting::new("audio_boost", || 0, |s| s.parse().ok().filter(|v| BOOSTS.iter().any(|c| c.1 == *v)), |v| v.to_string());
 /// Paths of the user's GLSL shaders, in the order they run.
 pub const SHADERS: Setting<Vec<String>> = keys("shaders");
 pub const AUTOPLAY_NEXT: Setting<bool> = flag("autoplay_next", || true);
@@ -122,6 +129,10 @@ pub const INTRODB: Setting<bool> = flag("introdb", || true);
 pub const NOTIFY_EPS: Setting<bool> = flag("notify_eps", || true);
 pub const TRAY_ON_CLOSE: Setting<bool> = flag("tray_on_close", || false);
 pub const PAUSE_ON_MINIMIZE: Setting<bool> = flag("pause_on_minimize", || false);
+/// Play videos in a window of their own.
+pub const PLAYER_WINDOW: Setting<bool> = flag("player_in_window", || false);
+/// Code of the UI's language, one of [`LANGUAGES`]; empty follows the system.
+pub const LANGUAGE: Setting<String> = Setting::new("language", String::new, |s| LANGUAGES.iter().any(|l| l.code == s).then(|| s.into()), String::clone);
 /// Sections the user can hide. Home and Settings always show, so a hidden one can be brought back.
 pub const SHOW_DISCOVER: Setting<bool> = flag("show_discover", || true);
 pub const SHOW_LIBRARY: Setting<bool> = flag("show_library", || true);
@@ -138,6 +149,10 @@ pub const TORRENT_PROFILE: Setting<Profile> = Setting::new("torrent_profile", ||
 /// Bytes/s; 0 is unlimited.
 pub const TORRENT_DOWN_LIMIT: Setting<u32> = number!("torrent_down_limit", u32, 0);
 pub const TORRENT_UP_LIMIT: Setting<u32> = number!("torrent_up_limit", u32, 0);
+/// Port peers can connect to; 0 is off.
+pub const TORRENT_PORT: Setting<u16> = Setting::new("torrent_port", || 0, |s| parse_port(s), |v| v.to_string());
+/// Ask the router to forward that port.
+pub const TORRENT_FORWARD: Setting<bool> = flag("torrent_forward", || false);
 /// 0 is no limit of that kind.
 pub const SEED_RATIO: Setting<f64> = number!("seed_ratio", f64, 0.0);
 pub const SEED_SECS: Setting<u64> = number!("seed_secs", u64, 0);
@@ -194,11 +209,27 @@ pub fn subs_off(db: &Db) -> Result<bool> {
 
 /// What a video starts with besides its source and subtitles.
 pub fn tuning(db: &Db) -> Result<Tuning> {
-    Ok(Tuning { brightness: BRIGHTNESS.get(db)?, contrast: CONTRAST.get(db)?, buffer: BUFFER.get(db)?, read_ahead: READ_AHEAD.get(db)?, passthrough: PASSTHROUGH.get(db)?, shaders: SHADERS.get(db)? })
+    Ok(Tuning {
+        brightness: BRIGHTNESS.get(db)?,
+        contrast: CONTRAST.get(db)?,
+        buffer: BUFFER.get(db)?,
+        read_ahead: READ_AHEAD.get(db)?,
+        passthrough: PASSTHROUGH.get(db)?,
+        audio_device: AUDIO_DEVICE.get(db)?,
+        normalize: NORMALIZE.get(db)?,
+        boost: BOOST.get(db)?,
+        shaders: SHADERS.get(db)?,
+    })
 }
 
 fn decode_picture(s: &str) -> Option<i32> {
     s.parse().ok().filter(|v| PICTURE_RANGE.contains(v))
+}
+
+/// A listen port as typed: empty or 0 is off. Lower ones than 1024 need administrator rights.
+pub fn parse_port(s: &str) -> Option<u16> {
+    let s = s.trim();
+    if s.is_empty() { Some(0) } else { s.parse().ok().filter(|p| *p == 0 || *p >= 1024) }
 }
 
 /// Bounds a UI zoom factor to 0.75-2.0 in 0.05 steps; non-finite falls back to 1.0.
@@ -259,12 +290,12 @@ mod tests {
     fn tuning_reads_what_was_saved_and_drops_values_not_offered() {
         let (_d, db) = db();
         assert_eq!(tuning(&db).unwrap(), Tuning::default());
-        let t = Tuning { brightness: -15, contrast: 20, buffer: BUFFER_SIZES[2].1, read_ahead: READ_AHEADS[1].1, passthrough: PASSTHROUGHS[1].1.into(), shaders: vec!["/s/a:b.glsl".into(), "/s/crt.glsl".into()] };
-        for (k, v) in [BRIGHTNESS.entry(&t.brightness), CONTRAST.entry(&t.contrast), BUFFER.entry(&t.buffer), READ_AHEAD.entry(&t.read_ahead), PASSTHROUGH.entry(&t.passthrough), SHADERS.entry(&t.shaders)] {
+        let t = Tuning { brightness: -15, contrast: 20, buffer: BUFFER_SIZES[2].1, read_ahead: READ_AHEADS[1].1, passthrough: PASSTHROUGHS[1].1.into(), audio_device: "pulse/tv".into(), normalize: true, boost: BOOSTS[2].1, shaders: vec!["/s/a:b.glsl".into(), "/s/crt.glsl".into()] };
+        for (k, v) in [BRIGHTNESS.entry(&t.brightness), CONTRAST.entry(&t.contrast), BUFFER.entry(&t.buffer), READ_AHEAD.entry(&t.read_ahead), PASSTHROUGH.entry(&t.passthrough), AUDIO_DEVICE.entry(&t.audio_device), NORMALIZE.entry(&t.normalize), BOOST.entry(&t.boost), SHADERS.entry(&t.shaders)] {
             db.set_setting(k, &v).unwrap();
         }
         assert_eq!(tuning(&db).unwrap(), t);
-        for (k, bad) in [(BRIGHTNESS.key, "101"), (CONTRAST.key, "NaN"), (BUFFER.key, "7"), (READ_AHEAD.key, "-1"), (PASSTHROUGH.key, "ac3,x"), (SHADERS.key, "/s/a.glsl")] {
+        for (k, bad) in [(BRIGHTNESS.key, "101"), (CONTRAST.key, "NaN"), (BUFFER.key, "7"), (READ_AHEAD.key, "-1"), (PASSTHROUGH.key, "ac3,x"), (AUDIO_DEVICE.key, ""), (NORMALIZE.key, "x"), (BOOST.key, "99"), (SHADERS.key, "/s/a.glsl")] {
             db.set_setting(k, bad).unwrap();
         }
         assert_eq!(tuning(&db).unwrap(), Tuning::default());
@@ -319,6 +350,14 @@ mod tests {
         push_history(&mut h, &"x".repeat(500));
         assert_eq!(h[0].len(), HISTORY_QUERY_MAX);
         assert!(decode_history("").is_empty());
+    }
+
+    #[test]
+    fn listen_ports_are_off_or_unprivileged() {
+        assert_eq!((parse_port(""), parse_port("0"), parse_port(" 6881 ")), (Some(0), Some(0), Some(6881)));
+        for bad in ["80", "65536", "-1", "x"] {
+            assert_eq!(parse_port(bad), None, "{bad}");
+        }
     }
 
     #[test]

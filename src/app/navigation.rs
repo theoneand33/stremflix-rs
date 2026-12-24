@@ -5,20 +5,21 @@ use crate::*;
 impl App {
     /// Resolve `source` (http URL, magnet, or local path) and start playback.
     pub(crate) fn play(&mut self, ctx: &egui::Context, key: String, title: String, source: String, subs: Subs) {
-        self.start_play(ctx, key, title, source, subs, None);
+        let origin = self.origin(&key, &source);
+        let nav = Some(self.begin_nav());
+        self.start_play(ctx, Request { key, title, source, subs, sleep: None, origin, nav });
     }
 
-    /// Like `play`, with the sleep timer of the player it follows.
-    pub(crate) fn start_play(&mut self, ctx: &egui::Context, key: String, title: String, source: String, subs: Subs, sleep: Option<Sleep>) {
-        let nav = self.begin_nav();
-        let lookup = self.sub_lookup(&key, &source);
-        let torrent = is_torrent_source(&source);
-        let mut subs = subs;
+    /// Resolve what `r` asks for and start playback.
+    pub(crate) fn start_play(&mut self, ctx: &egui::Context, mut r: Request) {
+        let lookup = r.origin.as_ref().and_then(|o| self.sub_lookup(o));
+        let torrent = is_torrent_source(&r.source);
         if !torrent {
-            subs.extend(player::sidecar_subs(std::path::Path::new(&source))); // empty for URLs and missing paths
+            r.subs.extend(player::sidecar_subs(std::path::Path::new(&r.source))); // empty for URLs and missing paths
         }
         if !torrent && lookup.is_none() {
-            let _ = self.tx.send(Msg::Play(key, title, source.clone(), source, subs, None, sleep, nav));
+            let url = r.source.clone();
+            let _ = self.tx.send(Msg::Play(r, url, None));
             return;
         }
         let (start, client) = (self.engine(), self.client.clone());
@@ -26,22 +27,21 @@ impl App {
             let (url, id) = match torrent {
                 true => {
                     let engine = start.await?;
-                    if parse_magnet_hash(&source).is_some() {
-                        let files = engine.media_choices(&source).await?;
+                    if parse_magnet_hash(&r.source).is_some() {
+                        let files = engine.media_choices(&r.source).await?;
                         if !files.is_empty() {
-                            return Ok(Msg::PickFile(key, title, source, subs, files, nav));
+                            return Ok(Msg::PickFile(r, files));
                         }
                     }
-                    let (url, id) = engine.stream_url(&source, None, false).await?;
+                    let (url, id) = engine.stream_url(&r.source, false).await?;
                     (url, Some(id))
                 }
-                false => (source.clone(), None),
+                false => (r.source.clone(), None),
             };
-            let subs = match lookup {
-                Some(l) => hashed_subs(client, l, &url, subs).await,
-                None => subs,
-            };
-            Ok(Msg::Play(key, title, source, url, subs, id, sleep, nav))
+            if let Some(l) = lookup {
+                r.subs = hashed_subs(client, l, &url, r.subs).await;
+            }
+            Ok(Msg::Play(r, url, id))
         });
     }
 
@@ -52,19 +52,31 @@ impl App {
             Some(d) => PathBuf::from(d).join("stremflix-rs-torrents"),
             None => self.data_dir.join("torrents"),
         };
-        let (cell, cache, profile, limits, seed) = (self.torrent.clone(), self.torrent_cache, self.torrent_profile, self.torrent_limits, self.torrent_seed);
+        let cell = self.torrent.clone();
         let dht = std::env::var_os("STREMFLIX_RS_NO_DHT").is_none();
-        async move { cell.get_or_try_init(|| async move { TorrentEngine::start(dir, dht, cache, profile, limits, seed).await }).await.cloned() }
+        let opts = torrent::Options { dht, cache: self.torrent_cache, profile: self.torrent_profile, limits: self.torrent_limits, seed: self.torrent_seed, listen: self.torrent_listen };
+        async move { cell.get_or_try_init(|| async move { TorrentEngine::start(dir, opts).await }).await.cloned() }
     }
 
-    /// What a hash-matched subtitle query needs for the selected title's stream `source`;
-    /// `None` without subtitle addons or outside the selected title's streams.
-    pub(crate) fn sub_lookup(&self, key: &str, source: &str) -> Option<SubLookup> {
+    /// The open title, when `key` is played from its page as `source`; `None` for anything else (a file, a trailer).
+    pub(crate) fn origin(&self, key: &str, source: &str) -> Option<Origin> {
         let (m, streams, _) = self.selected.as_ref().filter(|_| self.play_key().is_some_and(|(k, _)| k == key))?;
-        let s = streams.iter().find(|s| s.source().as_deref() == Some(source))?;
-        let id = self.episode.as_ref().map_or(m.id.clone(), |v| v.id.clone());
-        let addons = self.addons_for("subtitles", &m.kind, &id);
-        (!addons.is_empty()).then(|| SubLookup { addons, kind: m.kind.clone(), id, hints: s.hints.clone(), headers: request_headers(streams, source, source) })
+        Some(Origin {
+            meta: m.clone(),
+            background: m.background.clone().or_else(|| self.selected_details()?.background.clone()),
+            episodes: self.episodes.clone(),
+            episode: self.episode.clone(),
+            stream: streams.iter().find(|s| s.source().as_deref() == Some(source)).cloned(),
+        })
+    }
+
+    /// What a hash-matched subtitle query needs for the stream played from `o`; `None` without subtitle addons or a stream.
+    pub(crate) fn sub_lookup(&self, o: &Origin) -> Option<SubLookup> {
+        let s = o.stream.as_ref()?;
+        let source = s.source()?;
+        let id = o.episode.as_ref().map_or(&o.meta.id, |v| &v.id).clone();
+        let addons = self.addons_for("subtitles", &o.meta.kind, &id);
+        (!addons.is_empty()).then(|| SubLookup { addons, kind: o.meta.kind.clone(), id, hints: s.hints.clone(), headers: request_headers(o.streams(), &source, &source) })
     }
 
     /// Play a magnet link or a local `.torrent` file (typed, pasted or dropped).
@@ -142,36 +154,26 @@ impl App {
     }
 
     /// Progress key and player title of the selected movie or episode.
-    /// Episodes are keyed `<type>:<video id>` (e.g. `series:tt1:1:2`), so each episode resumes on its own.
     pub(crate) fn play_key(&self) -> Option<(String, String)> {
-        let (m, ..) = self.selected.as_ref()?;
-        Some(match &self.episode {
-            Some(v) => Self::episode_key(m, v),
-            None => (key::item(&m.kind, &m.id), m.name.clone()),
-        })
+        self.selected.as_ref().map(|(m, ..)| title_key(m, self.episode.as_ref()))
     }
 
-    pub(crate) fn episode_key(m: &MetaPreview, v: &Video) -> (String, String) {
-        let se = format!("{} S{}E{}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0));
-        (key::item(&m.kind, &v.id), v.title.as_ref().map_or(se.clone(), |t| format!("{se} - {t}")))
-    }
-
-    /// Whether the player shows the selected series episode (not e.g. a Continue Watching entry).
-    pub(crate) fn playing_episode(&self) -> bool {
-        self.episode.is_some() && self.player.as_ref().zip(self.play_key()).is_some_and(|(p, (k, _))| p.key == k)
+    /// The series episode the player shows, opened from its series (not e.g. a trailer or a file).
+    pub(crate) fn playing_episode(&self) -> Option<&Origin> {
+        self.player.as_ref()?.origin.as_ref().filter(|o| o.episode.is_some())
     }
 
     /// Remember the episode's series (its key holds only the video id) and the stream's binge group
     /// (empty if none), so the series' play button and Continue Watching can find them later.
-    pub(crate) fn remember_episode_stream(&self, key: &str, source: &str) {
-        let (Some((m, streams, _)), Some(_)) = (&self.selected, &self.episode) else { return };
-        if !self.play_key().is_some_and(|(k, _)| k == key) {
+    pub(crate) fn remember_episode_stream(&self, o: &Origin) {
+        if o.episode.is_none() {
             return;
         }
-        let _ = settings::EPISODE_SERIES.set_at(&self.db, key, &Some(m.id.clone()));
+        let m = &o.meta;
+        let _ = settings::EPISODE_SERIES.set_at(&self.db, &o.key().0, &Some(m.id.clone()));
         let _ = settings::HISTORY_TITLE.set_at(&self.db, &key::item(&m.kind, &m.id), &Some((m.name.clone(), m.poster.clone())));
         // A resume has no stream list; it must not erase the group it is still playing from.
-        if let Some(s) = streams.iter().find(|s| s.source().as_deref() == Some(source)) {
+        if let Some(s) = &o.stream {
             let _ = settings::BINGE_GROUP.set_at(&self.db, &key::item(&m.kind, &m.id), &s.hints.binge_group);
         }
     }

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use stremflix_rs::addon::Meta;
 use stremflix_rs::db::SavedTitle;
+use stremflix_rs::i18n::tr;
 
 /// Order of the saved-titles list in the Library tab.
 #[derive(PartialEq, Clone, Copy)]
@@ -25,11 +26,11 @@ pub(crate) enum LibKind {
 impl LibSort {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Added => "Recently added",
-            Self::Title => "Title A–Z",
-            Self::Watched => "Recently watched",
-            Self::Rating => "Rating",
-            Self::Year => "Year",
+            Self::Added => tr("Recently added"),
+            Self::Title => tr("Title A–Z"),
+            Self::Watched => tr("Recently watched"),
+            Self::Rating => tr("Rating"),
+            Self::Year => tr("Year"),
         }
     }
 }
@@ -37,9 +38,9 @@ impl LibSort {
 impl LibKind {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::All => "All types",
-            Self::Movie => "Movies",
-            Self::Series => "Shows",
+            Self::All => tr("All types"),
+            Self::Movie => tr("Movies"),
+            Self::Series => tr("Shows"),
         }
     }
 

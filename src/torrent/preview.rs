@@ -129,7 +129,7 @@ async fn bring(torrent: &Arc<ManagedTorrent>, file: usize, pos: u64, piece: u64,
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Profile, TorrentEngine};
+    use super::super::TorrentEngine;
     use super::*;
     use librqbit::{AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerOptions, Session, SessionOptions, create_torrent, spawn_utils::BlockingSpawner};
 
@@ -161,8 +161,8 @@ mod tests {
             let t = create_torrent(&media, Default::default(), &BlockingSpawner::new(1)).await.unwrap();
             let file = dir.path().join("a.torrent");
             std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
-            let engine = TorrentEngine::start(dir.path().join("dl"), false, 0, Profile::Default, (0, 0), Default::default()).await.unwrap();
-            let (url, _) = engine.stream_url(file.to_str().unwrap(), None, false).await.unwrap();
+            let engine = TorrentEngine::start(dir.path().join("dl"), crate::torrent::tests::offline(0)).await.unwrap();
+            let (url, _) = engine.stream_url(file.to_str().unwrap(), false).await.unwrap();
             let src = engine.preview_source(&url).unwrap();
             (engine, src)
         });
@@ -194,9 +194,9 @@ mod tests {
         let hash = t.info_hash().as_string();
         seeder.add_torrent(AddTorrent::from_bytes(t.as_bytes().unwrap()), Some(add)).await.unwrap().into_handle().unwrap().wait_until_completed().await.unwrap();
 
-        let engine = TorrentEngine::start(dl, false, u64::MAX, Profile::Default, (0, 0), Default::default()).await.unwrap();
+        let engine = TorrentEngine::start(dl, crate::torrent::tests::offline(u64::MAX)).await.unwrap();
         let magnet = format!("magnet:?xt=urn:btih:{hash}&x.pe={}", seeder.listen_addr().unwrap());
-        let (url, id) = engine.stream_url(&magnet, None, false).await.unwrap();
+        let (url, id) = engine.stream_url(&magnet, false).await.unwrap();
         // Playback: a client that reads from the start.
         let playing = tokio::spawn({
             let url = url.clone();

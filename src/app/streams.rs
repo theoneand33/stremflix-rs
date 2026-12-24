@@ -73,6 +73,11 @@ pub(crate) fn only_source(streams: &[Stream]) -> Option<String> {
     if it.next().is_some() { None } else { first }
 }
 
+/// What the next episode plays by itself: the stream of the series' binge group, else the only one.
+pub(crate) fn next_source(streams: &[Stream], binge: Option<&str>) -> Option<String> {
+    binge.and_then(|g| binge_source(streams, g)).or_else(|| only_source(streams))
+}
+
 /// Inputs of [`hashed_subs`].
 pub(crate) struct SubLookup {
     pub(crate) addons: Vec<String>,

@@ -80,9 +80,19 @@ For series, pick a season and episode. ⏭ in the player opens the next episode.
 | ,/. | Step one frame back / forward (pauses) |
 | S | Save the current frame, without subtitles, to `screenshots` in the data directory |
 | F, double-click | Full screen |
-| Esc | Leave full screen / back |
+| Tab, Shift+Tab | Go through the controls; Enter presses the focused one, ←/→/↑/↓ turn a focused slider |
+| Esc | Leave the focused control / leave full screen / back |
 
 Hovering or dragging the seek bar shows a preview frame of that moment (not for YouTube). For a torrent, parts not downloaded yet show a placeholder; rest the pointer there and the frame is fetched when playback has at least 10 s buffered. A Skip button appears over intros, recaps, and credits; over a series episode's credits it plays the next episode instead. Spans come from the addon, chapter names, or TheIntroDB (looked up by IMDb id; a Settings switch turns it off, since it sends what you watch). The player menu has a sleep timer (15, 30, 60, or 90 min) that pauses playback, and Settings can pause playback while the window is minimized. Settings can also hide subtitles while the audio is in the same language (off by default): they return when you switch to audio in another language, picking the track in the Subtitles panel shows them anyway, and subtitles marked as forced always show. The bottom-right buttons open the Audio, Subtitles, Playback, and Cast panels. Playback sets speed, repeat file, an A-B loop (set A and B at the current position), brightness and contrast (kept for later videos), hardware decoding, and can hand the stream to an external player (command set in Settings; quote paths with spaces). For torrents, stay on the player screen while the external player streams: going back stops the torrent.
+
+The mini player button (top right) moves the video to a small window that stays on top while you browse. Drag it to move it and its bottom-right corner to resize it; double-click, F or Esc goes back to the full player. A tiling Wayland compositor decides where it goes, and Wayland has no way to ask for a window on top.
+
+Settings → Player → Play in a separate window opens every video in its own window, so the main one stays free. It moves on to the next episode by itself, whatever the main window shows. Closing it stops playback.
+
+The Audio panel also has:
+
+- **Even out loud and quiet scenes** and **Boost** (+3, +6 or +12 dB, with a limiter against clipping). They don't apply to passed-through sound or on a TV.
+- **Output device**: where the sound plays. If the device is gone, the sound goes to the system's default.
 
 Settings → Player also sets, from the next video on:
 
@@ -101,6 +111,10 @@ The TV downloads from this computer, so keep the app running, and allow incoming
 - YouTube, DASH, and HLS streams that need special headers or your proxy can't be cast. The TV opens other HLS streams itself, without this computer.
 
 ### Torrents
+
+A torrent with several videos, like a season pack, asks which file to play. Tick files there to download them instead; only the ticked ones, or the one playing, are fetched. A `.torrent` file plays its largest video without asking.
+
+Settings → Torrents → Listen port lets peers connect to you, and can have the router forward the port (UPnP, NAT-PMP). It is off by default and not used with a SOCKS5 proxy. Changes need a restart once a torrent has played.
 
 Play a magnet or `.torrent` from Library → Torrent, drop a `.torrent` (or a video or audio file) on the window, or paste a magnet with no text field focused (dragging magnet links doesn't work). Settings sets the torrent folder, a cache size, a connection profile (Soft 40 / Default 128 / Fast 300 peers), and download/upload speed limits. With no cache (the default), a torrent's files are deleted when playback stops. Finished torrents keep seeding after playback until a ratio or time limit is reached (both Off by default: stop at once). Settings lists torrents with a Delete button.
 
@@ -122,6 +136,8 @@ Scheme registration: the Linux AppImage declares it (installed by AppImageLaunch
 ### Settings and recovery
 
 Settings → Profile creates and picks household profiles; the choice takes effect at the next launch. Each profile has its own addons, library, progress, settings, and downloads, in `<data>/profiles/<name>` (the Default profile is the data folder itself). A child-safe PIN locks the current profile: the Addons page, every other setting, and addons whose manifest flags them `adult` are hidden (addons installed by an older version are checked again on locking and stay hidden if that fetch fails), no addon can be added, and the profile can't be switched until the PIN is entered in Settings. The lock doesn't rate titles (addons don't supply ratings), reads the `adult` flag from the manifest as last installed or updated (an addon that adds the flag later stays visible until it is updated), doesn't hide titles already in that profile's library or history (lock a profile made for the child, not one you watched in), doesn't block magnets or local files, doesn't limit PIN guesses (pick a long PIN), and doesn't stop someone who can edit the data folder.
+
+Settings → Appearance → Language sets the language of the app: English, Deutsch, Español, Français or Português (Brasil). By default it follows the system. Technical error messages stay English.
 
 The app reopens on the tab you last used. Settings sets the HTTP User-Agent. If the last run did not exit cleanly, the next launch shows a notice. Startup also checks the database and reports corruption; neither blocks startup.
 

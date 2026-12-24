@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 use stremflix_rs::addon::{MetaPreview, Video};
+use stremflix_rs::i18n::tr;
+use stremflix_rs::trf;
 
 /// How far back an episode's release date still counts as new.
 pub(crate) const NEW_EPISODE_DAYS: i64 = 14;
@@ -102,7 +104,7 @@ pub(crate) fn calendar_groups(entries: &[(MetaPreview, Vec<Video>)], today: i64)
     days.sort_by(|a, b| (a.0, &a.1.name, a.2.season, a.2.episode).cmp(&(b.0, &b.1.name, b.2.season, b.2.episode)));
     let mut out: Vec<(String, Vec<(&MetaPreview, &Video)>)> = Vec::new();
     for (d, m, v) in days {
-        let head = if d == from { "Today".to_string() } else if d == date_string(today + 1) { "Tomorrow".to_string() } else { d.to_string() };
+        let head = if d == from { tr("Today").to_string() } else if d == date_string(today + 1) { tr("Tomorrow").to_string() } else { d.to_string() };
         match out.last_mut() {
             Some((h, g)) if *h == head => g.push((m, v)),
             _ => out.push((head, vec![(m, v)])),
@@ -114,14 +116,14 @@ pub(crate) fn calendar_groups(entries: &[(MetaPreview, Vec<Video>)], today: i64)
 /// An episode's release day, marked when it is after `today` (both `YYYY-MM-DD`): addons list episodes before they air, with no streams yet.
 pub(crate) fn episode_date(released: Option<&str>, today: &str) -> String {
     let day: String = released.map(|d| d.chars().take(10).collect()).unwrap_or_default();
-    if day.as_str() > today { format!("Airs {day}") } else { day }
+    if day.as_str() > today { trf!("Airs {day}", day) } else { day }
 }
 
 pub(crate) fn season_label(season: Option<u32>) -> String {
     match season {
-        Some(0) => "Specials".into(),
-        Some(n) => format!("Season {n}"),
-        None => "Other".into(),
+        Some(0) => tr("Specials").into(),
+        Some(n) => trf!("Season {n}", n),
+        None => tr("Other").into(),
     }
 }
 

@@ -2,6 +2,7 @@
 //! All addon output is untrusted: every response goes through `parse_*`, which
 //! never panics, rejects structurally invalid data, and drops invalid entries.
 
+use crate::i18n::mark;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
@@ -383,9 +384,9 @@ pub enum SkipKind {
 impl SkipKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Intro => "Skip intro",
-            Self::Recap => "Skip recap",
-            Self::Credits => "Skip credits",
+            Self::Intro => mark("Skip intro"),
+            Self::Recap => mark("Skip recap"),
+            Self::Credits => mark("Skip credits"),
         }
     }
 }

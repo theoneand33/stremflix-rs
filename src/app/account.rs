@@ -110,16 +110,19 @@ impl App {
         match saved {
             Ok((addons, items)) => {
                 let sent = match (addons, items) {
-                    (false, 0) => "nothing to upload".into(),
-                    (true, 0) => "uploaded the addon list".into(),
-                    (addons, n) => format!("uploaded {}{n} library item{}", if addons { "the addon list and " } else { "" }, if n == 1 { "" } else { "s" }),
+                    (false, 0) => tr("nothing to upload").into(),
+                    (true, 0) => tr("uploaded the addon list").into(),
+                    (false, 1) => tr("uploaded 1 library item").into(),
+                    (false, n) => trf!("uploaded {n} library items", n),
+                    (true, 1) => tr("uploaded the addon list and 1 library item").into(),
+                    (true, n) => trf!("uploaded the addon list and {n} library items", n),
                 };
-                self.account_note = Some(format!("Up to date. Last sync: {sent}."));
+                self.account_note = Some(trf!("Up to date. Last sync: {sent}.", sent));
             }
             Err(e) if asked => return report(&mut self.error, e),
             Err(e) => {
                 stremflix_rs::elog!("{e}");
-                self.account_note = Some(format!("Not synced, trying again after the next change or in a minute. {e}"));
+                self.account_note = Some(trf!("Not synced, trying again after the next change or in a minute. {e}", e));
                 return;
             }
         }

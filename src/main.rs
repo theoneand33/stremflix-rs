@@ -10,22 +10,23 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
 use stremflix_rs::addon::{AddonClient, Skip, SkipKind, AddonEntry, CatalogDef, DeepLink, Manifest, Meta, MetaPreview, PlayTarget, Stream, Video, flags_to_codes, parse_magnet_hash, sanitize_text};
-use stremflix_rs::{api, instance, key};
+use stremflix_rs::{api, instance, key, trf};
+use stremflix_rs::i18n::{LANGUAGES, mark, tr, tr_choices};
 use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE, clamp_scale};
 use stremflix_rs::db::{Db, Download, List, Progress, SavedTitle, Watched};
 use stremflix_rs::download::{self, State};
 use stremflix_rs::library::{LibraryItem, is_media, scan};
 use eframe::glow;
 use stremflix_rs::profile;
-use stremflix_rs::player::{self, Asked, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, chapter_skips, shader_path, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, prefer_lang, valid_langs, zoom_value};
+use stremflix_rs::player::{self, AUTO_DEVICE, Asked, BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, chapter_skips, shader_path, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, prefer_lang, valid_langs, zoom_value};
 use stremflix_rs::stremio_account::{Account, Synced};
 use stremflix_rs::stremio_import::{self, Import};
-use stremflix_rs::torrent::{NetStats, Profile, SeedLimit, TorrentEngine, fmt_rate};
+use stremflix_rs::torrent::{self, Listen, NetStats, Profile, SeedLimit, TorrentEngine, fmt_rate};
 use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, geo::*, playback::*, posters::*, saved::*, streams::*, video::*};
+use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, request::*, saved::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -53,14 +54,14 @@ const TAB: Setting<Tab> = Setting::new("tab", || Tab::Home, Tab::from_name, |t| 
 const PAGE_X: i8 = 40;
 
 /// Speed limit choices in bytes/s; 0 is unlimited.
-const SPEED_LIMITS: [(&str, u32); 6] = [("Unlimited", 0), ("500 KB/s", 500_000), ("1 MB/s", 1_000_000), ("2 MB/s", 2_000_000), ("5 MB/s", 5_000_000), ("10 MB/s", 10_000_000)];
+const SPEED_LIMITS: [(&str, u32); 6] = [(mark("Unlimited"), 0), ("500 KB/s", 500_000), ("1 MB/s", 1_000_000), ("2 MB/s", 2_000_000), ("5 MB/s", 5_000_000), ("10 MB/s", 10_000_000)];
 
 /// Torrent cache size choices: label and bytes kept (0 = delete a torrent when its playback stops).
-const CACHE_SIZES: [(&str, u64); 5] = [("No cache", 0), ("2 GB", 2_000_000_000), ("5 GB", 5_000_000_000), ("10 GB", 10_000_000_000), ("Unlimited", u64::MAX)];
+const CACHE_SIZES: [(&str, u64); 5] = [(mark("No cache"), 0), ("2 GB", 2_000_000_000), ("5 GB", 5_000_000_000), ("10 GB", 10_000_000_000), (mark("Unlimited"), u64::MAX)];
 
 /// Seeding limit choices (0 = no limit of that kind): upload ratio, and seconds.
-const SEED_RATIOS: [(&str, f64); 4] = [("Off", 0.0), ("1.0", 1.0), ("2.0", 2.0), ("5.0", 5.0)];
-const SEED_TIMES: [(&str, u64); 4] = [("Off", 0), ("1 hour", 3600), ("6 hours", 21600), ("24 hours", 86400)];
+const SEED_RATIOS: [(&str, f64); 4] = [(mark("Off"), 0.0), ("1.0", 1.0), ("2.0", 2.0), ("5.0", 5.0)];
+const SEED_TIMES: [(&str, u64); 4] = [(mark("Off"), 0), (mark("1 hour"), 3600), (mark("6 hours"), 21600), (mark("24 hours"), 86400)];
 
 /// What to do once a series' episodes arrive.
 enum OnEpisodes {
@@ -107,10 +108,14 @@ enum Msg {
     NewEpisodes(u64, MetaPreview, Vec<Video>),
     /// Cache key, the scale its size was chosen for, and the decoded image (`None` on failure).
     Poster(String, f32, Option<egui::ColorImage>),
-    /// key, title, resumable source, playable URL/path, subtitle URLs, torrent id, sleep timer carried over, the `nav` it was requested at
-    Play(String, String, String, String, Subs, Option<usize>, Option<Sleep>, u64),
-    /// key, title, magnet, subtitle URLs, the media files `(index, name, size)` to choose from, the `nav` it was requested at
-    PickFile(String, String, String, Subs, Vec<MediaFile>, u64),
+    /// What to play, its playable URL/path, and its torrent's id
+    Play(Request, String, Option<usize>),
+    /// A multi-file torrent to play and the media files to choose from
+    PickFile(Request, Vec<MediaFile>),
+    /// The episode the player's window goes on to, its streams and subtitles, the series' binge group, the sleep timer.
+    NextStreams(Box<Origin>, Vec<Stream>, Subs, Option<String>, Option<Sleep>),
+    /// What to save, its magnet, the media files to choose from (none: save it as it is), and a file name for the extension.
+    PickDownloads(Download, String, Vec<MediaFile>, Option<String>),
     /// progress key, poster URL found for a Continue Watching entry
     RecentPoster(String, String),
     /// Stremio storage that was read, and what it holds.
@@ -171,9 +176,9 @@ fn same_addon(installed: &Manifest, fetched: &Manifest) -> bool {
 /// failure is "unreachable"; HTTP status and manifest parse errors mean the host answered.
 fn health_error(e: &anyhow::Error) -> String {
     match e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>()) {
-        Some(r) if r.is_timeout() => "Timed out".into(),
-        Some(_) => format!("Unreachable: {}", e.root_cause()),
-        None => format!("Error: {}", e.root_cause()),
+        Some(r) if r.is_timeout() => tr("Timed out").into(),
+        Some(_) => trf!("Unreachable: {why}", why = e.root_cause()),
+        None => trf!("Error: {e}", e = e.root_cause()),
     }
 }
 
@@ -192,14 +197,14 @@ fn card_tip(m: &MetaPreview) -> String {
 
 fn stream_row(ui: &mut egui::Ui, n: usize, s: &Stream, reserve: f32) -> egui::Response {
     let mut parts = [&s.name, &s.title, &s.description].into_iter().flatten().map(|x| flags_to_codes(x.trim())).filter(|x| !x.is_empty());
-    let head = parts.next().map_or("Stream".into(), |h| h.replace('\n', " "));
+    let head = parts.next().map_or(tr("Stream").into(), |h| h.replace('\n', " "));
     let parts: Vec<String> = parts.collect();
     // Torrent addons already describe the file (name, size) in their text; don't repeat it.
     let stem = s.hints.filename.as_deref().map(|f| f.rsplit_once('.').map_or(f, |x| x.0)).filter(|f| !f.is_empty());
     let described = stem.is_some_and(|f| parts.iter().any(|p| p.contains(&flags_to_codes(f))));
     let file = if described { String::new() } else { [s.hints.filename.clone(), s.hints.video_size.map(fmt_size)].into_iter().flatten().collect::<Vec<_>>().join("  ·  ") };
-    let external = (s.target().is_none()).then_some("Opens in your browser");
-    let not_web_ready = s.hints.not_web_ready.then_some("Not web-ready (plays directly here)");
+    let external = (s.target().is_none()).then_some(tr("Opens in your browser"));
+    let not_web_ready = s.hints.not_web_ready.then_some(tr("Not web-ready (plays directly here)"));
     let details: Vec<&str> = parts.iter().map(String::as_str).chain(Some(file.as_str()).filter(|f| !f.is_empty())).chain(not_web_ready).chain(external).collect();
     list_row(ui, n, head, details.join("\n"), reserve)
 }
@@ -212,7 +217,7 @@ fn fmt_size(b: u64) -> String {
 /// Episode row: number, title, release date.
 fn episode_row(ui: &mut egui::Ui, v: &Video, watched: bool, today: &str) -> egui::Response {
     let n = v.episode.unwrap_or(0) as usize;
-    let head = v.title.clone().unwrap_or_else(|| format!("Episode {n}"));
+    let head = v.title.clone().unwrap_or_else(|| trf!("Episode {n}", n));
     let date = episode_date(v.released.as_deref(), today);
     list_row(ui, n, if watched { format!("{head}  {}", icons::CHECK) } else { head }, date, EPISODE_BUTTON.x + 12.0)
 }
@@ -247,6 +252,8 @@ struct Playing {
     player: Player,
     /// Captured at launch so browsing another title cannot change what comes next.
     next: Option<(String, Progress)>,
+    /// `None` for what has no page: files, magnets, trailers.
+    origin: Option<Origin>,
     key: String,
     title: String,
     source: String,
@@ -266,6 +273,8 @@ struct Playing {
     poster: Option<String>,
     /// Controls stay visible until this time (seconds, egui clock).
     osd_until: f64,
+    /// The player control with the keyboard focus (none of a popover's), as of the last frame.
+    control_focus: Option<egui::Id>,
     /// Open player popover, if any.
     menu: Option<Menu>,
     /// Seek-bar position while dragging, in seconds.
@@ -449,6 +458,9 @@ struct App {
     /// (download, upload) in bytes/s; 0 is unlimited.
     torrent_limits: (u32, u32),
     torrent_seed: SeedLimit,
+    torrent_listen: Listen,
+    /// Settings > Torrents: the listen port as typed; empty is off.
+    port_entry: String,
     /// Torrent row in the manager awaiting a delete confirmation.
     confirm_delete: Option<usize>,
     /// Downloaded file in Library awaiting a delete confirmation.
@@ -466,7 +478,7 @@ struct App {
     diag_msg: Option<String>,
     /// mpv hardware decoding.
     hwdec: bool,
-    /// Picture, shaders, buffering and audio passthrough for the next video.
+    /// Picture, shaders, buffering and audio options for the next video.
     tuning: Tuning,
     /// Settings > Player: the shader path being typed.
     shader_entry: String,
@@ -484,6 +496,10 @@ struct App {
     /// Every Home row as (key, default title) in display order, hidden ones included.
     home_all: Vec<(String, String)>,
     light: bool,
+    /// Code of the UI's language; empty follows the system.
+    language: String,
+    /// The system's languages, preferred first.
+    locales: Vec<String>,
     /// Index into `ACCENTS`.
     accent: usize,
     /// Play the next episode when one ends.
@@ -493,6 +509,16 @@ struct App {
     tray_on_close: bool,
     /// Pause playback while the window is minimized or hidden.
     pause_on_minimize: bool,
+    /// Setting: the player opens in a window of its own.
+    player_window: bool,
+    /// The player is in the small window that stays on top.
+    mini: bool,
+    /// The player's own window, while open.
+    window_out: Option<PlayerWindow>,
+    /// Wakes the window that shows the player when mpv has something new.
+    waker: Waker,
+    /// eframe's GL context, which every window shares.
+    gl: Option<Arc<glow::Context>>,
     show_discover: bool,
     show_library: bool,
     show_calendar: bool,
@@ -510,8 +536,10 @@ struct App {
     seek_steps: [u32; 2],
     /// Last error, shown in a dismissible red line until cleared.
     error: Option<String>,
-    /// A multi-file torrent waiting for the user to pick a file: key, title, magnet, subtitles, files, selected index.
-    file_pick: Option<(String, String, String, Subs, Vec<MediaFile>, usize)>,
+    /// Key of the episode the player goes on to, while it is being opened. Its TV and its window wait for it.
+    handover: Option<String>,
+    /// A multi-file torrent waiting for the user to pick files.
+    file_pick: Option<FilePick>,
     /// Release page of a newer build and its download for this platform, shown until dismissed.
     update: Option<(String, Option<String>)>,
     /// A self-update is downloading and installing.
@@ -551,7 +579,7 @@ fn data_dir() -> PathBuf {
 
 /// Password field for a child-safe PIN and its button; true when pressed (or Enter) with a PIN typed.
 fn pin_row(ui: &mut egui::Ui, pin: &mut String, action: &str) -> bool {
-    field_row(ui, "Child-safe PIN", |ui, l| {
+    field_row(ui, tr("Child-safe PIN"), |ui, l| {
         let r = ui.add(egui::TextEdit::singleline(pin).password(true).desired_width(200.0)).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         (small_button(ui, action).clicked() || enter) && !pin.is_empty()
@@ -577,10 +605,13 @@ fn fill_deep_linked(sel: &mut MetaPreview, d: &Meta) {
 }
 
 impl App {
-    fn new(root: PathBuf) -> anyhow::Result<Self> {
+    fn new(root: PathBuf, locales: Vec<String>) -> anyhow::Result<Self> {
         let profile = profile::active(&root);
         let data_dir = profile::dir(&root, &profile);
         let db = Db::open(&data_dir.join("stremflix-rs.db"))?;
+        // First: loading the rest makes text already.
+        let language = settings::LANGUAGE.get(&db)?;
+        stremflix_rs::i18n::set(&language, &locales);
         let queue = download::Queue::load(&db, &data_dir)?;
         let search_history = settings::SEARCH_HISTORY.get(&db)?;
         let tab = TAB.get(&db)?;
@@ -629,6 +660,8 @@ impl App {
             proxy: [settings::PROXY[0].get(&db)?, settings::PROXY[1].get(&db)?, settings::PROXY[2].get(&db)?, settings::PROXY[3].get(&db)?],
             torrent_limits: (settings::TORRENT_DOWN_LIMIT.get(&db)?, settings::TORRENT_UP_LIMIT.get(&db)?),
             torrent_seed: SeedLimit { ratio: settings::SEED_RATIO.get(&db)?, secs: settings::SEED_SECS.get(&db)? },
+            port_entry: Some(settings::TORRENT_PORT.get(&db)?).filter(|p| *p != 0).map(|p| p.to_string()).unwrap_or_default(),
+            torrent_listen: Listen { port: settings::TORRENT_PORT.get(&db)?, forward: settings::TORRENT_FORWARD.get(&db)? },
             confirm_delete: None,
             confirm_delete_dl: None,
             confirm_uninstall: None,
@@ -647,12 +680,19 @@ impl App {
             home_titles: settings::HOME_TITLES.get(&db)?,
             home_rename: None,
             home_all: Vec::new(),
+            language,
+            locales,
             light: settings::THEME_LIGHT.get(&db)?,
             accent: accent_index(&settings::ACCENT.get(&db)?),
             autoplay_next: settings::AUTOPLAY_NEXT.get(&db)?,
             introdb: settings::INTRODB.get(&db)?,
             tray_on_close: settings::TRAY_ON_CLOSE.get(&db)?,
             pause_on_minimize: settings::PAUSE_ON_MINIMIZE.get(&db)?,
+            player_window: settings::PLAYER_WINDOW.get(&db)?,
+            mini: false,
+            window_out: None,
+            waker: Waker::default(),
+            gl: None,
             show_discover: settings::SHOW_DISCOVER.get(&db)?,
             show_library: settings::SHOW_LIBRARY.get(&db)?,
             show_calendar: settings::SHOW_CALENDAR.get(&db)?,
@@ -664,6 +704,7 @@ impl App {
             default_speed: settings::DEFAULT_SPEED.get(&db)?,
             seek_steps: [settings::SEEK_STEP.get(&db)?, settings::SEEK_STEP_SHIFT.get(&db)?],
             error: None,
+            handover: None,
             file_pick: None,
             update: None,
             installing: false,
@@ -735,7 +776,7 @@ impl App {
             Err(e) => eprintln!("database check: {e:#}"),
         }
         if app.db.begin_session().unwrap_or(false) {
-            app.notice = Some("Stremflix did not exit cleanly last time. Playback progress is saved every second.".into());
+            app.notice = Some(tr("Stremflix did not exit cleanly last time. Playback progress is saved every second.").into());
         }
         let [kind, addr, user, pass] = &app.proxy;
         match stremflix_rs::addon::proxy_url(kind, addr, user, pass) {
@@ -798,7 +839,7 @@ impl App {
                 self.build_rows(ctx);
             }
             Msg::Rated(_) => {}
-            Msg::Installed(..) if self.locked() => report(&mut self.error, "this profile is child-safe: unlock it in Settings to add addons"),
+            Msg::Installed(..) if self.locked() => report(&mut self.error, tr("this profile is child-safe: unlock it in Settings to add addons")),
             Msg::Installed(url, m, replaces) => {
                 let saved = self.db.add_addon(&url, &m);
                 if let Err(e) = &saved {
@@ -913,7 +954,7 @@ impl App {
                     Autoplay::Off => (None, None),
                     Autoplay::Only => (only_source(&streams), None),
                     Autoplay::Top(binge) => (binge.as_ref().and_then(|g| binge_source(&streams, g)).or_else(|| streams.iter().find_map(Stream::source)), None),
-                    Autoplay::Next(binge, sleep) => (binge.as_ref().and_then(|g| binge_source(&streams, g)).or_else(|| only_source(&streams)), *sleep),
+                    Autoplay::Next(binge, sleep) => (next_source(&streams, binge.as_deref()), *sleep),
                 };
                 (self.selected, self.episode) = (Some((meta, streams, subs.clone())), episode);
                 // Details may have arrived first; a deep-linked title only knew its id.
@@ -927,7 +968,11 @@ impl App {
                     self.show_streams |= self.episode.is_some();
                 } else {
                     match (src, self.play_key()) {
-                        (Some(src), Some((key, title))) => self.start_play(ctx, key, title, src, subs, sleep),
+                        (Some(source), Some((key, title))) => {
+                            let origin = self.origin(&key, &source);
+                            let nav = Some(self.begin_nav());
+                            self.start_play(ctx, Request { key, title, source, subs, sleep, origin, nav });
+                        }
                         _ => {
                             self.show_streams = true;
                             self.end_handover();
@@ -935,6 +980,7 @@ impl App {
                     }
                 }
             }
+            Msg::NextStreams(o, streams, subs, binge, sleep) => self.play_next_from(ctx, *o, streams, subs, binge, sleep),
             // A failure stays `None`, so it isn't retried and play_next fetches as before.
             Msg::Preloaded(id, found) => {
                 if let (Some((want, slot)), Some(found)) = (&mut self.preload, found)
@@ -1047,7 +1093,7 @@ impl App {
                             .map(|v| format!("S{}E{}", v.season.unwrap_or(0), v.episode.unwrap_or(0)))
                             .collect();
                         if self.notify_eps && !labels.is_empty() {
-                            let body = format!("New: {}", labels.join(", "));
+                            let body = trf!("New: {episodes}", episodes = labels.join(", "));
                             self.notice = Some(format!("{}: {}", meta.name, body));
                             os_notify(meta.name.clone(), body);
                         }
@@ -1117,9 +1163,9 @@ impl App {
                 match res {
                     Ok(()) => {
                         self.update = None;
-                        self.notice = Some("Update installed. Restart Stremflix-rs to use it.".into());
+                        self.notice = Some(tr("Update installed. Restart Stremflix-rs to use it.").into());
                     }
-                    Err(e) => self.error = Some(format!("Update failed: {e}")),
+                    Err(e) => self.error = Some(trf!("Update failed: {e}", e)),
                 }
             }
             Msg::SubSearch(key, found) => {
@@ -1131,8 +1177,8 @@ impl App {
             Msg::SubSaved(res) => {
                 if let Some(p) = &mut self.player {
                     p.search.status = match res {
-                        Ok(path) => format!("Saved {}", path.display()),
-                        Err(e) => format!("Save failed: {e}"),
+                        Ok(path) => trf!("Saved {path}", path = path.display()),
+                        Err(e) => trf!("Save failed: {e}", e),
                     };
                 }
             }
@@ -1181,17 +1227,19 @@ impl App {
                     }
                 }
             }
-            Msg::PickFile(key, title, source, subs, files, nav) => {
+            Msg::PickFile(r, files) => {
+                let wanted = self.wanted(&r);
                 self.end_handover();
-                if nav == self.nav {
-                    let first = files[0].0;
-                    self.file_pick = Some((key, title, source, subs, files, first));
+                if wanted {
+                    self.file_pick = Some(FilePick::new(self.download_of(&r.key, r.title.clone()), r.source.clone(), files, Some(r)));
                 } else {
                     self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
                 }
             }
-            Msg::Play(key, title, source, url, subs, torrent, sleep, nav) => {
-                if nav != self.nav {
+            Msg::PickDownloads(d, source, files, hint) if files.is_empty() => self.download(ctx, d, source, vec![], hint),
+            Msg::PickDownloads(d, source, files, _) => self.file_pick = Some(FilePick::new(d, source, files, None)),
+            Msg::Play(r, url, torrent) => {
+                if !self.wanted(&r) {
                     self.end_handover();
                     // A torrent resolved after the user moved on: drop it, keeping only what is playing.
                     if torrent.is_some() {
@@ -1199,8 +1247,10 @@ impl App {
                     }
                     return;
                 }
-                // Something other than the episode the TV waits for.
-                if self.cast.next.take().as_ref() != Some(&key) {
+                let asked = r.nav.is_some() && r.sleep.is_none();
+                let Request { key, title, source, subs, sleep, origin, .. } = r;
+                // Something other than the episode the player went on to.
+                if self.handover.take().as_ref() != Some(&key) {
                     self.end_handover();
                 }
                 self.end_playback();
@@ -1212,29 +1262,26 @@ impl App {
                     _ => 0.0,
                 };
                 // Poster of the opened title (the series, for an episode), else the one saved earlier for this key.
-                let poster = (self.selected.as_ref())
-                    .filter(|_| self.play_key().is_some_and(|(k, _)| k == key))
-                    .and_then(|(m, ..)| m.poster.clone())
-                    .or(prev.and_then(|p| p.poster));
-                let wake = ctx.clone();
+                let poster = origin.as_ref().and_then(|o| o.meta.poster.clone()).or(prev.and_then(|p| p.poster));
+                let wake = self.waker.callback(ctx);
                 let Some(gl_proc) = self.gl_proc.clone() else {
                     report(&mut self.error, "no OpenGL context for the player");
                     self.end_handover();
                     return;
                 };
-                let skips = (self.selected.as_ref())
-                    .and_then(|(_, streams, _)| streams.iter().find(|s| s.source().as_ref() == Some(&source)))
-                    .map(|s| s.hints.skip.clone())
-                    .unwrap_or_default();
+                let streams = origin.as_ref().map_or(&[][..], Origin::streams);
+                let skips = streams.first().map(|s| s.hints.skip.clone()).unwrap_or_default();
                 let lang = |s: &Setting<String>| s.get(&self.db).unwrap_or_default();
                 let subs_off = settings::subs_off(&self.db).unwrap_or(true);
                 let smart_subs = settings::SUB_SMART.get(&self.db).unwrap_or_default();
-                let headers = self.selected.as_ref().map(|(_, streams, _)| request_headers(streams, &source, &url)).unwrap_or_default();
-                let demuxer = self.selected.as_ref().and_then(|(_, streams, _)| own_stream(streams, &source, &url)).and_then(|s| s.hints.demuxer);
-                self.remember_episode_stream(&key, &source);
+                let headers = request_headers(streams, &source, &url);
+                let demuxer = own_stream(streams, &source, &url).and_then(|s| s.hints.demuxer);
+                if let Some(o) = &origin {
+                    self.remember_episode_stream(o);
+                }
                 let (alang, slang) = (lang(&settings::ALANG), lang(&settings::SLANG));
                 let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style, tuning: &self.tuning };
-                match Player::launch(&url, &launch, gl_proc, Box::new(move || wake.request_repaint())) {
+                match Player::launch(&url, &launch, gl_proc, wake) {
                     Ok(player) => {
                         // It goes to the TV once it is open: no sound from here until then.
                         if self.cast.session.is_some()
@@ -1242,17 +1289,20 @@ impl App {
                         {
                             report(&mut self.error, e);
                         }
-                        let wake = ctx.clone();
-                        let wake = Box::new(move || wake.request_repaint());
+                        let wake = self.waker.callback(ctx);
                         let _rt = self.rt.enter();
                         let thumbs = if torrent.is_some() {
                             self.torrent.get().and_then(|e| e.preview_source(&url)).map(|src| player::Thumbs::from_bytes(src, wake))
                         } else {
                             (!stremflix_rs::addon::is_youtube(&url)).then(|| player::Thumbs::new(&url, &headers, demuxer, wake))
                         };
-                        let next = self.next_progress(&key, poster.clone());
-                        let p = Playing { player, next, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash: None, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
+                        let p = Playing { player, next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash: None, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
+                        // The user asked for it, so its window, if already open, comes to the front.
+                        if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
+                            ctx.send_viewport_cmd_to(w.view.id(), egui::ViewportCommand::Focus);
+                        }
                         // Force a fresh render so the previous video's last frame never flashes.
                         if let Some(v) = &mut self.video {
                             v.invalidate();
@@ -1266,6 +1316,14 @@ impl App {
                 }
                 ctx.request_repaint();
             }
+        }
+    }
+
+    /// Whether nothing the user did since makes `r` obsolete.
+    fn wanted(&self, r: &Request) -> bool {
+        match r.nav {
+            Some(nav) => nav == self.nav,
+            None => self.handover.as_ref() == Some(&r.key),
         }
     }
 
@@ -1299,12 +1357,11 @@ impl App {
     }
 
     /// The next episode has no stream until the viewer starts it.
-    fn next_progress(&self, current: &str, poster: Option<String>) -> Option<(String, Progress)> {
-        let (m, ..) = self.selected.as_ref().filter(|(m, ..)| m.kind == "series")?;
-        let next = next_episode_matching(&self.episodes, key::id_of(current, &m.kind)?, |v| {
+    fn next_progress(&self, m: &MetaPreview, episodes: &[Video], current: &str, poster: Option<String>) -> Option<(String, Progress)> {
+        let next = next_episode_matching(episodes, key::id_of(current, "series")?, |v| {
             !self.watched_keys.contains(&key::item(&m.kind, &v.id))
         })?;
-        let (key, title) = Self::episode_key(m, next);
+        let (key, title) = title_key(m, Some(next));
         Some((m.id.clone(), Progress { key, title, source: String::new(), position: 0.0, duration: 0.0, poster }))
     }
 
@@ -1374,7 +1431,7 @@ impl App {
             api::Call::Search(q) => {
                 let srcs: Vec<_> = self.search_catalogs().into_iter().map(|(_, src)| src).collect();
                 if srcs.is_empty() {
-                    Err((400, "no installed addon supports search".into()))
+                    Err((400, tr("no installed addon supports search").into()))
                 } else {
                     let client = self.client.clone();
                     self.rt.spawn(async move {
@@ -1439,9 +1496,9 @@ impl App {
 
 }
 
-impl eframe::App for App {
+impl App {
     /// Runs before each `ui`, and alone while the window is hidden, so messages, tray clicks and playback keep going.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         while let Ok(msg) = self.rx.try_recv() {
             self.handle(ctx, msg);
         }
@@ -1457,12 +1514,23 @@ impl eframe::App for App {
         // Wake for the next check; with a player (or sleep timer) running, the 500 ms tick below is sooner.
         ctx.request_repaint_after(NOTIFY_EVERY.saturating_sub(self.notify_check.elapsed()));
         self.poll_player(ctx);
+        if self.player.is_some() && self.video.is_none() && let Some(gl) = &self.gl {
+            match VideoSurface::new(gl, frame) {
+                Ok(v) => self.video = Some(v),
+                Err(e) => {
+                    report(&mut self.error, e);
+                    self.gl = None; // no retry
+                }
+            }
+        }
+        self.show_player_window(ctx);
         self.auto_sync(ctx);
         self.publish_media();
+        let out = self.window_out.as_ref().map(|w| w.view.id());
         // Hidden, `ui` doesn't run and mpv's frames aren't rendered, which stalls its core: play audio only meanwhile.
         // A minimized Wayland window is no different from one minimized by hand, so it keeps its video.
         if let Some(p) = &mut self.player
-            && (self.hidden && !wayland()) != p.hidden_vid.is_some()
+            && (self.hidden && !wayland() && out.is_none()) != p.hidden_vid.is_some()
         {
             let v = p.hidden_vid.take().unwrap_or_else(|| {
                 p.hidden_vid = Some(p.player.state.tracks.iter().find(|t| t.kind == "video" && t.selected).map_or("auto".into(), |t| t.id.to_string()));
@@ -1472,7 +1540,10 @@ impl eframe::App for App {
                 report(&mut self.error, e);
             }
         }
-        let away = self.hidden || ctx.input(|i| i.viewport().minimized) == Some(true);
+        let away = match out {
+            Some(id) => ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.minimized)) == Some(true),
+            None => self.hidden || ctx.input(|i| i.viewport().minimized) == Some(true),
+        };
         if let Some(p) = &mut self.player {
             let (pause, auto) = pause_step(self.pause_on_minimize && self.cast.session.is_none(), away, p.player.state.paused, p.auto_pause);
             p.auto_pause = auto;
@@ -1487,7 +1558,7 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.poster_frame = ctx.cumulative_frame_nr();
         // Card posters sized for a lower scale (zoom, or a new monitor) are refetched sharp as they are drawn.
@@ -1525,10 +1596,10 @@ impl eframe::App for App {
             Some(t) => self.handle(&ctx, Msg::Link(t)),
             None => {}
         }
-        if self.player.is_some() {
+        if self.player.is_some() && !self.detached(&ctx) {
             // The player has its own keys; don't carry a stale focus into the first page shown after it.
             self.had_focus = false;
-            self.ui_player(ui, frame);
+            self.ui_player(ui);
             // Errors from the player's own controls (an external player that won't start) show while it plays.
             self.ui_toasts(&ctx, true);
             return;
@@ -1550,27 +1621,7 @@ impl eframe::App for App {
         let banner = self.tab == Tab::Home && (self.search_page.is_none() || self.selected.is_some()) && self.featured().is_some();
         egui::Frame::central_panel(ui.style()).inner_margin(0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            let mut chosen = None;
-            if let Some((_, title, _, _, files, sel)) = &mut self.file_pick {
-                let mut open = true;
-                egui::Window::new(format!("Choose a file: {}", sanitize_text(title, 80))).open(&mut open).collapsible(false).show(&ctx, |ui| {
-                    // Scrolls: a season pack's file list would run past the window and take Play with it.
-                    egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 160.0).max(80.0)).show(ui, |ui| {
-                        for (i, name, len) in files.iter() {
-                            ui.radio_value(sel, *i, format!("{}  ({})", sanitize_text(name, 120), fmt_size(*len)));
-                        }
-                    });
-                    if primary_button(ui, "Play").clicked() {
-                        chosen = Some(*sel);
-                    }
-                });
-                if !open {
-                    self.clear_file_pick();
-                }
-            }
-            if let (Some(idx), Some((key, title, source, subs, _, _))) = (chosen, self.file_pick.take()) {
-                self.play(&ctx, key, title, format!("{source}&so={idx}"), subs);
-            }
+            self.ui_file_pick(&ctx);
             // No shrinking: a page of narrow rows would pull the scroll bar in from the window edge.
             // Own offset per tab and for the detail and search pages, so one page's scroll never carries into another.
             let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
@@ -1595,7 +1646,7 @@ impl eframe::App for App {
         self.had_focus = ctx.memory(|m| m.focused().is_some());
     }
 
-    fn on_exit(&mut self, _gl: Option<&glow::Context>) {
+    fn on_exit(&mut self) {
         let _ = WINDOW.set(&self.db, &self.window);
         let _ = TAB.set(&self.db, &self.tab);
         self.stop_casting_on_exit();
@@ -1603,6 +1654,15 @@ impl eframe::App for App {
         self.sync_before_exit();
         let _ = self.db.end_session();
     }
+}
+
+/// Smallest size of the main window and the player's own.
+const MIN_WINDOW: [f32; 2] = [560.0, 420.0];
+
+/// The icon of every window.
+fn app_icon() -> Arc<egui::IconData> {
+    static ICON: std::sync::LazyLock<Arc<egui::IconData>> = std::sync::LazyLock::new(|| Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon is a valid PNG")));
+    ICON.clone()
 }
 
 fn main() -> eframe::Result {
@@ -1624,7 +1684,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     stremflix_rs::diag::init(&dir);
-    let mut app = App::new(dir.clone()).expect("failed to initialise app data");
+    let mut app = App::new(dir.clone(), sys_locale::get_locales().collect()).expect("failed to initialise app data");
     let ctx_cell: Arc<std::sync::OnceLock<egui::Context>> = Default::default();
     let sink = {
         let (tx, cell) = (app.tx.clone(), ctx_cell.clone());
@@ -1660,14 +1720,14 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     std::thread::spawn(instance::register_scheme);
     app.window = WINDOW.get(&app.db).unwrap_or_default();
-    let mut vp = egui::ViewportBuilder::default().with_inner_size(app.window.size).with_min_inner_size([560.0, 420.0]).with_maximized(app.window.maximized);
+    let mut vp = egui::ViewportBuilder::default().with_inner_size(app.window.size).with_min_inner_size(MIN_WINDOW).with_maximized(app.window.maximized);
     if let Some(p) = app.window.pos {
         vp = vp.with_position(p);
     }
     let opts = eframe::NativeOptions {
         viewport: vp
             .with_title("Stremflix-rs")
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon is a valid PNG")),
+            .with_icon(app_icon()),
         ..Default::default()
     };
     let creator: eframe::AppCreator = Box::new(move |cc| {
@@ -1675,6 +1735,7 @@ fn main() -> eframe::Result {
         apply_theme(&cc.egui_ctx, app.light, ACCENTS[app.accent].1);
         cc.egui_ctx.set_zoom_factor(app.ui_scale);
         app.gl_proc = cc.get_proc_address.clone();
+        app.gl = cc.gl.clone();
         app.media = media_controls(cc, app.tx.clone());
         app.build_rows(&cc.egui_ctx);
         app.fetch_recent_posters(&cc.egui_ctx);
@@ -1710,7 +1771,7 @@ fn main() -> eframe::Result {
             });
         }
         let _ = ctx_cell.set(cc.egui_ctx.clone());
-        Ok(Box::new(app))
+        Ok(Box::new(Shell::new(app)))
     });
     #[cfg(not(target_os = "macos"))]
     return eframe::run_native("Stremflix-rs", opts, creator);
@@ -1819,8 +1880,12 @@ mod tests {
 
     fn test_app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
-        let app = App::new(dir.path().into()).unwrap();
+        let app = App::new(dir.path().into(), vec![]).unwrap();
         (dir, app)
+    }
+
+    fn request(key: &str, source: &str, nav: u64) -> Request {
+        Request { key: key.into(), title: key.into(), source: source.into(), subs: vec![], sleep: None, origin: None, nav: Some(nav) }
     }
 
     /// One frame of the header and search palette with `events` as input.
@@ -1905,13 +1970,13 @@ mod tests {
         settings::SHOW_DISCOVER.set(&app.db, &false).unwrap();
         settings::SHOW_CALENDAR.set(&app.db, &false).unwrap();
         drop(app);
-        let mut app = App::new(dir.path().into()).unwrap();
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
         assert_eq!(tabs(&mut app), [true, false, true]);
         assert!(!calendar(&mut app));
 
         settings::SHOW_LIBRARY.set(&app.db, &false).unwrap();
         drop(app);
-        let mut app = App::new(dir.path().into()).unwrap();
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
         assert_eq!(tabs(&mut app), [true, false, false]);
         // A crash can leave a since hidden tab saved as the last one.
         for tab in [Tab::Discover, Tab::Library] {
@@ -2025,7 +2090,7 @@ mod tests {
         assert_eq!(app.rows[0].title, "Date night");
         assert!(app.home_rename.is_none() && app.error.is_none());
         drop(app);
-        let mut app = App::new(dir.path().into()).unwrap();
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
         app.build_rows(&ctx);
         assert_eq!(app.rows[0].title, "Date night");
         click_on(&mut app, &ctx, App::ui_settings, "Reset");
@@ -2158,7 +2223,7 @@ mod tests {
         app.handle(&ctx, Msg::Episodes(meta.clone(), series(), app.nav));
         let mut first = Progress { key: "series:a".into(), title: "E8".into(), source: "https://x.example/a".into(), position: 40.0, duration: 100.0, poster: None };
         app.set_watched("series:seen", true);
-        let queued = app.next_progress(&first.key, None);
+        let queued = app.next_progress(&meta, &app.episodes, &first.key, None);
         app.record_progress(first.clone(), queued.clone());
         app.handle(&ctx, Msg::Streams(MetaPreview::default(), None, vec![], vec![], Autoplay::Off, app.nav));
         first.position = 90.0;
@@ -2172,7 +2237,7 @@ mod tests {
         assert_eq!(next.position, 0.0);
         app.resume(&ctx, next.clone());
         assert!(matches!(&app.pending, Some((id, _)) if id == "tt1"));
-        app.handle(&ctx, Msg::Episodes(meta, series(), app.nav));
+        app.handle(&ctx, Msg::Episodes(meta.clone(), series(), app.nav));
         let stream = Stream { url: Some("https://x.example/b".into()), ..Default::default() };
         loop {
             match app.rx.recv_timeout(Duration::from_secs(3)).unwrap() {
@@ -2185,14 +2250,14 @@ mod tests {
                 _ => panic!("expected a fresh stream lookup"),
             }
         }
-        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(k, _, src, ..) if k == "series:b" && src == "https://x.example/b")));
+        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.key == "series:b" && r.source == "https://x.example/b")));
 
         let started = Progress { position: 20.0, duration: 100.0, source: "https://x.example/b".into(), ..next };
         app.record_progress(started.clone(), None);
         app.record_progress(Progress { position: 10.0, ..first.clone() }, queued.clone());
         app.record_progress(first, queued);
         assert_eq!(app.recent, [started.clone()], "rewatching must preserve the next episode's position");
-        let finale = app.next_progress(&started.key, None);
+        let finale = app.next_progress(&meta, &app.episodes, &started.key, None);
         app.record_progress(Progress { position: 100.0, ..started }, finale);
         assert!(app.recent.is_empty(), "the finale ends the series");
     }
@@ -2212,7 +2277,7 @@ mod tests {
         assert_eq!(app.play_key().map(|(k, _)| k).as_deref(), Some("series:tt1:1:1"));
         assert_eq!(next_episode(&app.episodes, "tt1:1:1").map(|v| v.id.as_str()), Some("tt1:1:2"));
         // Its saved stream plays (the meta request's own reply may be queued too).
-        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(k, _, src, ..) if k == "series:tt1:1:1" && src == "https://x.example/1")));
+        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.key == "series:tt1:1:1" && r.source == "https://x.example/1")));
     }
 
     #[test]
@@ -2227,7 +2292,7 @@ mod tests {
         assert!(matches!(&app.pending, Some((id, OnEpisodes::Resume(r))) if id == "tt1" && *r == p));
         app.handle(&ctx, Msg::NoEpisodes("tt1".into(), "no episodes for E1".into(), app.nav));
         assert!(app.pending.is_none() && app.error.is_none(), "{:?}", app.error);
-        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(k, ..) if k == "series:tt1:1:1")));
+        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.key == "series:tt1:1:1")));
         // A stale failure leaves the current request alone; opening a series page that fails still reports the error.
         app.pending = Some(("tt3".into(), OnEpisodes::Next));
         app.handle(&ctx, Msg::NoEpisodes("tt3".into(), "no episodes for old".into(), app.nav - 1));
@@ -2244,7 +2309,7 @@ mod tests {
         let ends = [
             Msg::Error("boom".into()),
             Msg::Streams(m.clone(), None, vec![], vec![], Autoplay::Next(None, None), 0),
-            Msg::PickFile("k".into(), "t".into(), "magnet:x".into(), vec![], vec![(0, "a.mkv".into(), 1)], 0),
+            Msg::PickFile(request("k", "magnet:x", 0), vec![(0, "a.mkv".into(), 1)]),
         ];
         for (i, msg) in ends.into_iter().enumerate() {
             let nobody = stremflix_rs::cast::Device { id: "x".into(), name: "x".into(), addr: ([127, 0, 0, 1], 9).into(), kind: stremflix_rs::cast::Kind::Chromecast };
@@ -2259,6 +2324,29 @@ mod tests {
     }
 
     #[test]
+    fn the_next_episode_plays_while_another_title_is_browsed() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let series = stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"s","type":"series","name":"S","videos":[{"id":"s:1:1","season":1,"episode":1},{"id":"s:1:2","season":1,"episode":2}]}}"#).unwrap().videos;
+        let second = Origin { meta: MetaPreview { id: "s".into(), kind: "series".into(), name: "S".into(), ..Default::default() }, episode: Some(series[1].clone()), episodes: series, ..Default::default() };
+        let one = Stream { url: Some("https://x.example/2".into()), ..Default::default() };
+        let played = |app: &mut App| app.rx.try_iter().find_map(|m| if let Msg::Play(r, ..) = m { Some(r) } else { None });
+        app.handover = Some(second.key().0);
+        app.begin_nav();
+        let nav = app.nav;
+        app.play_next_from(&ctx, second.clone(), vec![one.clone()], vec![], None, None);
+        let r = played(&mut app).expect("the next episode is asked for");
+        assert_eq!((r.key.as_str(), app.nav), ("series:s:1:2", nav), "the browsed page stays");
+        app.begin_nav();
+        assert!(app.wanted(&r), "browsing on doesn't drop it");
+        // The player's window closed: nothing plays any more.
+        app.handover = None;
+        assert!(!app.wanted(&r));
+        app.play_next_from(&ctx, second, vec![one], vec![], None, None);
+        assert!(played(&mut app).is_none());
+    }
+
+    #[test]
     fn stale_replies_are_dropped() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
@@ -2269,7 +2357,7 @@ mod tests {
         let series = stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"s","type":"series","name":"S","videos":[{"id":"s:1:1","season":1,"episode":1}]}}"#).unwrap();
         app.handle(&ctx, Msg::Episodes(MetaPreview { kind: "series".into(), ..m("s") }, series, 1));
         assert!(app.selected.is_none() && app.episodes.is_empty());
-        app.handle(&ctx, Msg::Play("movie:a".into(), "a".into(), "https://x.example/a".into(), "https://x.example/a".into(), vec![], None, None, 1));
+        app.handle(&ctx, Msg::Play(request("movie:a", "https://x.example/a", 1), "https://x.example/a".into(), None));
         assert!(app.player.is_none());
         app.handle(&ctx, Msg::Streams(m("b"), None, vec![], vec![], Autoplay::Off, 2));
         assert_eq!(app.selected.as_ref().map(|(m, ..)| m.id.as_str()), Some("b"), "current reply applies");
@@ -2345,13 +2433,13 @@ mod tests {
         let plain = Stream { url: Some("https://x.example/b".into()), ..Default::default() };
         app.episode = Some(v);
         app.selected = Some((m.clone(), vec![hd, plain], vec![]));
-        app.remember_episode_stream("series:s:1:1", "https://x.example/a");
+        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/a").unwrap());
         assert_eq!(app.saved_binge(&m).as_deref(), Some("hd"));
         app.selected = Some((m.clone(), vec![], vec![]));
-        app.remember_episode_stream("series:s:1:1", "https://x.example/a");
+        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/a").unwrap());
         assert_eq!(app.saved_binge(&m).as_deref(), Some("hd"), "resume has no stream list");
         app.selected.as_mut().unwrap().1 = vec![Stream { url: Some("https://x.example/b".into()), ..Default::default() }];
-        app.remember_episode_stream("series:s:1:1", "https://x.example/b");
+        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/b").unwrap());
         assert_eq!(app.saved_binge(&m), None, "a known stream without a group clears it");
     }
 
@@ -2362,7 +2450,7 @@ mod tests {
         let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
         let one = Stream { url: Some("https://x.example/a".into()), ..Default::default() };
         let sleep = (Instant::now() + Duration::from_secs(600), 30);
-        let played = |app: &mut App| app.rx.try_iter().find_map(|m| if let Msg::Play(.., s, _) = m { Some(s) } else { None });
+        let played = |app: &mut App| app.rx.try_iter().find_map(|m| if let Msg::Play(r, ..) = m { Some(r.sleep) } else { None });
         // The next episode's play request carries the timer; a stream picked any other way doesn't.
         app.nav = 3;
         app.handle(&ctx, Msg::Streams(m.clone(), None, vec![one.clone()], vec![], Autoplay::Next(None, Some(sleep)), 3));
@@ -2665,7 +2753,7 @@ mod tests {
     fn child_safe_profile_hides_adult_addons_and_refuses_new_ones() {
         let dir = tempfile::tempdir().unwrap();
         profile::switch(dir.path(), "Kids").unwrap();
-        let mut app = App::new(dir.path().into()).unwrap();
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
         assert_eq!(app.data_dir, dir.path().join("profiles").join("Kids"));
         let ctx = egui::Context::default();
         let m = |hints: &str| stremflix_rs::addon::parse_manifest(format!(r#"{{"id":"a","version":"1","name":"A","resources":["stream"],"types":["movie"]{hints}}}"#).as_bytes()).unwrap();
@@ -2683,13 +2771,13 @@ mod tests {
         assert_eq!((urls(&app), app.db.addons().unwrap().len()), (vec![u("ok")], 2), "nothing installed while locked");
         // The lock is the profile's own and survives a restart; the default profile has neither it nor the addons.
         drop(app);
-        let mut app = App::new(dir.path().into()).unwrap();
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
         assert!(app.locked() && urls(&app) == [u("ok")]);
         app.set_child_pin(&ctx, String::new());
         assert_eq!(urls(&app), [u("ok"), u("adult")]);
         drop(app);
         profile::switch(dir.path(), "").unwrap();
-        let app = App::new(dir.path().into()).unwrap();
+        let app = App::new(dir.path().into(), vec![]).unwrap();
         assert!(!app.locked() && app.addons.is_empty());
     }
 

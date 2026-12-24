@@ -5,7 +5,8 @@
 //! mpv's JSON IPC server stays on at [`ipc_socket_path`] so tools can query player state.
 
 use crate::addon::{Skip, SkipKind};
-use crate::lang;
+use crate::i18n::mark;
+use crate::{lang, trf};
 use anyhow::{Result, bail};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 mod thumb_stream;
 mod tuning;
-pub use tuning::{BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, shader_path};
+pub use tuning::{BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, shader_path};
 pub use thumb_stream::ByteSource;
 
 #[repr(C)]
@@ -150,7 +151,7 @@ const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
 
 /// Observed properties, in `reply_userdata` order.
-const PROPS: [(&str, c_int); 21] = [
+const PROPS: [(&str, c_int); 22] = [
     ("time-pos", FORMAT_DOUBLE),
     ("duration", FORMAT_DOUBLE),
     ("pause", FORMAT_FLAG),
@@ -172,6 +173,7 @@ const PROPS: [(&str, c_int); 21] = [
     ("chapter-list", FORMAT_STRING),
     ("eof-reached", FORMAT_FLAG),
     ("file-format", FORMAT_STRING),
+    ("audio-device-list", FORMAT_STRING),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -216,6 +218,8 @@ pub struct State {
     pub hwdec: String,
     pub dropped: [usize; 2],
     pub cache: f64,
+    /// Sound outputs as (mpv's name, description); the first is mpv's automatic choice.
+    pub audio_devices: Vec<(String, String)>,
     /// Set when the file failed to open/play.
     pub error: Option<String>,
 }
@@ -254,7 +258,7 @@ pub const VOLUME_MAX: f64 = 130.0;
 pub const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 /// Aspect-ratio overrides: label and mpv `video-aspect-override` value (`no` keeps the file's own).
-pub const ASPECTS: [(&str, &str); 5] = [("Auto", "no"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9"), ("1:1", "1:1")];
+pub const ASPECTS: [(&str, &str); 5] = [(mark("Auto"), "no"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9"), ("1:1", "1:1")];
 
 /// Zoom range in tenths of mpv's log2 `video-zoom` (-1 halves, +1 doubles the picture).
 pub const ZOOM_RANGE: std::ops::RangeInclusive<i32> = -10..=10;
@@ -271,10 +275,10 @@ pub fn hwdec_value(on: bool) -> &'static str {
 }
 
 /// Preset text colors: label and mpv `sub-color` value.
-pub const SUB_COLORS: [(&str, &str); 4] = [("White", "#FFFFFF"), ("Yellow", "#FFFF00"), ("Green", "#00FF00"), ("Cyan", "#00FFFF")];
+pub const SUB_COLORS: [(&str, &str); 4] = [(mark("White"), "#FFFFFF"), (mark("Yellow"), "#FFFF00"), (mark("Green"), "#00FF00"), (mark("Cyan"), "#00FFFF")];
 
 /// Preset outline colors: label and mpv `sub-border-color` value.
-pub const SUB_OUTLINES: [(&str, &str); 4] = [("Black", "#000000"), ("White", "#FFFFFF"), ("Blue", "#0000FF"), ("Red", "#FF0000")];
+pub const SUB_OUTLINES: [(&str, &str); 4] = [(mark("Black"), "#000000"), (mark("White"), "#FFFFFF"), (mark("Blue"), "#0000FF"), (mark("Red"), "#FF0000")];
 
 impl Default for SubStyle {
     fn default() -> Self {
@@ -387,6 +391,8 @@ pub struct Player {
     /// Subtitles off (last choice was "Off").
     subs_off: Cell<bool>,
     smart: SmartSubs,
+    /// Output device asked for; empty for the default.
+    audio_device: String,
     alive: bool,
     /// Why yt-dlp failed, from mpv's `ytdl_hook` log; mpv itself then reports only "unrecognized file format".
     ytdl_error: Option<String>,
@@ -394,6 +400,9 @@ pub struct Player {
     pub done: Vec<(Asked, Result<(), String>)>,
     pub state: State,
 }
+
+/// mpv's name for whichever output the system prefers.
+pub const AUTO_DEVICE: &str = "auto";
 
 /// Documented socket path so external tools can query player state. A custom `STREMFLIX_RS_DATA` gets its own
 /// (`<data>/mpv.sock`, pipe `stremflix-rs-mpv-<data path>`), so two instances never delete each other's socket.
@@ -555,7 +564,7 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
             let label = match (title, lang) {
                 (Some(t), Some(l)) => format!("{t} ({l})"),
                 (Some(x), None) | (None, Some(x)) => x.to_owned(),
-                (None, None) => format!("Track {id}"),
+                (None, None) => trf!("Track {id}", id),
             };
             Some(Track { id, kind, label, lang: lang.map(str::to_owned), selected: t["selected"].as_bool().unwrap_or(false), forced: t["forced"].as_bool().unwrap_or(false), external: t["external-filename"].as_str().map(str::to_owned) })
         })
@@ -566,6 +575,17 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
 pub fn parse_chapters(json: &str) -> Vec<(f64, String)> {
     let Ok(serde_json::Value::Array(list)) = serde_json::from_str(json) else { return Vec::new() };
     list.iter().filter_map(|c| Some((c["time"].as_f64().filter(|t| t.is_finite())?, c["title"].as_str().unwrap_or_default().to_owned()))).collect()
+}
+
+/// mpv's `audio-device-list` JSON as (name, description); unknown shapes yield an empty list.
+fn parse_audio_devices(json: &str) -> Vec<(String, String)> {
+    let Ok(serde_json::Value::Array(list)) = serde_json::from_str(json) else { return Vec::new() };
+    list.iter()
+        .filter_map(|d| {
+            let name = d["name"].as_str()?;
+            Some((name.to_owned(), d["description"].as_str().filter(|s| !s.is_empty()).unwrap_or(name).to_owned()))
+        })
+        .collect()
 }
 
 /// Skip kind a chapter title names: whole words (a trailing number is ignored), so "OP1" and "Opening" are
@@ -954,7 +974,7 @@ impl Player {
         if mpv.is_null() {
             bail!("failed to create mpv instance");
         }
-        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), source: source.to_string(), loaded: false, subs_opening: 0, subs_opened: 0, suspended: None, reselect: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
+        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), audio_device: o.tuning.audio_device.clone(), source: source.to_string(), loaded: false, subs_opening: 0, subs_opened: 0, suspended: None, reselect: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
         let socket = ipc_socket_path();
         let _ = std::fs::remove_file(&socket);
         let mut opts: Vec<(String, String)> = [
@@ -1033,6 +1053,18 @@ impl Player {
             }
         }
         command_on(self.mpv, 0, args)
+    }
+
+    /// Plays through output `name` (from [`State::audio_devices`]); empty is the system's default.
+    pub fn set_audio_device(&mut self, name: &str) -> Result<()> {
+        self.audio_device = name.into();
+        self.command(&["set", "audio-device", if name.is_empty() { AUTO_DEVICE } else { name }])
+    }
+
+    /// An unplugged device would leave the video silent: play through the default one until it is picked again.
+    fn check_audio_device(&mut self) -> Result<()> {
+        let known = self.audio_device.is_empty() || self.state.audio_devices.iter().any(|(n, _)| *n == self.audio_device);
+        if known || self.state.audio_devices.is_empty() { Ok(()) } else { self.set_audio_device("") }
     }
 
     /// The selected subtitles are hidden because the audio is in their language.
@@ -1227,6 +1259,12 @@ impl Player {
                 18 => s.chapters = parse_chapters(&CStr::from_ptr(*(p.data as *const *const c_char)).to_string_lossy()),
                 19 => s.eof = flag(),
                 20 => s.format = CStr::from_ptr(*(p.data as *const *const c_char)).to_string_lossy().into_owned(),
+                21 => {
+                    s.audio_devices = parse_audio_devices(&CStr::from_ptr(*(p.data as *const *const c_char)).to_string_lossy());
+                    if let Err(e) = self.check_audio_device() {
+                        crate::elog!("mpv audio-device: {e:#}");
+                    }
+                }
                 _ => {}
             }
         }
@@ -1331,6 +1369,13 @@ mod tests {
         assert_eq!(sk, [Skip { kind: SkipKind::Recap, start: 0.0, end: 30.5 }, Skip { kind: SkipKind::Intro, start: 30.5, end: 120.0 }, Skip { kind: SkipKind::Credits, start: 1300.0, end: 1400.0 }]);
         assert!(chapter_skips(&ch, 0.0).len() == 2, "last chapter needs a duration");
         assert!(parse_chapters("junk").is_empty());
+    }
+
+    #[test]
+    fn audio_devices_parse_with_a_name_to_show() {
+        let got = parse_audio_devices(r#"[{"name":"auto","description":"Autoselect device"},{"name":"alsa/hdmi"},{"description":"no name"},{"name":"x","description":""}]"#);
+        assert_eq!(got, [("auto", "Autoselect device"), ("alsa/hdmi", "alsa/hdmi"), ("x", "x")].map(|(a, b)| (a.to_string(), b.to_string())));
+        assert!(parse_audio_devices("junk").is_empty());
     }
 
     #[test]

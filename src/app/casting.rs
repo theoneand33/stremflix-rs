@@ -14,8 +14,6 @@ pub(crate) struct Casting {
     pub(crate) searching: bool,
     /// Outlives a player: the next episode goes to the same TV.
     pub(crate) session: Option<Session>,
-    /// Key of that episode, while it is being opened.
-    pub(crate) next: Option<String>,
 }
 
 impl Casting {
@@ -101,7 +99,7 @@ impl Playing {
         let sub = st.tracks.iter().find(|t| t.kind == "sub" && t.selected).filter(|_| !self.player.subs_hidden());
         item.subtitle = sub.and_then(|t| Some(Subtitle { source: t.external.clone()?, lang: t.lang.clone().unwrap_or_default(), delay: sub_delay }));
         let inside = sub.is_some() && item.subtitle.is_none();
-        Ok((item, inside.then_some("Subtitles inside the video file aren't sent to the TV")))
+        Ok((item, inside.then_some(tr("Subtitles inside the video file aren't sent to the TV"))))
     }
 }
 
@@ -166,9 +164,10 @@ impl App {
         }
     }
 
-    /// The session is kept from one episode to the next. Without a player it has nothing to play and no controls,
-    /// so every way of not getting to the next episode ends it.
+    /// The session and the player's window are kept from one episode to the next. Without a player they have nothing
+    /// to play and no controls, so every way of not getting to the next episode ends them.
     pub(crate) fn end_handover(&mut self) {
+        self.handover = None;
         if self.player.is_none() {
             self.stop_casting();
         }
@@ -216,7 +215,7 @@ impl App {
         if let Phase::Closed(why) = status.phase {
             match why {
                 Some(e) => report(&mut self.error, e),
-                None => self.notice = Some(format!("{} stopped playing", tv.device.name)),
+                None => self.notice = Some(trf!("{tv} stopped playing", tv = tv.device.name)),
             }
             self.stop_casting();
         }

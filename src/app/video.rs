@@ -1,6 +1,6 @@
 //! The framebuffer libmpv renders into, shown as an egui texture.
 
-use eframe::egui;
+use eframe::egui::{self, Color32, pos2, vec2};
 use eframe::glow::{self, HasContext};
 use stremflix_rs::player::Player;
 
@@ -14,7 +14,7 @@ pub(crate) struct VideoSurface {
 
 impl VideoSurface {
     pub(crate) fn new(gl: &glow::Context, frame: &mut eframe::Frame) -> Result<Self, String> {
-        // SAFETY: called from `ui` with eframe's GL context current.
+        // SAFETY: called from `logic` with eframe's GL context current.
         unsafe {
             match (gl.create_framebuffer(), gl.create_texture()) {
                 (Ok(fbo), Ok(tex)) => Ok(Self { fbo, tex, id: frame.register_native_glow_texture(tex), size: [0, 0] }),
@@ -28,10 +28,26 @@ impl VideoSurface {
         self.size = [0, 0];
     }
 
+    /// Draws the video in `rect`, letterboxed or (`fill`) cropped; false while there is no picture yet.
+    /// mpv renders on the GPU into our framebuffer at on-screen pixel size.
+    pub(crate) fn show(&mut self, gl: &glow::Context, ui: &egui::Ui, rect: egui::Rect, player: &mut Player, fill: bool) -> bool {
+        let [vw, vh] = player.state.video;
+        if vw == 0 || vh == 0 {
+            return false;
+        }
+        let fit = (rect.width() / vw as f32).min(rect.height() / vh as f32);
+        // Fill renders into the whole window so panscan has something to crop.
+        let vrect = if fill { rect } else { egui::Rect::from_center_size(rect.center(), vec2(vw as f32, vh as f32) * fit) };
+        let px = vrect.size() * ui.ctx().pixels_per_point();
+        let id = self.render(gl, player, [(px.x as usize).max(1), (px.y as usize).max(1)]);
+        ui.painter().image(id, vrect, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        true
+    }
+
     /// Renders `player`'s frame at `size` pixels and leaves the GL state as egui's painter expects; the texture to draw.
-    pub(crate) fn render(&mut self, gl: &glow::Context, player: &mut Player, size: [usize; 2]) -> egui::TextureId {
+    fn render(&mut self, gl: &glow::Context, player: &mut Player, size: [usize; 2]) -> egui::TextureId {
         let resized = self.size != size;
-        // SAFETY: called from `ui` with eframe's GL context current; the framebuffer and texture are ours.
+        // SAFETY: called while drawing a window, with eframe's GL context (shared by all of them) current; the framebuffer and texture are ours.
         unsafe {
             if resized {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
