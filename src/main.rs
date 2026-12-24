@@ -847,6 +847,7 @@ impl App {
                 if self.awaits(&key) {
                     report(&mut self.error, e);
                     self.end_handover();
+                    self.show_main_for_player(ctx);
                 }
             }
             // A resume still plays its saved stream, only without the next episode to autoplay.
@@ -1261,8 +1262,7 @@ impl App {
                 let wanted = self.wanted(&r);
                 if wanted && r.nav.is_none() {
                     self.end_handover();
-                    // The player's window closes; the choice is in the main one, which may be minimized or in the tray.
-                    self.show_window(ctx, true);
+                    self.show_main_for_player(ctx);
                 } else {
                     self.end_page_handover();
                 }
@@ -1365,6 +1365,7 @@ impl App {
                     }
                     Err(e) => {
                         report(&mut self.error, e);
+                        self.show_main_for_player(ctx);
                         self.end_handover();
                         self.release_torrents(None);
                     }
@@ -1730,6 +1731,7 @@ impl App {
     fn on_exit(&mut self) {
         let _ = WINDOW.set(&self.db, &self.window);
         let _ = TAB.set(&self.db, &self.tab);
+        self.save_player_window();
         self.stop_casting_on_exit();
         self.stop_player();
         self.sync_before_exit();

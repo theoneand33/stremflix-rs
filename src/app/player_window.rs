@@ -140,8 +140,8 @@ impl App {
     pub(crate) fn show_player_window(&mut self, ctx: &egui::Context) {
         let view = self.view(ctx);
         let wanted = view != View::Main && (self.player.is_some() || self.handover.is_some());
-        if let Some(w) = self.window_out.take_if(|w| !wanted || w.view != view) {
-            let _ = w.view.geo().set(&self.db, &w.now);
+        if self.window_out.as_ref().is_some_and(|w| !wanted || w.view != view) {
+            self.save_player_window();
         }
         self.waker.aim(if wanted { view.id() } else { ViewportId::ROOT });
         if !wanted {
@@ -176,6 +176,21 @@ impl App {
         // Closed while minimized, so its own pass, which would see it, doesn't run.
         if info.is_some_and(|i| i.close_requested()) {
             self.stop_player();
+        }
+    }
+
+    /// The player's window closes because of an error or a choice, which only the main window shows: bring that one up,
+    /// as it may be minimized or in the tray.
+    pub(crate) fn show_main_for_player(&mut self, ctx: &egui::Context) {
+        if self.detached(ctx) {
+            self.show_window(ctx, true);
+        }
+    }
+
+    /// Forget the player's window, keeping its size and place for the next time.
+    pub(crate) fn save_player_window(&mut self) {
+        if let Some(w) = self.window_out.take() {
+            let _ = w.view.geo().set(&self.db, &w.now);
         }
     }
 
