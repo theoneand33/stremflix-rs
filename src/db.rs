@@ -72,6 +72,8 @@ pub type Marks = HashMap<String, Option<i64>>;
 
 pub struct Db {
     conn: Connection,
+    /// Exists while a session is live; see [`Db::begin_session`].
+    running: PathBuf,
     /// See [`Db::take_changed`].
     changed: Cell<bool>,
 }
@@ -219,7 +221,7 @@ impl Db {
                 conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col}"), [])?;
             }
         }
-        Ok(Self { conn, changed: Cell::new(false) })
+        Ok(Self { conn, running: path.with_file_name("running"), changed: Cell::new(false) })
     }
 
     /// Whether the user changed anything a Stremio account holds (addons, library, progress, watched) since the last call.
@@ -762,14 +764,15 @@ impl Db {
     }
 
     /// Mark this run as live; true if the previous run never cleared the mark (crash, kill, power loss).
+    /// The mark is a file next to the database: a row would be the first write after a start, which waits for the disk (7-25 ms on an SSD).
     pub fn begin_session(&self) -> Result<bool> {
-        let crashed = self.setting("running")?.is_some();
-        self.set_setting("running", "1")?;
+        let crashed = self.running.try_exists()?;
+        std::fs::write(&self.running, "")?;
         Ok(crashed)
     }
 
     pub fn end_session(&self) -> Result<()> {
-        self.remove_setting("running")
+        Ok(std::fs::remove_file(&self.running)?)
     }
 
     /// `PRAGMA quick_check`: None when the database is intact, else the first problem it reports.

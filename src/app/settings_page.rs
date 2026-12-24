@@ -410,10 +410,13 @@ impl App {
                 }
             });
         }
-        for (label, setting, val, choices) in [(tr("Buffer size"), &settings::BUFFER, &mut self.tuning.buffer, &BUFFER_SIZES[..]), (tr("Read ahead"), &settings::READ_AHEAD, &mut self.tuning.read_ahead, &READ_AHEADS[..])] {
-            if combo_row(ui, label, val, &tr_choices(choices)) {
-                save.push(setting.entry(val));
-            }
+        if combo_row(ui, tr("Buffer size"), &mut self.tuning.buffer, &tr_choices(&BUFFER_SIZES)) {
+            save.push(settings::BUFFER.entry(&self.tuning.buffer));
+        }
+        let mut read_ahead = self.tuning.read_ahead();
+        if combo_row(ui, tr("Read ahead"), &mut read_ahead, &tr_choices(&READ_AHEADS)) {
+            self.tuning.read_ahead = Some(read_ahead);
+            save.push(settings::READ_AHEAD.entry(&self.tuning.read_ahead));
         }
         caption(ui, tr("How much of a stream to load ahead of playback, in memory. Loading stops at whichever limit comes first."));
         if combo_row(ui, tr("Audio passthrough"), &mut self.tuning.passthrough, &PASSTHROUGHS.map(|(label, v)| (tr(label), v.to_string()))) {

@@ -6,7 +6,8 @@ use std::cell::Cell;
 /// Poster cache limits; the least recently drawn go first once either is passed.
 pub(crate) const POSTER_CACHE: usize = 1500;
 
-pub(crate) const POSTER_BYTES: usize = 384 << 20;
+/// A screenful takes 15 MB, or 40 MB at 4K; what goes comes back from the disk cache.
+pub(crate) const POSTER_BYTES: usize = 64 << 20;
 
 /// Cache key prefix of a poster shrunk to card size; other keys are plain URLs, kept at full size.
 pub(crate) const CARD_KEY: &str = "card:";
@@ -57,8 +58,12 @@ pub(crate) fn decode_poster(body: &[u8], target: Option<[u32; 2]>) -> anyhow::Re
             img = img.resize_exact(size(img.width()), size(img.height()), image::imageops::FilterType::CatmullRom);
         }
     }
-    let rgba = img.to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    let size = [img.width() as usize, img.height() as usize];
+    Ok(match img {
+        // Nearly every poster: no RGBA copy in between.
+        image::DynamicImage::ImageRgb8(rgb) => egui::ColorImage::from_rgb(size, rgb.as_raw()),
+        img => egui::ColorImage::from_rgba_unmultiplied(size, img.into_rgba8().as_raw()),
+    })
 }
 
 /// Cover-fit UVs: crop an image of `size` to `rect`'s aspect ratio, centered.

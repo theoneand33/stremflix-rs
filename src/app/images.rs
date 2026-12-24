@@ -13,18 +13,49 @@ impl App {
         let old = self.posters.remove(&key);
         let (tex, bytes) = old.map_or((None, 0), |p| (p.tex, p.bytes));
         self.posters.insert(key.clone(), Poster { tex, failed: false, bytes, loading: true, asked: ppp, used: Cell::new(self.poster_frame) });
-        let (client, slots) = (self.client.clone(), self.poster_slots.clone());
+        let (client, slots, disk) = (self.client.clone(), self.poster_slots.clone(), self.images.clone());
         let px = |side: f32| (side * GROW * ppp).ceil() as u32;
         let target = key.starts_with(CARD_KEY).then(|| [px(CARD.x), px(CARD.y)]);
         self.spawn(ctx, async move {
             let image = async {
-                let body = client.poster(key.strip_prefix(CARD_KEY).unwrap_or(&key)).await?;
-                let _slot = slots.acquire_owned().await?;
-                tokio::task::spawn_blocking(move || decode_poster(&body, target)).await?
+                let url = key.strip_prefix(CARD_KEY).unwrap_or(&key).to_owned();
+                // One of the few slots covers a disk read or write and its decode, but not the wait for the network.
+                let stored = {
+                    let (_slot, disk, url) = (slots.acquire().await?, disk.clone(), url.clone());
+                    tokio::task::spawn_blocking(move || disk.get(&url).and_then(|b| decode_poster(&b, target).ok())).await?
+                };
+                if let Some(image) = stored {
+                    return Ok(image);
+                }
+                let body = client.poster(&url).await?;
+                let _slot = slots.acquire().await?;
+                tokio::task::spawn_blocking(move || {
+                    disk.put(&url, &body);
+                    decode_poster(&body, target)
+                }).await?
             };
-            let image = image.await.ok();
-            Ok(Msg::Poster(key, ppp, image))
+            let image: anyhow::Result<_> = image.await;
+            Ok(Msg::Poster(key, ppp, image.ok()))
         });
+    }
+
+    /// Drop the least recently drawn posters down to these limits; what was drawn on `frame` stays.
+    pub(crate) fn evict_posters(&mut self, frame: u64, max_len: usize, max_bytes: usize) {
+        let entries = self.posters.iter().map(|(k, p)| (p.used.get(), p.bytes, k.clone())).collect();
+        for k in posters_to_evict(entries, frame, max_len, max_bytes) {
+            self.posters.remove(&k);
+        }
+    }
+
+    /// Pages won't be drawn for a while (a video plays, or the window is hidden): keep only the images of the last one, to return to.
+    pub(crate) fn shed_posters(&mut self) {
+        self.evict_posters(self.page_frame, 0, 0);
+        self.trim_soon();
+    }
+
+    /// Something big was freed: hand the memory back once things have been quiet for a moment.
+    pub(crate) fn trim_soon(&mut self) {
+        self.trim_at = Some(Instant::now() + Duration::from_secs(2));
     }
 
     /// Full-size poster/background if loaded; queues a fetch on first sight.

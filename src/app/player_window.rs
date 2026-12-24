@@ -92,6 +92,13 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
+    /// egui makes its glyph atlas as wide as the GPU allows (often 16384), and doubling a sheet that wide wastes megabytes, on the GPU and in a copy here.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(side) = &mut input.max_texture_side {
+            *side = (*side).min(stremflix_rs::addon::MAX_POSTER_SIDE as usize);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.0.borrow_mut().logic(ctx, frame);
     }

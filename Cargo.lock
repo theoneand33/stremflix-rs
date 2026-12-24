@@ -5586,6 +5586,7 @@ dependencies = [
  "jiff",
  "keepawake",
  "ksni",
+ "libc",
  "libloading",
  "librqbit",
  "librqbit-dualstack-sockets",

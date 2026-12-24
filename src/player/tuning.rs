@@ -12,6 +12,12 @@ pub const BUFFER_SIZES: [(&str, u64); 6] = [(mark("Default (150 MB)"), 0), ("50 
 /// None is shorter than a minute: seek previews of a torrent wait until playback has 10 s to spare.
 pub const READ_AHEADS: [(&str, u64); 5] = [(mark("Until full"), 0), (mark("1 minute"), 60), (mark("2 minutes"), 120), (mark("5 minutes"), 300), (mark("10 minutes"), 600)];
 
+/// Read-ahead of the default buffer: enough to ride out a network hiccup without holding 150 MB of a stream that needs 60.
+const READ_AHEAD: u64 = 60;
+
+/// Bytes kept behind the playhead, for seeking back without a new request (mpv's default is 50 MB, plus whatever the read-ahead leaves unused).
+const BACK_BUFFER: u64 = 32 << 20;
+
 /// Formats sent undecoded: label and mpv `audio-spdif`. An optical link carries no E-AC3.
 pub const PASSTHROUGHS: [(&str, &str); 3] = [(mark("Off"), ""), ("AC3, DTS", "ac3,dts"), ("AC3, DTS, E-AC3", "ac3,dts,eac3")];
 
@@ -24,8 +30,8 @@ pub struct Tuning {
     pub contrast: i32,
     /// One of [`BUFFER_SIZES`].
     pub buffer: u64,
-    /// One of [`READ_AHEADS`].
-    pub read_ahead: u64,
+    /// One of [`READ_AHEADS`], if chosen; see [`Tuning::read_ahead`].
+    pub read_ahead: Option<u64>,
     /// One of [`PASSTHROUGHS`].
     pub passthrough: String,
     /// mpv `audio-device` name; empty is the system's default output.
@@ -52,14 +58,21 @@ impl Tuning {
         if chain.is_empty() { String::new() } else { format!("lavfi=[{}]", chain.join(",")) }
     }
 
+    /// The read-ahead in effect: as chosen, else whatever fills a chosen buffer size.
+    pub fn read_ahead(&self) -> u64 {
+        self.read_ahead.unwrap_or(if self.buffer == 0 { READ_AHEAD } else { 0 })
+    }
+
     /// mpv options to start with; what is at mpv's default is left out.
     pub(super) fn options(&self) -> Vec<(String, String)> {
         let number = |k: &str, v: i64| (v != 0).then(|| (k.to_string(), v.to_string()));
         [
+            number("demuxer-max-back-bytes", BACK_BUFFER as i64),
+            Some(("demuxer-donate-buffer".into(), "no".into())),
             number("brightness", self.brightness.into()),
             number("contrast", self.contrast.into()),
             number("demuxer-max-bytes", self.buffer as i64),
-            number("cache-secs", self.read_ahead as i64),
+            number("cache-secs", self.read_ahead() as i64),
             (!self.passthrough.is_empty()).then(|| ("audio-spdif".into(), self.passthrough.clone())),
             (!self.audio_device.is_empty()).then(|| ("audio-device".into(), self.audio_device.clone())),
             Some(("af".to_string(), self.audio_filters())).filter(|(_, v)| !v.is_empty()),
@@ -87,8 +100,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_leave_mpv_alone() {
-        assert!(Tuning::default().options().is_empty());
+    fn defaults_only_bound_the_buffers() {
+        let opts = Tuning::default().options();
+        let names: Vec<&str> = opts.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["demuxer-max-back-bytes", "demuxer-donate-buffer", "cache-secs"]);
+        assert!(READ_AHEADS.iter().any(|c| c.1 == READ_AHEAD), "Settings can show the default");
+    }
+
+    #[test]
+    fn a_chosen_buffer_size_fills_unless_a_read_ahead_is_chosen_too() {
+        let secs = |buffer, read_ahead| Tuning { buffer, read_ahead, ..Default::default() }.options().into_iter().find(|o| o.0 == "cache-secs").map(|o| o.1);
+        let size = BUFFER_SIZES[3].1;
+        assert_eq!(secs(0, None).as_deref(), Some("60"));
+        assert_eq!(secs(size, None), None);
+        assert_eq!(secs(size, Some(120)).as_deref(), Some("120"));
+        assert_eq!(secs(0, Some(0)), None);
     }
 
     #[test]
@@ -104,7 +130,7 @@ mod tests {
         super::super::load_mpv().unwrap();
         let picture = [*PICTURE_RANGE.start(), *PICTURE_RANGE.end()].map(|v| Tuning { brightness: v, contrast: v, ..Default::default() });
         let buffers = BUFFER_SIZES.map(|(_, buffer)| Tuning { buffer, ..Default::default() });
-        let read_aheads = READ_AHEADS.map(|(_, read_ahead)| Tuning { read_ahead, ..Default::default() });
+        let read_aheads = READ_AHEADS.map(|(_, read_ahead)| Tuning { read_ahead: Some(read_ahead), ..Default::default() });
         let passthroughs = PASSTHROUGHS.map(|(_, p)| Tuning { passthrough: p.into(), ..Default::default() });
         let sound = BOOSTS.into_iter().flat_map(|(_, boost)| [false, true].map(|normalize| Tuning { normalize, boost, audio_device: "auto".into(), ..Default::default() }));
         for t in picture.into_iter().chain(buffers).chain(read_aheads).chain(passthroughs).chain(sound) {

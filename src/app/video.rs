@@ -4,12 +4,14 @@ use eframe::egui::{self, Color32, pos2, vec2};
 use eframe::glow::{self, HasContext};
 use stremflix_rs::player::Player;
 
-/// The framebuffer mpv renders into, its texture (owned by egui once registered) and pixel size; kept across playbacks.
+/// The framebuffer mpv renders into, its texture (owned by egui once registered) and pixel size. Kept across playbacks, empty in between.
 pub(crate) struct VideoSurface {
     pub(crate) fbo: glow::Framebuffer,
     pub(crate) tex: glow::Texture,
     pub(crate) id: egui::TextureId,
     pub(crate) size: [usize; 2],
+    /// Whether the texture holds pixels; `size` can't tell, as [`invalidate`](Self::invalidate) clears it.
+    allocated: bool,
 }
 
 impl VideoSurface {
@@ -17,7 +19,7 @@ impl VideoSurface {
         // SAFETY: called from `logic` with eframe's GL context current.
         unsafe {
             match (gl.create_framebuffer(), gl.create_texture()) {
-                (Ok(fbo), Ok(tex)) => Ok(Self { fbo, tex, id: frame.register_native_glow_texture(tex), size: [0, 0] }),
+                (Ok(fbo), Ok(tex)) => Ok(Self { fbo, tex, id: frame.register_native_glow_texture(tex), size: [0, 0], allocated: false }),
                 (a, b) => Err(format!("GL setup failed: {:?}", a.err().or(b.err()))),
             }
         }
@@ -42,6 +44,21 @@ impl VideoSurface {
         let id = self.render(gl, player, [(px.x as usize).max(1), (px.y as usize).max(1)]);
         ui.painter().image(id, vrect, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         true
+    }
+
+    /// Frees the texture's pixels (33 MB at 4K) once nothing plays; the next render allocates them again.
+    pub(crate) fn release(&mut self, gl: &glow::Context) {
+        if !self.allocated {
+            return;
+        }
+        // SAFETY: called from `ui` with eframe's GL context current; the texture is ours.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        self.allocated = false;
+        self.invalidate();
     }
 
     /// Renders `player`'s frame at `size` pixels and leaves the GL state as egui's painter expects; the texture to draw.
@@ -74,6 +91,7 @@ impl VideoSurface {
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
         }
         self.size = size;
+        self.allocated = true;
         self.id
     }
 }
