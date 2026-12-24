@@ -546,6 +546,10 @@ struct App {
     handover: Option<Handover>,
     /// A multi-file torrent waiting for the user to pick files.
     file_pick: Option<FilePick>,
+    /// Downloads to pick files for once no other picker is open.
+    more_picks: std::collections::VecDeque<FilePick>,
+    /// Torrents whose files are being listed for a download.
+    listing: Vec<String>,
     /// Release page of a newer build and its download for this platform, shown until dismissed.
     update: Option<(String, Option<String>)>,
     /// A self-update is downloading and installing.
@@ -718,6 +722,8 @@ impl App {
             error: None,
             handover: None,
             file_pick: None,
+            more_picks: Default::default(),
+            listing: vec![],
             update: None,
             installing: false,
             folder: settings::LAST_FOLDER.get(&db)?,
@@ -1253,15 +1259,27 @@ impl App {
             }
             Msg::PickFile(r, files) => {
                 let wanted = self.wanted(&r);
-                if wanted && r.nav.is_none() { self.end_handover() } else { self.end_page_handover() }
+                if wanted && r.nav.is_none() {
+                    self.end_handover();
+                    // The player's window closes; the choice is in the main one, which may be minimized or in the tray.
+                    self.show_window(ctx, true);
+                } else {
+                    self.end_page_handover();
+                }
                 if wanted {
                     self.file_pick = Some(FilePick::new(download_of(&r.key, r.title.clone(), r.origin.as_ref().map(|o| &o.meta)), r.source.clone(), files, Some(r)));
                 } else {
                     self.release_torrents(self.player.as_ref().and_then(|p| p.torrent));
                 }
             }
-            Msg::PickDownloads(d, source, files, hint) if files.is_empty() => self.download(ctx, d, source, vec![], hint),
-            Msg::PickDownloads(d, source, files, _) => self.file_pick = Some(FilePick::new(d, source, files, None)),
+            Msg::PickDownloads(d, source, files, hint) => {
+                self.listing.retain(|s| *s != source);
+                if files.is_empty() {
+                    self.download(ctx, d, source, vec![], hint);
+                } else {
+                    self.more_picks.push_back(FilePick::new(d, source, files, None));
+                }
+            }
             Msg::Play(r, url, torrent) => {
                 if !self.wanted(&r) {
                     self.end_page_handover();
@@ -1544,8 +1562,10 @@ impl App {
 impl App {
     /// Runs before each `ui`, and alone while the window is hidden, so messages, tray clicks and playback keep going.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let mut news = false;
         while let Ok(msg) = self.rx.try_recv() {
             self.handle(ctx, msg);
+            news = true;
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.tray_on_close && !self.quit && self.tray.as_ref().is_some_and(Tray::is_up) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1578,6 +1598,10 @@ impl App {
             }
         }
         self.show_player_window(ctx);
+        // Subtitles found, TVs, errors: the player's window shows them too, and paused it draws nothing by itself.
+        if let Some(w) = self.window_out.as_ref().filter(|_| news) {
+            ctx.request_repaint_of(w.view.id());
+        }
         self.auto_sync(ctx);
         self.publish_media();
         let out = self.window_out.as_ref().map(|w| w.view.id());
@@ -2448,6 +2472,23 @@ mod tests {
         assert!(!app.wanted(&r));
         app.play_next_from(&ctx, second, vec![one], vec![], None, None);
         assert!(played(&mut app).is_none());
+    }
+
+    #[test]
+    fn a_download_asks_for_files_once_and_after_an_open_picker() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let magnet = |c: &str| format!("magnet:?xt=urn:btih:{}", c.repeat(40));
+        let files = || vec![(0, "a.mkv".into(), 2), (1, "b.mkv".into(), 1)];
+        let d = |id: &str| download_of(id, id.into(), None);
+        app.download_stream(&ctx, d("movie:a"), magnet("a"), vec![], None);
+        assert!(app.notice.is_some(), "the click shows");
+        app.download_stream(&ctx, d("movie:a"), magnet("a"), vec![], None);
+        assert_eq!(app.listing.len(), 1, "a second click asks nothing");
+        app.handle(&ctx, Msg::PickFile(request("movie:b", "magnet:b", app.nav), files()));
+        app.handle(&ctx, Msg::PickDownloads(d("movie:a"), magnet("a"), files(), None));
+        assert!(app.file_pick.as_ref().is_some_and(FilePick::plays), "the open picker stays");
+        assert!(app.listing.is_empty() && app.more_picks.len() == 1);
     }
 
     #[test]

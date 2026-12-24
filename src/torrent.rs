@@ -192,6 +192,17 @@ pub struct TorrentEngine {
     released: tokio::sync::watch::Sender<u64>,
 }
 
+/// Whether another program listens on `port`. librqbit can't tell on Windows: it binds with SO_REUSEADDR, which there
+/// shares the other program's port instead of failing.
+fn port_taken(port: u16) -> bool {
+    let taken = |ip: std::net::IpAddr| std::net::TcpListener::bind((ip, port)).is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse);
+    let taken = taken(std::net::Ipv6Addr::UNSPECIFIED.into()) || taken(std::net::Ipv4Addr::UNSPECIFIED.into());
+    if taken {
+        crate::elog!("torrent port {port} is taken");
+    }
+    taken
+}
+
 impl TorrentEngine {
     /// Must be called inside a tokio runtime.
     /// Clears `download_dir` first: without session persistence, leftover files belong to no torrent.
@@ -213,7 +224,7 @@ impl TorrentEngine {
         // Peers connecting straight to this computer would go around the proxy.
         // [::] takes IPv4 too, but needs a system with IPv6.
         let any: std::net::IpAddr = if std::net::UdpSocket::bind("[::]:0").is_ok() { std::net::Ipv6Addr::UNSPECIFIED.into() } else { std::net::Ipv4Addr::UNSPECIFIED.into() };
-        let listen = (o.listen.port != 0 && proxy.is_none()).then(|| ListenerOptions { listen_addr: (any, o.listen.port).into(), enable_upnp_port_forwarding: o.listen.forward, ..Default::default() });
+        let listen = (o.listen.port != 0 && proxy.is_none() && !port_taken(o.listen.port)).then(|| ListenerOptions { listen_addr: (any, o.listen.port).into(), enable_upnp_port_forwarding: o.listen.forward, ..Default::default() });
         let session = match listen {
             Some(l) => match Session::new_with_opts(download_dir.clone(), options(Some(l))).await {
                 Ok(s) => s,

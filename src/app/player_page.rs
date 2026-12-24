@@ -222,6 +222,8 @@ impl App {
         let nav = self.begin_nav();
         self.handover = Some(Handover { key, on_page: true });
         self.open_series_of(&o);
+        // The player's window closes; the choice is in the main one, which may be minimized or in the tray.
+        self.show_window(ctx, true);
         self.handle(ctx, Msg::Streams(o.meta, o.episode, streams, subs, Autoplay::Next(binge, sleep), nav));
     }
 

@@ -50,6 +50,11 @@ impl FilePick {
         files.map(one).collect()
     }
 
+    /// Opened to play one of the files, not only to download.
+    pub(crate) fn plays(&self) -> bool {
+        self.play.is_some()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<Picked> {
         let mut out = None;
         // Scrolls: a season pack's file list would run past the window and take the buttons with it.
@@ -63,7 +68,7 @@ impl FilePick {
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if self.play.is_some() {
+            if self.plays() {
                 let one = if self.picked.len() == 1 { self.picked.first().copied() } else { None };
                 let r = ui.add_enabled_ui(one.is_some(), |ui| primary_button(ui, tr("Play"))).inner.on_disabled_hover_text(tr("Pick one file to play"));
                 if r.clicked() {
@@ -95,6 +100,12 @@ impl App {
         if parse_magnet_hash(&source).is_none() || torrent::magnet_chooses_file(&source) {
             return self.download(ctx, d, source, headers, hint);
         }
+        if self.listing.contains(&source) {
+            return;
+        }
+        self.listing.push(source.clone());
+        // Without this the click seems to do nothing while peers are looked for.
+        self.notice = Some(tr("Getting the torrent's file list. The download starts after that.").into());
         let engine = self.engine();
         self.spawn(ctx, async move {
             // Without its file list (no peers now) it is queued as it is, to fail there with a Resume button.
@@ -104,6 +115,9 @@ impl App {
     }
 
     pub(crate) fn ui_file_pick(&mut self, ctx: &egui::Context) {
+        if self.file_pick.is_none() {
+            self.file_pick = self.more_picks.pop_front();
+        }
         let Some(pick) = &mut self.file_pick else { return };
         let mut open = true;
         let title = trf!("Choose files: {title}", title = sanitize_text(&pick.title.title, 80));
