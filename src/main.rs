@@ -2159,6 +2159,15 @@ mod tests {
     }
 
     #[test]
+    fn settings_opens_subtitle_controls() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let controls = click_on(&mut app, &ctx, App::ui_settings, "Subtitles");
+        assert!(controls.contains_key("Subtitle size"));
+    }
+
+    #[test]
     fn renamed_home_rows_keep_their_title_across_restarts_until_reset() {
         let (dir, mut app) = test_app();
         let manifest = |name: &str| stremflix_rs::addon::parse_manifest(format!(r#"{{"id":"a","version":"1.0.0","name":"{name}","resources":["catalog"],"types":["movie"],"catalogs":[{{"type":"movie","id":"x","name":"Picks"}}]}}"#).as_bytes()).unwrap();
@@ -2168,6 +2177,8 @@ mod tests {
         ctx.enable_accesskit();
         app.build_rows(&ctx);
         assert_eq!(app.rows[0].title, "A - Picks (Movies)");
+        install_fonts(&ctx);
+        click_on(&mut app, &ctx, App::ui_settings, "Customize Home");
         click_on(&mut app, &ctx, App::ui_settings, "Rename");
         // The field has the focus and the current title: replace it.
         let select_all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
@@ -2688,6 +2699,7 @@ mod tests {
         app.home_rename = Some(RowRename { key: "row".into(), text: "Row".into(), focused: true });
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        install_fonts(&ctx);
         // The smallest window less the page margins.
         let width = 560.0 - 2.0 * f32::from(PAGE_X);
         let pages: [(&str, fn(&mut App, &mut egui::Ui)); 3] = [("settings", |a, ui| a.ui_settings(ui)), ("library", |a, ui| a.ui_library(ui)), ("addons", |a, ui| a.ui_addons(ui))];
