@@ -59,7 +59,12 @@ impl App {
         if self.wanted(&r) && has_alternatives(&r.key, &r.source) {
             return self.stream_failed(ctx, r, error);
         }
+        let retry = !r.attempt.failed.is_empty();
         self.handle(ctx, if r.nav.is_some() { Msg::Error(error) } else { Msg::NextFailed(r.key, error) });
+        // The viewer moved on: the torrent of the stream before this one ran on for it.
+        if retry {
+            self.release_unused();
+        }
     }
 
     fn stream_failed(&mut self, ctx: &egui::Context, mut r: Request, error: String) {
