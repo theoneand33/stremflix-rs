@@ -35,6 +35,10 @@ async fn client_against_test_addon() {
     assert!(matches!(streams[0].target(), Some(PlayTarget::Http(u)) if u.as_str() == format!("{base}/media/test-pattern.mp4")));
     assert!(matches!(streams[1].target(), Some(PlayTarget::Magnet(m, Some(0))) if m.contains("x.pe=127.0.0.1:6881")));
 
+    let flaky = c.streams(&format!("{base}/flaky/manifest.json"), "movie", &meta.id).await.unwrap();
+    assert_eq!(flaky.len(), 4, "two that don't play come before the same streams");
+    assert_eq!(flaky[2].source(), streams[0].source());
+
     let subs = c.subtitles(&url, "movie", &meta.id, &[]).await.unwrap();
     assert_eq!(subs.len(), 1);
     assert_eq!(subs[0].url, format!("{base}/subs/test-en.vtt"));

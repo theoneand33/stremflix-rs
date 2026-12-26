@@ -125,6 +125,8 @@ pub const BOOST: Setting<u32> = Setting::new("audio_boost", || 0, |s| s.parse().
 /// Paths of the user's GLSL shaders, in the order they run.
 pub const SHADERS: Setting<Vec<String>> = keys("shaders");
 pub const AUTOPLAY_NEXT: Setting<bool> = flag("autoplay_next", || true);
+/// Go on to the title's next stream when one fails.
+pub const AUTO_NEXT_STREAM: Setting<bool> = flag("auto_next_stream", || false);
 pub const INTRODB: Setting<bool> = flag("introdb", || true);
 pub const NOTIFY_EPS: Setting<bool> = flag("notify_eps", || true);
 pub const TRAY_ON_CLOSE: Setting<bool> = flag("tray_on_close", || false);

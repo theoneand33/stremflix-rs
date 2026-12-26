@@ -7,7 +7,7 @@ impl App {
     pub(crate) fn play(&mut self, ctx: &egui::Context, key: String, title: String, source: String, subs: Subs) {
         let origin = self.origin(&key, &source);
         let nav = Some(self.begin_nav());
-        self.start_play(ctx, Request { key, title, source, subs, sleep: None, origin, nav });
+        self.start_play(ctx, Request { key, title, source, subs, sleep: None, origin, nav, attempt: Attempt::default() });
     }
 
     /// Resolve what `r` asks for and start playback.
@@ -23,12 +23,8 @@ impl App {
             return;
         }
         let (start, client) = (self.engine(), self.client.clone());
-        let next = r.nav.is_none().then(|| r.key.clone());
-        let failed = |e| match next {
-            Some(key) => Msg::NextFailed(key, e),
-            None => Msg::Error(e),
-        };
-        self.spawn_or(ctx, failed, async move {
+        let asked = r.clone();
+        self.spawn_or(ctx, |e| Msg::PlayFailed(asked, e), async move {
             let (url, id) = match torrent {
                 true => {
                     let engine = start.await?;
@@ -65,13 +61,14 @@ impl App {
 
     /// The open title, when `key` is played from its page as `source`; `None` for anything else (a file, a trailer).
     pub(crate) fn origin(&self, key: &str, source: &str) -> Option<Origin> {
-        let (m, streams, _) = self.selected.as_ref().filter(|_| self.play_key().is_some_and(|(k, _)| k == key))?;
+        let (m, streams, subs) = self.selected.as_ref().filter(|_| self.play_key().is_some_and(|(k, _)| k == key))?;
         Some(Origin {
             meta: m.clone(),
             background: m.background.clone().or_else(|| self.selected_details()?.background.clone()),
             episodes: self.episodes.clone(),
             episode: self.episode.clone(),
             stream: streams.iter().find(|s| s.source().as_deref() == Some(source)).cloned(),
+            found: (!streams.is_empty()).then(|| Arc::new((streams.clone(), subs.clone()))),
         })
     }
 
@@ -138,6 +135,7 @@ impl App {
         if self.file_pick.as_ref().is_some_and(FilePick::plays) {
             self.clear_file_pick();
         }
+        self.failed = None;
         self.nav += 1;
         self.nav
     }
@@ -291,7 +289,7 @@ impl App {
     }
 
     /// The title a Continue Watching entry belongs to (the series, for an episode); `None` for torrents and local files.
-    fn progress_meta(&self, p: &Progress) -> Option<MetaPreview> {
+    pub(crate) fn progress_meta(&self, p: &Progress) -> Option<MetaPreview> {
         let (kind, id) = key::addon_item(&p.key)?;
         let mut meta = MetaPreview { id: id.into(), kind: kind.into(), name: p.title.clone(), poster: p.poster.clone(), ..Default::default() };
         if kind == "series" {

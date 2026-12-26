@@ -80,8 +80,7 @@ impl App {
         let Some(p) = &mut self.player else { return };
         if !p.player.poll() || p.player.state.error.is_some() {
             if let Some(e) = p.player.state.error.clone() {
-                report(&mut self.error, e);
-                self.show_main_for_player(ctx);
+                return self.player_failed(ctx, e);
             }
             self.stop_player();
             return;
@@ -160,7 +159,7 @@ impl App {
             report(&mut self.error, e);
         }
         let on_page = self.play_key().is_some_and(|(k, _)| self.player.as_ref().is_some_and(|p| p.key == k));
-        let next = self.playing_episode().and_then(|o| Some(Origin { episode: Some(o.next_episode()?.clone()), stream: None, ..o.clone() }));
+        let next = self.playing_episode().and_then(|o| Some(Origin { episode: Some(o.next_episode()?.clone()), stream: None, found: None, ..o.clone() }));
         let binge = next.as_ref().and_then(|o| self.saved_binge(&o.meta));
         let sleep = self.sleep;
         let preload = self.preload.take();
@@ -217,8 +216,9 @@ impl App {
             return;
         }
         if let Some(source) = next_source(&streams, binge.as_deref()) {
-            o.stream = streams.into_iter().find(|s| s.source().as_ref() == Some(&source));
-            return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None });
+            o.stream = streams.iter().find(|s| s.source().as_ref() == Some(&source)).cloned();
+            o.found = Some(Arc::new((streams, subs.clone())));
+            return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None, attempt: Attempt::default() });
         }
         let nav = self.begin_nav();
         self.handover = Some(Handover { key, on_page: true });
