@@ -200,6 +200,9 @@ impl App {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.stop_player();
         }
+        if ctx.input(has_input) {
+            self.attendance.seen();
+        }
         self.poll_player(&ctx);
         if self.player.is_none() {
             let rect = ui.max_rect();
@@ -236,6 +239,9 @@ impl App {
         let rect = ui.max_rect();
         let tv = self.cast.session.as_ref();
         let Some(p) = &mut self.player else { return };
+        if let Err(e) = p.take_dropped_subtitle(&ctx, tv.is_some()) {
+            report(&mut self.error, e);
+        }
         ui.painter().rect_filled(rect, 0, Color32::BLACK);
         let shown = match (&self.gl, &mut self.video) {
             (Some(gl), Some(v)) if tv.is_none() => v.show(gl, ui, rect, &mut p.player, p.fill),
@@ -327,6 +333,8 @@ impl App {
             if self.view(&ctx) == View::Main {
                 self.show_window(&ctx, true);
             }
+        } else {
+            self.ask_still_watching(ui, rect);
         }
     }
 }

@@ -354,6 +354,17 @@ impl App {
             if switch_row(ui, tr("Get skip times from TheIntroDB (sends what you watch)"), &mut self.introdb).changed() {
                 save.push(settings::INTRODB.entry(&self.introdb));
             }
+            for (label, setting, on) in [
+                (tr("Skip intros and recaps automatically"), &settings::AUTO_SKIP, &mut self.switches.auto_skip),
+                (tr("Ask \"Are you still watching?\" after 3 episodes"), &settings::STILL_WATCHING, &mut self.switches.still_watching),
+                (tr("Show time left and when the video ends"), &settings::TIME_LEFT, &mut self.switches.time_left),
+                (tr("Show chapter marks on the seek bar"), &settings::CHAPTER_MARKS, &mut self.switches.chapter_marks),
+                (tr("Hide pictures of unwatched episodes"), &settings::HIDE_SPOILERS, &mut self.switches.hide_spoilers),
+            ] {
+                if switch_row(ui, label, on).changed() {
+                    save.push(setting.entry(on));
+                }
+            }
             if switch_row(ui, tr("Play in a separate window"), &mut self.player_window).changed() {
                 save.push(settings::PLAYER_WINDOW.entry(&self.player_window));
             }
@@ -377,10 +388,6 @@ impl App {
             swatch_row(ui, tr("Subtitle outline"), &tr_choices(&SUB_OUTLINES), &mut style.outline);
             style.pos += stepper(ui, tr("Subtitle position"), &format!("{}%", style.pos)) as f64 * 5.0;
             switch_row(ui, tr("Subtitle background box"), &mut style.background);
-            style.delay += stepper(ui, tr("Subtitle delay"), &format!("{:+.1}s", style.delay)) as f64 * 0.1;
-            if style.delay != 0.0 && link_button(ui, tr("Reset delay")).clicked() {
-                style.delay = 0.0;
-            }
             let mut off = settings::subs_off(&self.db).unwrap_or(true);
             if switch_row(ui, tr("Subtitles off by default"), &mut off).changed() {
                 save.push(settings::SUB_OFF.entry(&Some(off)));
@@ -405,6 +412,19 @@ impl App {
             self.sub_style = style;
             save.push(settings::SUB_STYLE.entry(&style));
         }
+        if form_row(ui, tr("Subtitle font"), &mut self.font_entry, tr("Sans"), tr("Save"), Some(tr("Name of an installed font; empty for the default")), true) {
+            match player::valid_font(&self.font_entry) {
+                Some(f) => {
+                    save.push(settings::SUB_FONT.entry(&f));
+                    if let Some(Err(e)) = self.player.as_ref().map(|p| p.player.set_sub_font(&f)) {
+                        report(&mut self.error, e);
+                    }
+                    (self.sub_font, self.font_entry) = (f.clone(), f);
+                }
+                None => report(&mut self.error, tr("that is not a font name")),
+            }
+        }
+        caption(ui, tr("Subtitles with a style of their own (ASS) keep their font."));
         for (i, setting, label) in [(0, &settings::SEEK_STEP, tr("Arrow-key seek")), (1, &settings::SEEK_STEP_SHIFT, tr("Shift + arrow seek"))] {
             field_row(ui, label, |ui, l| {
                 field_style(ui);

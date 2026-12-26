@@ -59,13 +59,15 @@ The header holds the Home, Discover and Library tabs; Addons and Settings are in
 
 ### Library and Home rows
 
+Surprise me in the Library tab opens one of the saved titles shown at random, so the type, list and title filters apply.
+
 Select in the Library tab turns the saved titles into checkboxes. Pick some, or Select all for every title the filters show, then add them to a list, take them out of the open list, or remove them from the library. Titles stay picked when a filter hides them; the count says how many. Done leaves selection.
 
 Settings → Customize Home moves, hides, and renames the catalog rows on Home for the current profile. Saving an empty name, or Reset, restores the original title.
 
 ### Playing
 
-Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row.
+Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row, and the arrow beside it starts over from the beginning; so does the arrow beside Play on a started title's page.
 
 For series, pick a season and episode. ⏭ in the player opens the next episode. If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
 
@@ -75,15 +77,35 @@ For series, pick a season and episode. ⏭ in the player opens the next episode.
 |---|---|
 | Space, K, click | Pause |
 | ←/→, Shift+←/→ | Skip 10 s / 30 s (Settings) |
+| 0–9 | Jump to 0–90% |
+| G | Jump to a typed time (field in the Playback panel) |
 | ↑/↓, wheel, M | Volume, mute |
+| N | Next episode |
+| [ / ] | Slower / faster (the next video starts at that speed too) |
+| V, B | Next subtitle track (then off), next audio track |
+| Z/X | Subtitles 0.1 s earlier / later |
 | I | Playback stats (codec, dropped frames, buffer; peers and speed for torrents) |
 | ,/. | Step one frame back / forward (pauses) |
 | S | Save the current frame, without subtitles, to `screenshots` in the data directory |
+| C | Copy the current frame, without subtitles, to the clipboard |
 | F, double-click | Full screen |
+| ? | List of these shortcuts (also the ? button, top right) |
 | Tab, Shift+Tab | Go through the controls; Enter presses the focused one, ←/→/↑/↓ turn a focused slider |
 | Esc | Leave the focused control / leave full screen / back |
 
-Hovering or dragging the seek bar shows a preview frame of that moment (not for YouTube). For a torrent, parts not downloaded yet show a placeholder; rest the pointer there and the frame is fetched when playback has at least 10 s buffered. A Skip button appears over intros, recaps, and credits; over a series episode's credits it plays the next episode instead. Spans come from the addon, chapter names, or TheIntroDB (looked up by IMDb id; a Settings switch turns it off, since it sends what you watch). The player menu has a sleep timer (15, 30, 60, or 90 min) that pauses playback, and Settings can pause playback while the window is minimized. Settings can also hide subtitles while the audio is in the same language (off by default): they return when you switch to audio in another language, picking the track in the Subtitles panel shows them anyway, and subtitles marked as forced always show. The bottom-right buttons open the Audio, Subtitles, Playback, and Cast panels. Playback sets speed, repeat file, an A-B loop (set A and B at the current position), brightness and contrast (kept for later videos), hardware decoding, and can hand the stream to an external player (command set in Settings; quote paths with spaces). For torrents, stay on the player screen while the external player streams: going back stops the torrent.
+Hovering or dragging the seek bar shows a preview frame of that moment (not for YouTube). For a torrent, parts not downloaded yet show a placeholder; rest the pointer there and the frame is fetched when playback has at least 10 s buffered. A Skip button appears over intros, recaps, and credits; over a series episode's credits it plays the next episode instead. Spans come from the addon, chapter names, or TheIntroDB (looked up by IMDb id; a Settings switch turns it off, since it sends what you watch). The player menu has a sleep timer (15, 30, 60, or 90 min) that pauses playback, and Settings can pause playback while the window is minimized. Settings can also hide subtitles while the audio is in the same language (off by default): they return when you switch to audio in another language, picking the track in the Subtitles panel shows them anyway, and subtitles marked as forced always show. The bottom-right buttons open the Audio, Subtitles, Playback, and Cast panels. Playback sets speed, repeat file, an A-B loop (set A and B at the current position), rotation and deinterlacing (for this video), brightness and contrast (kept for later videos), hardware decoding, and can hand the stream to an external player (command set in Settings; quote paths with spaces). For torrents, stay on the player screen while the external player streams: going back stops the torrent.
+
+When a file has chapters, the previous and next chapter buttons are beside Next episode (in a window at least about 650 px wide).
+
+The Subtitles panel loads a subtitle file by path, and so does dropping one (SRT, ASS, SSA, VTT, SUB) on the player. It also sets the font; Settings → Player → Subtitle font takes the name of any installed one. Subtitles with a style of their own (ASS) keep their font. Subtitle and audio delay are remembered for each video (each episode on its own); others start at 0.
+
+These switches in Settings → Player are off by default:
+
+- **Skip intros and recaps automatically**: uses the same spans as the Skip button, each once, so you can go back into one.
+- **Ask "Are you still watching?" after 3 episodes**: when three episodes in a row started by themselves and you pressed or moved nothing, the player asks before the next one.
+- **Show time left and when the video ends**: the end is in local time and follows the playback speed.
+- **Show chapter marks on the seek bar**.
+- **Hide pictures of unwatched episodes**: the up-next card shows the series' artwork instead of the episode's still.
 
 The mini player button (top right) moves the video to a small window that stays on top while you browse. Drag it to move it and its bottom-right corner to resize it; double-click, F or Esc goes back to the full player. A tiling Wayland compositor decides where it goes, and Wayland has no way to ask for a window on top.
 

@@ -106,10 +106,13 @@ pub fn bold() -> egui::FontFamily {
 /// Phosphor Regular codepoints used by the UI.
 pub mod icons {
     pub const ARROW_LEFT: &str = "\u{E058}";
+    pub const ARROW_COUNTER_CLOCKWISE: &str = "\u{E038}";
     pub const ARROWS_IN: &str = "\u{E09A}";
     pub const ARROWS_OUT: &str = "\u{E0A2}";
     pub const CARET_DOWN: &str = "\u{E136}";
     pub const CARET_LEFT: &str = "\u{E138}";
+    pub const CARET_LINE_LEFT: &str = "\u{E132}";
+    pub const CARET_LINE_RIGHT: &str = "\u{E130}";
     pub const CHECK: &str = "\u{E182}";
     pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
     pub const PAUSE: &str = "\u{E39E}";
@@ -118,6 +121,8 @@ pub mod icons {
     pub const PLUS: &str = "\u{E3D4}";
     pub const LIST_PLUS: &str = "\u{E2F8}";
     pub const PUZZLE_PIECE: &str = "\u{E596}";
+    pub const QUESTION: &str = "\u{E3E8}";
+    pub const SHUFFLE: &str = "\u{E422}";
     pub const STAR: &str = "\u{E46A}";
     pub const SKIP_FORWARD: &str = "\u{E5A6}";
     pub const SPEAKER_HIGH: &str = "\u{E44A}";

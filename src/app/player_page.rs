@@ -2,6 +2,24 @@
 
 use crate::*;
 
+impl Playing {
+    /// Spans the Skip button is for: from the addon, chapter names, then TheIntroDB.
+    fn skip_spans(&self) -> impl Iterator<Item = Skip> {
+        let st = &self.player.state;
+        self.skips.iter().copied().chain(chapter_skips(&st.chapters, st.dur)).chain(self.db_skips.iter().flatten().copied())
+    }
+
+    /// Load the subtitle file dropped on this window, if any. A TV gets its subtitles only with the video.
+    pub(crate) fn take_dropped_subtitle(&mut self, ctx: &egui::Context, casting: bool) -> anyhow::Result<()> {
+        let file = ctx.input(|i| i.raw.dropped_files.iter().find(|f| player::is_subtitle(f.path())).map(|f| f.path().to_string_lossy().into_owned()));
+        match file {
+            Some(_) if casting => anyhow::bail!(tr("stop casting to add subtitles")),
+            Some(f) => self.player.add_sub(&f, ""),
+            None => Ok(()),
+        }
+    }
+}
+
 impl App {
     /// Leave the player like its Back button does, so what opens next isn't behind it.
     /// In a window of its own it is not in the way.
@@ -33,6 +51,7 @@ impl App {
 
     /// A media key or OS overlay button; ignored when nothing plays.
     pub(crate) fn media_event(&mut self, ctx: &egui::Context, e: souvlaki::MediaControlEvent) {
+        self.attendance.seen();
         let Some(p) = &mut self.player else { return };
         let res = match media_action(e) {
             Some(MediaAction::Cmd(args)) => p.command(self.cast.session.as_ref(), args),
@@ -88,6 +107,7 @@ impl App {
         }
         self.poll_tv();
         let Some(p) = &mut self.player else { return };
+        let mut frame = false;
         for (asked, res) in std::mem::take(&mut p.player.done) {
             match (asked, res) {
                 (Asked::Screenshot, Ok(())) => p.flash = Some((tr("Screenshot saved").into(), ctx.input(|i| i.time) + 2.0)),
@@ -95,8 +115,18 @@ impl App {
                 (Asked::Subtitle, Ok(())) => {}
                 // mpv's reason is only ever "error running command".
                 (Asked::Subtitle, Err(_)) => report(&mut self.error, tr("couldn't load that subtitle")),
+                (Asked::Copy, Ok(())) => frame = true,
+                (Asked::Copy, Err(e)) => {
+                    p.panel.copying = false;
+                    report(&mut self.error, format!("copying the frame: {e}"));
+                }
             }
         }
+        if frame {
+            let path = frame_file(&self.data_dir);
+            self.spawn(ctx, async move { Ok(Msg::Frame(tokio::task::spawn_blocking(move || read_frame(&path)).await?.map_err(|e| format!("{e:#}")))) });
+        }
+        let Some(p) = &mut self.player else { return };
         if self.sleep.is_some_and(|(t, _)| Instant::now() >= t) {
             self.sleep = None;
             self.timer_paused = Some(false);
@@ -109,10 +139,33 @@ impl App {
         }
         let st = &p.player.state;
         self.timer_paused = timer_pause_step(self.timer_paused, st.paused);
-        if autoplay_due(self.autoplay_next, self.timer_paused, p.auto_pause, at_end(st.pos, st.dur, st.paused, st.eof)) && !p.looping() && self.playing_episode().is_some() {
-            return self.play_next(ctx);
+        let went_back = st.pos < st.dur * 0.9;
+        if autoplay_due(self.autoplay_next, self.timer_paused, p.auto_pause, at_end(st.pos, st.dur, st.paused, st.eof)) && !p.looping()
+            && let Some(o) = self.playing_episode()
+        {
+            // After the last episode there is nothing to ask about.
+            let ask = self.switches.still_watching && o.next_episode().is_some();
+            if self.attendance.may_play_next(ask) {
+                return self.play_next(ctx);
+            }
+        } else if self.attendance.asking && went_back {
+            // Gone back into the video. Only that: a click beside the question unpauses for a moment.
+            self.attendance.reset();
         }
         let Some(p) = &mut self.player else { return };
+        let st = &p.player.state;
+        // Not in a loop, which would come back to it, nor before the position is known: a resumed video is not at 0.
+        if self.switches.auto_skip && !(st.paused || st.buffering || st.seeking || p.looping())
+            && let Some((pos, dur)) = p.player.position()
+            && let Some(sk) = auto_skip(p.skip_spans(), pos, dur, &p.auto_skipped)
+        {
+            p.auto_skipped.push(sk.end);
+            p.skip_done = Some(sk.end);
+            p.flash = Some((if sk.kind == SkipKind::Recap { tr("Recap skipped") } else { tr("Intro skipped") }.into(), ctx.input(|i| i.time) + 2.0));
+            if let Err(e) = p.seek(self.cast.session.as_ref(), sk.end, false) {
+                report(&mut self.error, e);
+            }
+        }
         if self.last_poll.elapsed() < Duration::from_secs(1) {
             return;
         }
@@ -259,7 +312,8 @@ impl App {
                 };
                 // First source whose fetch hasn't failed.
                 let failed = |u: &String| self.posters.get(u).is_some_and(|p| p.failed);
-                let url = [v.thumbnail.clone(), o.background.clone(), m.poster.clone()].into_iter().flatten().find(|u| !failed(u));
+                let still = v.thumbnail.clone().filter(|_| !self.switches.hide_spoilers || self.watched_keys.contains(&key::item(&m.kind, &v.id)));
+                let url = [still, o.background.clone(), m.poster.clone()].into_iter().flatten().find(|u| !failed(u));
                 (m.name.clone(), label, self.image(&url, &mut want))
             });
         for u in want {
@@ -280,6 +334,12 @@ impl App {
         let mut find_tvs = false;
         let (mut search_req, mut sub_act): (bool, Option<(bool, SubFound)>) = (false, None);
         let mut style = self.sub_style;
+        let mut delays = p.delays;
+        let mut quick: Option<Quick> = None;
+        let mut load_sub: Option<String> = None;
+        if let Err(e) = p.take_dropped_subtitle(&ctx, tv.is_some()) {
+            report(&mut self.error, e);
+        }
         ui.painter().rect_filled(rect, 0, Color32::BLACK);
 
         let [vw, vh] = p.player.state.video;
@@ -380,6 +440,7 @@ impl App {
                 shot = Some(path);
             }
             if k(I) && focused.is_none() { p.stats = !p.stats }
+            if !typing { quick = quick_key(&i.events) }
             // mpv pauses on its own after a frame step.
             if k(Period) { cmd(&["frame-step"]) }
             if k(Comma) { cmd(&["frame-back-step"]) }
@@ -392,7 +453,7 @@ impl App {
             toggle_fs |= k(F);
             // egui drops the focus on Escape before this runs, so an open popover (the only place to type) closes first.
             if i.key_pressed(Escape) {
-                if p.menu.is_some() { p.menu = None } else if had_focus {} else if fs { toggle_fs = true } else { back = true }
+                if p.panel.help { p.panel.help = false } else if p.menu.is_some() { p.menu = None } else if had_focus {} else if fs { toggle_fs = true } else { back = true }
             }
             if i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed() || !i.events.is_empty() {
                 p.osd_until = now + 3.0;
@@ -456,9 +517,12 @@ impl App {
             back |= icon(ui, "back", rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, tr("Back to browse")).clicked();
             // Truncated with an ellipsis so a long title stops short of the buttons.
             let mut job = egui::text::LayoutJob::simple_singleline(p.title.clone(), egui::FontId::proportional(17.0), white);
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 160.0).max(0.0));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 224.0).max(0.0));
             let title = paint.layout_job(job);
             paint.galley(rect.min + vec2(82.0, 46.0 - title.size().y / 2.0), title, white);
+            if icon(ui, "shortcuts", pos2(rect.right() - 180.0, rect.top() + 46.0), icons::QUESTION, tr("Keyboard shortcuts")).on_hover_text(tr("Keyboard shortcuts")).clicked() {
+                quick = Some(Quick::Help);
+            }
             // Without windows of its own (egui's tests) there is no mini player.
             mini = !ctx.embed_viewports() && icon(ui, "mini", pos2(rect.right() - 116.0, rect.top() + 46.0), icons::PICTURE_IN_PICTURE, tr("Mini player")).clicked();
             toggle_fs |= icon(ui, "full screen", pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { tr("Exit full screen") } else { tr("Full screen") }).clicked();
@@ -493,6 +557,12 @@ impl App {
             let buf = buffered_frac(pos, st.cached_to, st.dur);
             paint.rect_filled(egui::Rect::from_min_size(track.min, vec2(track.width() * buf, th)), 2, Color32::from_gray(160).gamma_multiply(a * 0.6));
             paint.rect_filled(egui::Rect::from_min_size(track.min, vec2(track.width() * frac, th)), 2, accent(ui.ctx()).gamma_multiply(a));
+            if self.switches.chapter_marks {
+                for (t, _) in st.chapters.iter().filter(|(t, _)| *t > 0.0 && *t < st.dur) {
+                    let x = track.left() + track.width() * (t / st.dur) as f32;
+                    paint.rect_filled(egui::Rect::from_center_size(pos2(x, track.center().y), vec2(2.0, th + 6.0)), 0, white);
+                }
+            }
             let knob = pos2(track.left() + track.width() * frac, track.center().y);
             paint.circle_filled(knob, if hot { 9.0 } else { 7.0 }, accent(ui.ctx()).gamma_multiply(a));
             paint.circle_filled(knob, 3.0, white);
@@ -539,7 +609,18 @@ impl App {
                 th.leave();
             }
             paint.text(pos2(rect.left() + 24.0, by), egui::Align2::LEFT_CENTER, fmt_time(pos), font.clone(), white);
-            paint.text(pos2(rect.right() - 24.0, by), egui::Align2::RIGHT_CENTER, fmt_time(st.dur), font, white);
+            let time_left = self.switches.time_left && st.dur > 0.0;
+            let total = if time_left { format!("-{}", fmt_time(st.dur - pos)) } else { fmt_time(st.dur) };
+            paint.text(pos2(rect.right() - 24.0, by), egui::Align2::RIGHT_CENTER, total, font, white);
+            // Not beside the time under the pointer, which it would run into.
+            if time_left && !hot {
+                // A TV plays at normal speed, and the 2x of a held key ends with it.
+                let speed = if tv.is_some() { 1.0 } else if p.fast { st.speed / 2.0 } else { st.speed };
+                let ends = trf!("Ends at {time}", time = ends_at(&jiff::Zoned::now(), st.dur - pos, speed));
+                paint.text(pos2(rect.right() - 24.0, by - 24.0), egui::Align2::RIGHT_CENTER, ends, egui::FontId::proportional(13.0), Color32::from_gray(200).gamma_multiply(a));
+                // Paused, the clock moves on without the video.
+                ctx.request_repaint_after(Duration::from_secs(5));
+            }
 
             // Control row: play, next episode, volume on the left; audio, subtitles, playback on the right.
             let y = rect.bottom() - 38.0;
@@ -548,7 +629,18 @@ impl App {
                 cmd(&["cycle", "pause"]);
             }
             next = has_next && icon(ui, "next", pos2(x(1.0), y), icons::SKIP_FORWARD, tr("Next episode")).clicked();
-            let vx = x(if has_next { 2.0 } else { 1.0 });
+            let mut slot = if has_next { 2.0 } else { 1.0 };
+            if !st.chapters.is_empty() && chapter_room(slot, rect.width()) {
+                for (id, glyph, label, dir) in [("previous chapter", icons::CARET_LINE_LEFT, tr("Previous chapter"), -1), ("next chapter", icons::CARET_LINE_RIGHT, tr("Next chapter"), 1)] {
+                    if icon(ui, id, pos2(x(slot), y), glyph, label).on_hover_text(label).clicked()
+                        && let Some(t) = chapter_target(&st.chapters, st.pos, dir)
+                    {
+                        seek = Some((t, false));
+                    }
+                    slot += 1.0;
+                }
+            }
+            let vx = x(slot);
             let vol = icon(ui, "mute", pos2(vx, y), if st.muted || p.volume <= 0.0 { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, tr("Mute"));
             if vol.clicked() {
                 cmd(&["cycle", "mute"]);
@@ -645,28 +737,8 @@ impl App {
                                         if menu_row(ui, label, sel).clicked() {
                                             let v = id.map_or("no".to_string(), |i| i.to_string());
                                             cmd(&["set", prop, &v]);
-                                            // Remember the subtitle choice for the next video: Off, or the picked language first in `slang`.
-                                            if kind == "audio" {
-                                                // Remember the audio language: the picked track's language first in `alang`.
-                                                if let Some(v) = lang.and_then(|l| prefer_lang(&self.langs[0], l)) {
-                                                    self.langs[0] = v.clone();
-                                                    if let Err(e) = settings::ALANG.set(&self.db, &v) {
-                                                        report(&mut self.error, format!("saving alang: {e:#}"));
-                                                    }
-                                                }
-                                            }
-                                            if kind == "sub" {
-                                                let mut save = vec![settings::SUB_OFF.entry(&Some(id.is_none()))];
-                                                // shortcut: name-only addon languages ("English") fail `valid_langs` and aren't remembered; map names to codes if users hit it.
-                                                if let Some(v) = lang.and_then(|l| prefer_lang(&self.langs[1], l)) {
-                                                    self.langs[1] = v.clone();
-                                                    save.push(settings::SLANG.entry(&v));
-                                                }
-                                                for (k, v) in save {
-                                                    if let Err(e) = self.db.set_setting(k, &v) {
-                                                        report(&mut self.error, format!("saving {k}: {e:#}"));
-                                                    }
-                                                }
+                                            if let Err(e) = remember_track(&self.db, &mut self.langs, kind, id.is_none(), lang) {
+                                                report(&mut self.error, format!("saving the track choice: {e:#}"));
                                             }
                                         }
                                     }
@@ -675,9 +747,9 @@ impl App {
                                     caption(ui, tr("Hidden: the audio is in this language. Pick the track again to show it."));
                                 }
                                 if kind == "audio" {
-                                    style.audio_delay += stepper(ui, tr("Audio delay"), &format!("{:+.1}s", style.audio_delay)) as f64 * 0.1;
-                                    if style.audio_delay != 0.0 && link_button(ui, tr("Reset delay")).clicked() {
-                                        style.audio_delay = 0.0;
+                                    delays.audio += stepper(ui, tr("Audio delay"), &format!("{:+.1}s", delays.audio)) as f64 * 0.1;
+                                    if delays.audio != 0.0 && link_button(ui, tr("Reset delay")).clicked() {
+                                        delays.audio = 0.0;
                                     }
                                     menu_heading(ui, tr("Volume"));
                                     let t = &mut self.tuning;
@@ -719,6 +791,19 @@ impl App {
                                     }
                                 }
                                 if kind == "sub" {
+                                    ui.add_space(8.0);
+                                    if block_button(ui, tr("Load subtitle file")).on_hover_text(tr("Or drop the file on the player")).clicked() {
+                                        p.panel.sub_open = !p.panel.sub_open;
+                                    }
+                                    if p.panel.sub_open {
+                                        ui.add_space(4.0);
+                                        let r = ui.add(egui::TextEdit::singleline(&mut p.panel.sub_path).hint_text("/path/to/subtitles.srt").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).accessible_name(tr("Path of the subtitle file"));
+                                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        caption(ui, tr("Or drop the file on the player"));
+                                        if small_button(ui, tr("Load")).clicked() || enter {
+                                            load_sub = Some(p.panel.sub_path.clone());
+                                        }
+                                    }
                                     menu_heading(ui, tr("Search"));
                                     let s = &mut p.search;
                                     if block_button(ui, if s.open { tr("Hide search") } else { tr("Search subtitles") }).clicked() {
@@ -751,13 +836,28 @@ impl App {
                                     }
                                     menu_heading(ui, tr("Style"));
                                     style.scale = (style.scale * 10.0).round() / 10.0 + stepper(ui, tr("Size"), &format!("{:.1}x", style.scale)) as f64 * 0.1;
+                                    field_label(ui, tr("Font"));
+                                    chip_row(ui, |ui| {
+                                        for (name, font) in SUB_FONTS {
+                                            if pill(ui, tr(name), self.sub_font == font, egui::Role::RadioButton).clicked() {
+                                                (self.sub_font, self.font_entry) = (font.into(), font.into());
+                                                if let Err(e) = p.player.set_sub_font(font).and_then(|()| settings::SUB_FONT.set(&self.db, &self.sub_font)) {
+                                                    report(&mut self.error, format!("setting the subtitle font: {e:#}"));
+                                                }
+                                            }
+                                        }
+                                        // One named in Settings.
+                                        if !SUB_FONTS.iter().any(|(_, f)| *f == self.sub_font) {
+                                            pill(ui, &self.sub_font, true, egui::Role::RadioButton);
+                                        }
+                                    });
                                     swatch_row(ui, tr("Color"), &SUB_COLORS, &mut style.color);
                                     swatch_row(ui, tr("Outline"), &SUB_OUTLINES, &mut style.outline);
                                     style.pos += stepper(ui, tr("Position"), &format!("{}%", style.pos)) as f64 * 5.0;
                                     switch_row(ui, tr("Background box"), &mut style.background);
-                                    style.delay += stepper(ui, tr("Delay"), &format!("{:+.1}s", style.delay)) as f64 * 0.1;
-                                    if style.delay != 0.0 && link_button(ui, tr("Reset delay")).clicked() {
-                                        style.delay = 0.0;
+                                    delays.sub += stepper(ui, tr("Delay"), &format!("{:+.1}s", delays.sub)) as f64 * 0.1;
+                                    if delays.sub != 0.0 && link_button(ui, tr("Reset delay")).clicked() {
+                                        delays.sub = 0.0;
                                     }
                                 }
                                 let (i, lang) = if kind == "audio" { (0, &settings::ALANG) } else { (1, &settings::SLANG) };
@@ -783,6 +883,28 @@ impl App {
                                     error_caption(ui, tr("Use codes like en,eng,pt-BR (max 8)"));
                                 }
                             } else {
+                                menu_heading(ui, tr("Jump to a time"));
+                                ui.horizontal(|ui| {
+                                    ui.set_min_height(32.0);
+                                    let width = ui.available_width() - 80.0;
+                                    let r = ui.add(egui::TextEdit::singleline(&mut p.panel.jump).hint_text("1:23:45").desired_width(width).margin(vec2(8.0, 6.0))).accessible_name(tr("Jump to a time"));
+                                    if std::mem::take(&mut p.panel.focus_jump) {
+                                        r.request_focus();
+                                        // The panel may still be scrolled down from before.
+                                        r.scroll_to_me(Some(Align::Center));
+                                    }
+                                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let to = parse_time(&p.panel.jump).filter(|t| *t <= st.dur);
+                                    if (ui.add_enabled_ui(to.is_some(), |ui| small_button(ui, tr("Go"))).inner.clicked() || enter)
+                                        && let Some(t) = to
+                                    {
+                                        seek = Some((t, false));
+                                        p.panel.jump.clear();
+                                    }
+                                });
+                                if !p.panel.jump.trim().is_empty() && parse_time(&p.panel.jump).is_none_or(|t| t > st.dur) {
+                                    error_caption(ui, trf!("Type a time up to {total}, like 1:23:45", total = fmt_time(st.dur)));
+                                }
                                 menu_heading(ui, tr("Speed"));
                                 chip_row(ui, |ui| {
                                     for sp in SPEEDS {
@@ -831,6 +953,18 @@ impl App {
                                     p.zoom = 0;
                                     cmd(&["set", "video-zoom", "0"]);
                                 }
+                                field_label(ui, tr("Rotate"));
+                                chip_row(ui, |ui| {
+                                    for deg in ROTATIONS {
+                                        if pill(ui, &format!("{deg}°"), p.panel.rotate == deg, egui::Role::RadioButton).clicked() {
+                                            p.panel.rotate = deg;
+                                            cmd(&["set", "video-rotate", &deg.to_string()]);
+                                        }
+                                    }
+                                });
+                                if switch_row(ui, tr("Deinterlace"), &mut p.panel.deinterlace).changed() {
+                                    cmd(&["set", "deinterlace", if p.panel.deinterlace { "yes" } else { "no" }]);
+                                }
                                 for (label, reset, prop, setting, v) in [(tr("Brightness"), tr("Reset brightness"), "brightness", &settings::BRIGHTNESS, &mut self.tuning.brightness), (tr("Contrast"), tr("Reset contrast"), "contrast", &settings::CONTRAST, &mut self.tuning.contrast)] {
                                     let mut new = *v + 5 * stepper(ui, label, &if *v == 0 { "0".into() } else { format!("{v:+}") });
                                     if *v != 0 && link_button(ui, reset).clicked() {
@@ -844,6 +978,10 @@ impl App {
                                             report(&mut self.error, format!("saving {}: {e:#}", setting.key));
                                         }
                                     }
+                                }
+                                ui.add_space(8.0);
+                                if block_button(ui, tr("Copy frame to clipboard")).clicked() {
+                                    quick = Some(Quick::CopyFrame);
                                 }
                                 menu_heading(ui, tr("Loop"));
                                 chip_row(ui, |ui| {
@@ -922,7 +1060,7 @@ impl App {
         // Up next: in an episode's last 30 s, a card slides in from the right to play the next one.
         if let Some((series, label, img)) = up_next {
             // Needs a duration over 60 s so a short or still-loading stream doesn't show the card at once.
-            let open = !p.next_dismissed && !p.looping() && rect.width() >= 362.0 && st.dur > 60.0 && st.dur - st.pos <= 30.0;
+            let open = !p.next_dismissed && !self.attendance.asking && !p.looping() && rect.width() >= 362.0 && st.dur > 60.0 && st.dur - st.pos <= 30.0;
             let t = ctx.animate_bool_with_time(ui.scope_id().with("up_next"), open, 0.4);
             card_shown = t > 0.0;
             if t > 0.0 {
@@ -982,8 +1120,8 @@ impl App {
         if p.skip_done.is_some_and(|e| st.pos >= e) {
             p.skip_done = None;
         }
-        let spans = p.skips.iter().copied().chain(chapter_skips(&st.chapters, st.dur)).chain(p.db_skips.iter().flatten().copied());
-        if let Some(sk) = spans.filter(|s| !(has_next && s.kind == SkipKind::Credits && (card_shown || p.next_dismissed || p.looping())) && p.skip_done != Some(s.end)).find(|s| s.start <= st.pos && st.pos < s.end)
+        let skip = p.skip_spans().filter(|s| !(has_next && s.kind == SkipKind::Credits && (card_shown || p.next_dismissed || p.looping())) && p.skip_done != Some(s.end)).find(|s| s.start <= st.pos && st.pos < s.end);
+        if let Some(sk) = skip
             && rect.width() >= 250.0
         {
             let to_next = has_next && sk.kind == SkipKind::Credits;
@@ -1014,6 +1152,25 @@ impl App {
                 report(&mut self.error, e);
             }
             let _ = p.player.apply_sub_style(&style);
+        }
+        let delays = delays.clamped();
+        if delays != p.delays {
+            p.delays = delays;
+            if let Err(e) = p.player.apply_delays(&delays).and_then(|()| save_delays(&self.db, &p.key, &delays)) {
+                report(&mut self.error, e);
+            }
+        }
+        if let Some(typed) = load_sub {
+            match subtitle_path(&typed) {
+                Ok(path) => match p.player.add_sub(&path, "") {
+                    Ok(()) => (p.panel.sub_open, p.panel.sub_path) = (false, String::new()),
+                    Err(e) => report(&mut self.error, e),
+                },
+                Err(e) => report(&mut self.error, e),
+            }
+        }
+        if p.panel.help && ui_shortcuts(ui, rect) {
+            p.panel.help = false;
         }
         p.volume = p.volume.clamp(0.0, if p.on_tv { TV_VOLUME_MAX } else { VOLUME_MAX });
         if p.volume != old_vol {
@@ -1122,6 +1279,11 @@ impl App {
             self.stop_player();
         } else if next {
             self.play_next(&ctx);
+        } else {
+            if let Some(q) = quick {
+                self.quick(&ctx, q);
+            }
+            self.ask_still_watching(ui, rect);
         }
     }
 }

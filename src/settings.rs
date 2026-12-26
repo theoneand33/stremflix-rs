@@ -3,7 +3,7 @@
 
 use crate::db::Db;
 use crate::i18n::LANGUAGES;
-use crate::player::{BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX};
+use crate::player::{BOOSTS, BUFFER_SIZES, PASSTHROUGHS, Delays, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX, valid_font};
 use crate::torrent::Profile;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -95,6 +95,10 @@ pub const THEME_LIGHT: Setting<bool> = Setting::new("theme", || false, |s| Some(
 pub const ACCENT: Setting<String> = text("accent");
 pub const UI_SCALE: Setting<f32> = Setting::new("ui_scale", || 1.0, |s| s.parse().ok().map(clamp_scale), |v| v.to_string());
 pub const SUB_STYLE: Setting<SubStyle> = Setting::new("sub_style", SubStyle::default, |s| Some(SubStyle::decode(s)), SubStyle::encode);
+/// Font of subtitles without one of their own; empty is mpv's default.
+pub const SUB_FONT: Setting<String> = Setting::new("sub_font", String::new, valid_font, String::clone);
+/// At `delays:<progress key>`: subtitle and audio delay of one video.
+pub const DELAYS: Setting<Delays> = Setting::new("delays", Delays::default, Delays::decode, Delays::encode);
 /// Videos start with subtitles off: `None` until chosen once (see [`subs_off`]).
 pub const SUB_OFF: Setting<Option<bool>> = Setting::new("sub_off", || None, |s| Some(Some(!matches!(s, "0" | ""))), |v| if *v == Some(true) { "1" } else { "0" }.into());
 /// Hide subtitles while the audio is in their language.
@@ -125,6 +129,12 @@ pub const BOOST: Setting<u32> = Setting::new("audio_boost", || 0, |s| s.parse().
 /// Paths of the user's GLSL shaders, in the order they run.
 pub const SHADERS: Setting<Vec<String>> = keys("shaders");
 pub const AUTOPLAY_NEXT: Setting<bool> = flag("autoplay_next", || true);
+/// Opt-in switches, read together as [`Switches`].
+pub const AUTO_SKIP: Setting<bool> = flag("auto_skip", || false);
+pub const STILL_WATCHING: Setting<bool> = flag("still_watching", || false);
+pub const TIME_LEFT: Setting<bool> = flag("time_left", || false);
+pub const CHAPTER_MARKS: Setting<bool> = flag("chapter_marks", || false);
+pub const HIDE_SPOILERS: Setting<bool> = flag("hide_spoilers", || false);
 pub const INTRODB: Setting<bool> = flag("introdb", || true);
 pub const NOTIFY_EPS: Setting<bool> = flag("notify_eps", || true);
 pub const TRAY_ON_CLOSE: Setting<bool> = flag("tray_on_close", || false);
@@ -197,13 +207,38 @@ pub const HISTORY_TITLE: Setting<Option<(String, Option<String>)>> = Setting::ne
 pub const WATCHED_BITFIELD: Setting<Option<String>> = Setting::new("bitfield", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
 
 /// Settings an export carries. Not secrets (`stremio_auth`), local paths, or `external_player` (a command to run).
-pub const EXPORTED: [&str; 10] = [AUTOPLAY_NEXT.key, HWDEC.key, SUB_STYLE.key, SUB_OFF.key, SUB_SMART.key, TORRENT_CACHE.key, TORRENT_PROFILE.key, DEFAULT_SPEED.key, ALANG.key, SLANG.key];
+pub const EXPORTED: [&str; 11] = [AUTOPLAY_NEXT.key, HWDEC.key, SUB_STYLE.key, SUB_FONT.key, SUB_OFF.key, SUB_SMART.key, TORRENT_CACHE.key, TORRENT_PROFILE.key, DEFAULT_SPEED.key, ALANG.key, SLANG.key];
 
 /// Whether videos start with subtitles off: as last chosen, else off on a fresh install and on with a legacy `slang`.
 pub fn subs_off(db: &Db) -> Result<bool> {
     Ok(match SUB_OFF.get(db)? {
         Some(off) => off,
         None => SLANG.get(db)?.is_empty(),
+    })
+}
+
+/// Player behavior that is off until the user turns it on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Switches {
+    /// Skip intros and recaps without the button.
+    pub auto_skip: bool,
+    /// Ask after several episodes played by themselves.
+    pub still_watching: bool,
+    /// Show the time left and when the video ends.
+    pub time_left: bool,
+    /// Mark the chapters on the seek bar.
+    pub chapter_marks: bool,
+    /// Keep pictures of unwatched episodes off the screen.
+    pub hide_spoilers: bool,
+}
+
+pub fn switches(db: &Db) -> Result<Switches> {
+    Ok(Switches {
+        auto_skip: AUTO_SKIP.get(db)?,
+        still_watching: STILL_WATCHING.get(db)?,
+        time_left: TIME_LEFT.get(db)?,
+        chapter_marks: CHAPTER_MARKS.get(db)?,
+        hide_spoilers: HIDE_SPOILERS.get(db)?,
     })
 }
 
@@ -320,6 +355,25 @@ mod tests {
         assert_eq!(BINGE_GROUP.get_at(&db, "series:tt1").unwrap(), None, "no group clears it");
         SEARCH_HISTORY.set(&db, &vec!["b".into(), "a".into()]).unwrap();
         assert_eq!(SEARCH_HISTORY.get(&db).unwrap(), ["b", "a"]);
+    }
+
+    #[test]
+    fn delays_belong_to_one_video() {
+        let (_d, db) = db();
+        db.set_setting(SUB_STYLE.key, "1,0,0,2.5,-1,0,100").unwrap();
+        DELAYS.set_at(&db, "movie:tt1", &Delays { sub: 0.5, audio: -0.2 }).unwrap();
+        assert_eq!(DELAYS.get_at(&db, "movie:tt1").unwrap(), Delays { sub: 0.5, audio: -0.2 });
+        assert_eq!(DELAYS.get_at(&db, "movie:tt2").unwrap(), Delays::default(), "not the old global delay either");
+    }
+
+    #[test]
+    fn switches_are_off_until_turned_on() {
+        let (_d, db) = db();
+        assert_eq!(switches(&db).unwrap(), Switches::default());
+        for s in [&AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS] {
+            s.set(&db, &true).unwrap();
+        }
+        assert_eq!(switches(&db).unwrap(), Switches { auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true });
     }
 
     #[test]

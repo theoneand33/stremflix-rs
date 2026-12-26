@@ -194,9 +194,10 @@ impl App {
         let (mut want, mut open, mut play, mut quick, mut resume) = (Vec::new(), None, None, None, None);
         let mut remove: Option<String> = None;
         let mut cont = None;
+        let mut over = None;
         let mut trailer = None;
         match self.featured() {
-            Some(meta) => self.ui_hero(ui, &meta, &mut want, &mut open, &mut play, &mut trailer),
+            Some(meta) => self.ui_hero(ui, &meta, &mut want, &mut open, &mut play, &mut over, &mut trailer),
             None if self.rows.is_empty() => {
                 ui.add_space(40.0);
                 muted(ui, tr("Install an addon with a catalog in Addons to start browsing."));
@@ -360,6 +361,19 @@ impl App {
                             ui.painter().circle_filled(x.center(), 14.0, Color32::from_black_alpha(if xr.hovered() { 210 } else { 140 }));
                             ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::new(16.0, phosphor()), Color32::WHITE);
                         }
+                        // Beside it, for one that has a position to give up.
+                        let over_at = x.center() - vec2(34.0, 0.0);
+                        if p.position > 0.0 {
+                            let or = ui.interact(egui::Rect::from_center_size(over_at, vec2(28.0, 28.0)), r.id.with("start over"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Start over"));
+                            or.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Start {title} over", title = p.title)));
+                            if r.contains_pointer() || or.has_focus() {
+                                ui.painter().circle_filled(over_at, 14.0, Color32::from_black_alpha(if or.hovered() { 210 } else { 140 }));
+                                ui.painter().text(over_at, egui::Align2::CENTER_CENTER, icons::ARROW_COUNTER_CLOCKWISE, egui::FontId::new(16.0, phosphor()), Color32::WHITE);
+                            }
+                            if or.clicked() {
+                                over = Some(p.clone());
+                            }
+                        }
                         if xr.clicked() {
                             remove = Some(p.key.clone());
                         } else if card_play(ui, &r, rect, &p.title) {
@@ -501,6 +515,9 @@ impl App {
         if let Some(p) = cont {
             self.resume(&ctx, p);
         }
+        if let Some(p) = over {
+            self.start_over(&ctx, p);
+        }
         if let Some(p) = resume {
             self.open_progress(&ctx, p);
         }
@@ -544,7 +561,7 @@ impl App {
 
     /// Edge-to-edge banner under the header: backdrop fading into the page, then the title.
     /// On Home the title, Play and description are centered; on the open title's page they sit left,
-    /// with its facts and the Library and Trailer buttons. A clicked trailer goes to `trailer`.
+    /// with its facts and the Library and Trailer buttons. A clicked trailer goes to `trailer`, a progress to start over to `over`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ui_hero(
         &mut self,
@@ -553,6 +570,7 @@ impl App {
         want: &mut Vec<String>,
         open: &mut Option<(MetaPreview, bool)>,
         play: &mut Option<(String, String, String, Subs)>,
+        over: &mut Option<Progress>,
         trailer: &mut Option<Stream>,
     ) {
         let detail = self.selected.as_ref().is_some_and(|(m, ..)| m == meta);
@@ -611,6 +629,12 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
                     (do_play, choose) = (main.clicked(), arrow.clicked());
+                    let started = self.play_key().and_then(|(k, _)| self.db.progress(&k).ok().flatten()).filter(|p| p.position > 0.0);
+                    if let Some(p) = started
+                        && round_button(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Start over")).clicked()
+                    {
+                        *over = Some(p);
+                    }
                     let label = if in_lib { format!("{}  {}", icons::CHECK, tr("In library")) } else { format!("{}  {}", icons::PLUS, tr("Library")) };
                     if dark_pill(ui, &label).clicked() {
                         self.toggle_saved(meta);

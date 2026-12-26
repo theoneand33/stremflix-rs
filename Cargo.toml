@@ -18,7 +18,8 @@ egui = { version = "0.37.0", default-features = false, features = ["monochrome_e
 flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.4.3"
-jiff = { version = "0.2.39", default-features = false, features = ["std"] }
+# The time zone features are for "Ends at"; Windows has no zone files, so its build bundles them.
+jiff = { version = "0.2.39", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 if-addrs = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 keepawake = "0.6"

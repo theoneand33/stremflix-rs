@@ -106,6 +106,11 @@ pub(crate) fn saved_facts(d: &Meta) -> (Option<i32>, Option<f64>) {
     (d.release_info.as_deref().and_then(parse_year), d.imdb_rating.as_deref().and_then(|r| r.trim().parse::<f64>().ok()).filter(|r| (0.0..=10.0).contains(r)))
 }
 
+/// One of `n` (at least 1) items, each as likely as the others for a random `r`.
+pub(crate) fn pick_index(n: usize, r: u32) -> usize {
+    (u64::from(r) * n as u64 >> 32) as usize
+}
+
 /// Case-insensitive substring match; a blank query matches everything.
 pub(crate) fn title_matches(title: &str, query: &str) -> bool {
     title.to_lowercase().contains(&query.trim().to_lowercase())
@@ -165,6 +170,12 @@ mod tests {
         // Query combines with kind and sort.
         assert_eq!(keys(saved_view(&items, LibKind::All, LibSort::Title, " A ")), ["movie:tt3", "series:tt2", "movie:tt1"]);
         assert_eq!(keys(saved_view(&items, LibKind::Movie, LibSort::Added, "ALPH")), ["movie:tt3"]);
+    }
+
+    #[test]
+    fn random_picks_cover_every_item() {
+        assert_eq!((pick_index(1, 0), pick_index(1, u32::MAX)), (0, 0));
+        assert_eq!((pick_index(3, 0), pick_index(3, u32::MAX / 2), pick_index(3, u32::MAX)), (0, 1, 2));
     }
 
     #[test]
