@@ -73,7 +73,8 @@ impl App {
         self.reload_addons();
         // Unfinished automatic downloads may come from one: they are looked up again among the addons left.
         if self.locked() {
-            self.drop_auto_jobs(ctx, |_| true);
+            let step = self.queue.forget_auto(&self.db);
+            self.apply_downloads(ctx, step);
             self.auto.recheck = true;
         }
         // Nothing loaded from a now hidden addon stays open, and replies still on their way are dropped (`nav`).

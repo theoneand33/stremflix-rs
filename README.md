@@ -93,7 +93,7 @@ A series' page has a **Download next episodes** button, off for every series. Tu
 - **Stream**: from the source (`bingeGroup`) you last played or downloaded for that series, else the only stream. With several streams and no source the app doesn't guess: it asks you to open the episode and pick one.
 - **New episodes** are looked for at startup and every 6 hours. Specials are not downloaded.
 - **Removing** or cancelling an episode's download skips that episode.
-- **Failures**: a failed download is tried again at those checks with a newly looked up link, 3 times in all; Resume tries once more. When the disk is full, automatic downloads stop until you press Resume on, or remove, the one that says "Disk full".
+- **Failures**: a failed download is tried again at those checks with a newly looked up link, 3 times in all; Resume tries once more. When the disk is full, automatic downloads stop until you press Resume on, or remove, the one that says "Disk full" (or turn its series off).
 - **Child-safe profile**: series turned on before locking go on, using only the addons the lock allows. The button is hidden while locked.
 
 An episode that is downloaded, automatically or by you, plays from its file, with the subtitles your addons offer (it waits at most 4 seconds for them). **Show streams** on its page lists the online ones.

@@ -276,11 +276,13 @@ impl Queue {
         self.pump(db, step)
     }
 
-    /// Resuming one also says there is space again, so the others no longer hold automatic downloads back.
+    /// Resuming one that ran out of disk space also says there is some again, so the others like it no longer hold
+    /// automatic downloads back.
     pub fn resume(&mut self, db: &Db, i: usize) -> Step {
+        let was_full = self.jobs[i].state == State::DiskFull;
         let mut step = self.set_state(db, i, State::Queued, Step::default());
         for i in 0..self.jobs.len() {
-            if self.jobs[i].state == State::DiskFull {
+            if was_full && self.jobs[i].state == State::DiskFull {
                 step = self.set_state(db, i, State::Failed, step);
             }
         }
@@ -294,16 +296,38 @@ impl Queue {
 
     /// Try the failed job `i` again from `source`, looked up anew: links often expire.
     pub fn retry(&mut self, db: &Db, i: usize, source: String, headers: Vec<(String, String)>) -> Step {
-        let j = &mut self.jobs[i];
-        if j.source != source {
-            if let Err(e) = db.set_download_source(&j.d, &source, &headers) {
-                return Step { errors: vec![format!("saving download state: {e:#}")], ..Default::default() };
-            }
-            j.validator = if is_torrent(&source) { IMMUTABLE.into() } else { String::new() };
-            (j.source, j.headers, j.got, j.total) = (source, headers, 0, 0);
+        if let Err(e) = self.set_source(db, i, source, headers) {
+            return Step { errors: vec![format!("saving download state: {e:#}")], ..Default::default() };
         }
         let step = self.set_state(db, i, State::Queued, Step::default());
         self.pump(db, step)
+    }
+
+    fn set_source(&mut self, db: &Db, i: usize, source: String, headers: Vec<(String, String)>) -> Result<()> {
+        let j = &mut self.jobs[i];
+        if j.source != source {
+            db.set_download_source(&j.d, &source, &headers)?;
+            j.validator = if is_torrent(&source) { IMMUTABLE.into() } else { String::new() };
+            (j.source, j.headers, j.got, j.total) = (source, headers, 0, 0);
+        }
+        Ok(())
+    }
+
+    /// Drop every unfinished automatic download, as their addons may be hidden now. Those that ran out of disk space stay,
+    /// to go on holding the others back, but without their link: resumed, they fail and get a new one.
+    pub fn forget_auto(&mut self, db: &Db) -> Step {
+        let mut step = Step::default();
+        for i in (0..self.jobs.len()).rev().filter(|&i| self.jobs[i].is_auto()).collect::<Vec<_>>() {
+            let kept = self.jobs[i].state == State::DiskFull && self.set_source(db, i, String::new(), vec![]).inspect_err(|e| step.errors.push(format!("saving download state: {e:#}"))).is_ok();
+            if !kept {
+                let removed = self.remove(db, i);
+                step.start.extend(removed.start);
+                step.errors.extend(removed.errors);
+            }
+        }
+        // Removing one can start another that is then removed as well.
+        step.start.retain(|t| self.jobs.iter().any(|j| j.d.path == t.path && j.run == t.run));
+        step
     }
 
     /// Forget job `i`: stop it, delete its `.part` file and its row.
@@ -738,8 +762,30 @@ mod tests {
         assert!(q.start_auto(&db).start.is_empty());
         assert_eq!(add(&db, &mut q, "M").start.len(), 1);
         _ = q.remove(&db, 3);
+        // Resuming something else says nothing about the disk.
+        let m = add(&db, &mut q, "M").start;
+        _ = q.pause(&db, 3);
+        _ = done(&mut q, &db, &m[0], Err("stopped".into()));
+        assert!(q.resume(&db, 3).start.iter().all(|t| t.source.ends_with("M.mkv")) && q.jobs()[0].state == State::DiskFull);
+        _ = q.remove(&db, 3);
         assert_eq!(q.resume(&db, 0).start.len(), 2, "A and the waiting C");
         assert_eq!(q.jobs()[1].state, State::Failed);
+    }
+
+    #[test]
+    fn forgetting_automatic_downloads_keeps_the_full_disk_stop_without_the_link() {
+        let (dir, db, mut q) = queue();
+        let t = add_auto(&db, &mut q, "A").start;
+        _ = add_auto(&db, &mut q, "B");
+        _ = add(&db, &mut q, "M");
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        _ = q.on_event(&db, Event::Done { path: t[0].path.clone(), run: t[0].run, res: Err(anyhow::Error::from(full).into()) });
+        _ = q.forget_auto(&db);
+        for q in [&q, &Queue::load(&db, dir.path()).unwrap()] {
+            assert_eq!(q.jobs().iter().map(|j| (j.d.title.as_str(), j.source.as_str())).collect::<Vec<_>>(), [("A", ""), ("M", "https://x.example/M.mkv")]);
+            assert_eq!(q.jobs()[0].state, State::DiskFull);
+        }
+        assert!(add_auto(&db, &mut q, "C").start.is_empty(), "still held");
     }
 
     #[test]

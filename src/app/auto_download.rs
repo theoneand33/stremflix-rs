@@ -166,7 +166,8 @@ impl App {
         let want = self.wanted_episodes(series);
         // Only episodes the list has: one from another addon may use other ids.
         let gone: Vec<Video> = self.auto.episodes.get(series).into_iter().flatten().filter(|v| !want.contains(v)).cloned().collect();
-        self.drop_auto_jobs(ctx, |d| series_key(d) == series && gone.iter().any(|v| v.id == d.video_id));
+        // One that ran out of disk space stays: it holds the others back until the user acts.
+        self.drop_auto_jobs(ctx, |j| j.state != State::DiskFull && series_key(&j.d) == series && gone.iter().any(|v| v.id == j.d.video_id));
         for v in want {
             let episode = key::item(kind, &v.id);
             let ask = self.ask(series, kind, &v.id);
@@ -259,7 +260,7 @@ impl App {
             self.auto_episodes(meta, &self.episodes.clone());
         } else {
             self.auto.episodes.remove(&series);
-            self.drop_auto_jobs(ctx, |d| series_key(d) == series);
+            self.drop_auto_jobs(ctx, |j| series_key(&j.d) == series);
         }
     }
 
@@ -292,8 +293,8 @@ impl App {
     }
 
     /// Drop the unfinished automatic downloads that `which` picks.
-    pub(crate) fn drop_auto_jobs(&mut self, ctx: &egui::Context, which: impl Fn(&Download) -> bool) {
-        while let Some(i) = self.queue.jobs().iter().position(|j| j.is_auto() && which(&j.d)) {
+    fn drop_auto_jobs(&mut self, ctx: &egui::Context, which: impl Fn(&download::Job) -> bool) {
+        while let Some(i) = self.queue.jobs().iter().position(|j| j.is_auto() && which(j)) {
             // Looked up again if it is wanted once more.
             self.auto.asked.remove(&self.queue.jobs()[i].d.key());
             let step = self.queue.remove(&self.db, i);
