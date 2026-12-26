@@ -271,7 +271,7 @@ impl App {
         let local = self.local_file(&key);
         if self.detached(ctx) {
             if let Some(source) = local {
-                return self.start_play(ctx, Request { key, title, source, subs: vec![], sleep, origin: Some(o), nav: None });
+                return self.start_play(ctx, Request { key, title, source, subs: vec![], sleep, origin: Some(o), nav: None, attempt: Attempt::default() });
             }
             let fetch = self.fetch_streams(&o.meta.kind, o.episode.as_ref().map_or("", |v| &v.id));
             return self.spawn_or(ctx, |e| Msg::NextFailed(key, e), async move {

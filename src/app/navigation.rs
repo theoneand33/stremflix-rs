@@ -338,7 +338,7 @@ impl App {
             (self.selected, self.episode) = (Some((meta, vec![], vec![])), episode);
             let origin = self.origin(&key, &source);
             let nav = Some(self.begin_nav());
-            return self.start_play(ctx, Request { key, title, source, subs: vec![], sleep, origin, nav });
+            return self.start_play(ctx, Request { key, title, source, subs: vec![], sleep, origin, nav, attempt: Attempt::default() });
         }
         let id = episode.as_ref().map_or(meta.id.clone(), |v| v.id.clone());
         let fetch = self.fetch_streams(&meta.kind, &id);
