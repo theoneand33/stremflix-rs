@@ -77,15 +77,51 @@ impl App {
         self.build_rows(ctx);
     }
 
-    /// Torrent engine and external player options; each is saved as soon as it changes.
     pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        let mut save: Vec<(&str, String)> = Vec::new();
-        ui.add_space(8.0);
-        section_heading(ui, tr("Profile"));
-        if self.ui_profile(ui) {
+        ui.add_space(20.0);
+        if self.locked() {
+            section_heading(ui, tr("Profile"));
+            self.ui_profile(ui);
             return;
         }
-        row_title(ui, tr("Appearance"));
+        let margin = ((ui.available_width() - 910.0) / 2.0).max(0.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(margin);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width() - margin);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                page_heading(ui, tr("Settings"));
+                ui.add_space(22.0);
+                self.settings_layout(ui);
+            });
+        });
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, section: Section) {
+        let mut save = Vec::new();
+        ui.push_id(section, |ui| {
+            ui.spacing_mut().item_spacing.y = 9.0;
+            match section {
+                Section::Appearance => self.settings_appearance(ui, &mut save),
+                Section::Profile => self.settings_profile(ui),
+                Section::Home => self.settings_home(ui, &mut save),
+                Section::Player => self.settings_player(ui, &mut save),
+                Section::Subtitles => self.settings_subtitles(ui, &mut save),
+                Section::Languages => self.settings_languages(ui, &mut save),
+                Section::Torrents => self.settings_torrents(ui, &mut save),
+                Section::Network => self.settings_network(ui, &mut save),
+                Section::Data => self.settings_data(ui),
+            }
+        });
+        for (k, v) in save {
+            if let Err(e) = self.db.set_setting(k, &v) {
+                report(&mut self.error, format!("saving {k}: {e:#}"));
+            }
+        }
+    }
+
+    fn settings_appearance(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
         let languages: Vec<_> = std::iter::once((tr("System default"), String::new())).chain(LANGUAGES.iter().map(|l| (l.name, l.code.to_string()))).collect();
         if combo_row(ui, tr("Language"), &mut self.language, &languages) {
             stremflix_rs::i18n::set(&self.language, &self.locales);
@@ -98,7 +134,28 @@ impl App {
         }
         field_row(ui, tr("Theme"), |ui, _| {
             for (name, light) in [(tr("Dark"), false), (tr("Light"), true)] {
-                if pill(ui, name, self.light == light, egui::Role::RadioButton).clicked() && self.light != light {
+                let selected = self.light == light;
+                let (rect, r) = ui.allocate_exact_size(vec2(136.0, 94.0), Sense::click());
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, name));
+                let p = ui.painter();
+                let (bg, ink) = if light { (Color32::from_gray(238), BG) } else { (RAISED, Color32::WHITE) };
+                p.rect_filled(rect, 12, bg);
+                let a = accent(ui.ctx());
+                let origin = rect.min + vec2(14.0, 13.0);
+                p.rect_filled(egui::Rect::from_min_size(origin, vec2(44.0, 6.0)), 3, ink);
+                for i in 0..4 {
+                    let tile = egui::Rect::from_min_size(origin + vec2(i as f32 * 28.0, 14.0), vec2(24.0, 30.0));
+                    p.rect_filled(tile, 4, if i == 0 { a } else { ink.gamma_multiply(0.15) });
+                }
+                p.text(origin + vec2(0.0, 62.0), egui::Align2::LEFT_CENTER, name, egui::FontId::new(14.0, bold()), ink);
+                if selected {
+                    p.text(rect.right_bottom() - vec2(23.0, 19.0), egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(18.0, phosphor()), a);
+                }
+                if selected || r.hovered() {
+                    p.rect_stroke(rect.expand(2.0), 14, egui::Stroke::new(2.0, if selected { a } else { tint(ui, 80) }), egui::StrokeKind::Outside);
+                }
+                focus_ring(ui, &r, 12);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
                     self.light = light;
                     save.push(settings::THEME_LIGHT.entry(&light));
                 }
@@ -123,6 +180,24 @@ impl App {
         if !save.is_empty() {
             apply_theme(ui.ctx(), self.light, ACCENTS[self.accent].1);
         }
+        row_title(ui, tr("Customize navigation"));
+        ui.scope(|ui| {
+            ui.set_max_width(row_width(ui));
+            for (label, setting, on) in [
+                (tr("Show Discover"), &settings::SHOW_DISCOVER, &mut self.show_discover),
+                (tr("Show Library"), &settings::SHOW_LIBRARY, &mut self.show_library),
+                (tr("Show Calendar in Library"), &settings::SHOW_CALENDAR, &mut self.show_calendar),
+            ] {
+                if switch_row(ui, label, on).changed() {
+                    save.push(setting.entry(on));
+                }
+            }
+        });
+        caption(ui, tr("Hiding a section keeps its data."));
+    }
+
+    fn settings_profile(&mut self, ui: &mut egui::Ui) {
+        if self.ui_profile(ui) { return; }
         row_title(ui, tr("Stremio account"));
         let ctx = ui.ctx().clone();
         if let Some(email) = self.account.clone() {
@@ -182,47 +257,256 @@ impl App {
                 });
             }
         }
-        row_title(ui, tr("Data"));
-        if small_button(ui, tr("Export data")).on_hover_text(tr("Write addons, saved titles, progress and settings to a JSON file in the data folder")).clicked() {
-            match self.db.export_file(&self.data_dir.join("exports")) {
-                Ok(p) => self.data_msg = Some(trf!("Exported to {path}", path = p.display())),
-                Err(e) => report(&mut self.error, format!("exporting: {e:#}")),
-            }
-        }
-        caption(ui, tr("The export includes addon URLs, which can hold account tokens. Keep it private."));
-        if form_row(ui, tr("Import file"), &mut self.data_import, "/path/to/stremflix-rs-export.json", tr("Import"), Some(tr("Merges the file into your data; nothing is deleted")), false) {
-            match self.db.import_file(std::path::Path::new(self.data_import.trim())) {
-                Ok(m) => self.data_msg = Some(trf!("{result}. Restart the app to apply.", result = m)),
-                Err(e) => report(&mut self.error, format!("importing: {e:#}")),
-            }
-        }
-        if let Some(m) = &self.data_msg {
-            caption(ui, m);
-        }
-        row_title(ui, tr("Diagnostics"));
-        caption(ui, trf!("Version {v}", v = stremflix_rs::diag::version()));
-        let out = self.data_dir.join("diagnostics.txt");
-        if small_button(ui, tr("Export diagnostics")).on_hover_text(trf!("Version, OS and recent log without secrets, saved to {path}", path = out.display())).clicked() {
-            let summary = format!("addons: {}\nsigned in: {}", self.addons.len(), self.account.is_some());
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-            let res = o.open(&out).and_then(|mut f| {
-                // `mode` only applies to a new file: tighten an older one.
-                #[cfg(unix)]
-                f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-                std::io::Write::write_all(&mut f, stremflix_rs::diag::bundle(&summary).as_bytes())
+    }
+
+    fn settings_home(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
+        let ctx = ui.ctx().clone();
+        let (mut swap, mut toggle, mut reset, mut renamed) = (None, None, false, false);
+        let n = self.home_all.len();
+        for (i, (key, default)) in self.home_all.iter().enumerate() {
+            let title = row_title_of(&self.home_titles, key, default);
+            ui.horizontal(|ui| {
+                if ui.add_enabled_ui(i > 0, |ui| small_button(ui, tr("Up"))).inner.clicked() {
+                    swap = Some(i - 1);
+                }
+                if ui.add_enabled_ui(i + 1 < n, |ui| small_button(ui, tr("Down"))).inner.clicked() {
+                    swap = Some(i);
+                }
+                let hidden = self.home_hidden.contains(key);
+                if small_button(ui, if hidden { tr("Show") } else { tr("Hide") }).clicked() {
+                    toggle = Some(key.clone());
+                }
+                let Some(edit) = self.home_rename.as_mut().filter(|r| r.key == *key) else {
+                    if small_button(ui, tr("Rename")).clicked() {
+                        self.home_rename = Some(RowRename { key: key.clone(), text: title.clone(), focused: false });
+                    }
+                    let r = ui.add(egui::Label::new(if hidden { RichText::new(&title).weak() } else { RichText::new(&title) }).truncate());
+                    if title != *default {
+                        r.on_hover_text(default);
+                    }
+                    return;
+                };
+                let width = field_width(ui, 160.0).min(280.0); // room for Save and Cancel
+                let field = egui::TextEdit::singleline(&mut edit.text).hint_text(default).desired_width(width);
+                let r = ui.add(field).accessible_name(tr("Row title"));
+                if !std::mem::replace(&mut edit.focused, true) {
+                    r.request_focus();
+                }
+                let pressed = |k| r.lost_focus() && ui.input(|i| i.key_pressed(k));
+                let (enter, escape) = (pressed(egui::Key::Enter), pressed(egui::Key::Escape));
+                if small_button(ui, tr("Save")).on_hover_text(tr("Leave empty for the original title")).clicked() || enter {
+                    rename_row(&mut self.home_titles, key.clone(), default, &edit.text);
+                    (self.home_rename, renamed) = (None, true);
+                } else if small_button(ui, tr("Cancel")).clicked() || escape {
+                    self.home_rename = None;
+                }
             });
-            match res {
-                Ok(()) => self.diag_msg = Some(trf!("Diagnostics saved to {path}", path = out.display())),
-                Err(e) => report(&mut self.error, format!("diagnostics export: {e}")),
+        }
+        if self.home_all.is_empty() {
+            muted(ui, tr("No catalog rows yet."));
+        }
+        if small_button(ui, tr("Reset")).on_hover_text(tr("Addon order, original titles, nothing hidden")).clicked() {
+            reset = true;
+        }
+        if reset {
+            (renamed, self.home_rename) = (true, None);
+            self.home_titles.clear();
+        }
+        if renamed {
+            save.push(settings::HOME_TITLES.entry(&self.home_titles));
+            self.name_rows();
+        }
+        if swap.is_some() || toggle.is_some() || reset {
+            // Show and Reset need a fetch, so they rebuild. Up, Down and Hide reorder or filter the loaded rows.
+            let rebuild = reset || toggle.as_ref().is_some_and(|k| self.home_hidden.contains(k));
+            if let Some(i) = swap {
+                self.home_all.swap(i, i + 1);
+                self.home_order = self.home_all.iter().map(|(k, _)| k.clone()).collect();
+            }
+            if let Some(k) = toggle {
+                match self.home_hidden.iter().position(|x| *x == k) {
+                    Some(p) => drop(self.home_hidden.remove(p)),
+                    None => self.home_hidden.push(k),
+                }
+            }
+            if reset {
+                (self.home_order, self.home_hidden) = (Vec::new(), Vec::new());
+            }
+            save.push(settings::HOME_ORDER.entry(&self.home_order));
+            save.push(settings::HOME_HIDDEN.entry(&self.home_hidden));
+            if rebuild {
+                self.build_rows(&ctx);
+            } else {
+                let order = &self.home_all;
+                self.rows.sort_by_key(|r| order.iter().position(|(k, _)| *k == row_key(&r.src)));
+                self.rows.retain(|r| !self.home_hidden.contains(&row_key(&r.src)));
             }
         }
-        if let Some(m) = &self.diag_msg {
-            caption(ui, m);
+    }
+
+    fn settings_player(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
+        if form_row(ui, tr("External player"), &mut self.external_player, "vlc", tr("Save"), Some(tr("Command run with the stream URL; no shell")), true) {
+            save.push(settings::EXTERNAL_PLAYER.entry(&self.external_player.trim().to_string()));
         }
-        row_title(ui, tr("Torrents"));
+        ui.scope(|ui| {
+            ui.set_max_width(row_width(ui));
+            if switch_row(ui, tr("Play next episode automatically"), &mut self.autoplay_next).changed() {
+                save.push(settings::AUTOPLAY_NEXT.entry(&self.autoplay_next));
+            }
+            if switch_row(ui, tr("Get skip times from TheIntroDB (sends what you watch)"), &mut self.introdb).changed() {
+                save.push(settings::INTRODB.entry(&self.introdb));
+            }
+            for (label, setting, on) in [
+                (tr("Skip intros and recaps automatically"), &settings::AUTO_SKIP, &mut self.switches.auto_skip),
+                (tr("Ask \"Are you still watching?\" after 3 episodes"), &settings::STILL_WATCHING, &mut self.switches.still_watching),
+                (tr("Show time left and when the video ends"), &settings::TIME_LEFT, &mut self.switches.time_left),
+                (tr("Show chapter marks on the seek bar"), &settings::CHAPTER_MARKS, &mut self.switches.chapter_marks),
+                (tr("Hide pictures of unwatched episodes"), &settings::HIDE_SPOILERS, &mut self.switches.hide_spoilers),
+            ] {
+                if switch_row(ui, label, on).changed() {
+                    save.push(setting.entry(on));
+                }
+            }
+            if switch_row(ui, tr("Play in a separate window"), &mut self.player_window).changed() {
+                save.push(settings::PLAYER_WINDOW.entry(&self.player_window));
+            }
+            if switch_row(ui, tr("Hardware decoding"), &mut self.hwdec).changed() {
+                save.push(settings::HWDEC.entry(&self.hwdec));
+            }
+            if switch_row(ui, tr("Notify about new episodes"), &mut self.notify_eps).changed() {
+                save.push(settings::NOTIFY_EPS.entry(&self.notify_eps));
+            }
+            if switch_row(ui, tr("Minimize to tray on close"), &mut self.tray_on_close).changed() {
+                save.push(settings::TRAY_ON_CLOSE.entry(&self.tray_on_close));
+            }
+            if switch_row(ui, tr("Pause when minimized"), &mut self.pause_on_minimize).changed() {
+                save.push(settings::PAUSE_ON_MINIMIZE.entry(&self.pause_on_minimize));
+            }
+            field_row(ui, tr("Default speed"), |ui, _| {
+                chip_row(ui, |ui| {
+                    for sp in SPEEDS {
+                        if pill(ui, &format!("{sp}x"), self.default_speed == sp, egui::Role::RadioButton).clicked() {
+                            self.default_speed = sp;
+                            save.push(settings::DEFAULT_SPEED.entry(&sp));
+                        }
+                    }
+                });
+            });
+        });
+        for (i, setting, label) in [(0, &settings::SEEK_STEP, tr("Arrow-key seek")), (1, &settings::SEEK_STEP_SHIFT, tr("Shift + arrow seek"))] {
+            field_row(ui, label, |ui, l| {
+                field_style(ui);
+                if ui.add(egui::DragValue::new(&mut self.seek_steps[i]).range(SEEK_STEP_RANGE).suffix(" s")).labelled_by(l).changed() {
+                    save.push(setting.entry(&self.seek_steps[i]));
+                }
+            });
+        }
+        if combo_row(ui, tr("Buffer size"), &mut self.tuning.buffer, &tr_choices(&BUFFER_SIZES)) {
+            save.push(settings::BUFFER.entry(&self.tuning.buffer));
+        }
+        let mut read_ahead = self.tuning.read_ahead();
+        if combo_row(ui, tr("Read ahead"), &mut read_ahead, &tr_choices(&READ_AHEADS)) {
+            self.tuning.read_ahead = Some(read_ahead);
+            save.push(settings::READ_AHEAD.entry(&self.tuning.read_ahead));
+        }
+        caption(ui, tr("How much of a stream to load ahead of playback, in memory. Loading stops at whichever limit comes first."));
+        if combo_row(ui, tr("Audio passthrough"), &mut self.tuning.passthrough, &PASSTHROUGHS.map(|(label, v)| (tr(label), v.to_string()))) {
+            save.push(settings::PASSTHROUGH.entry(&self.tuning.passthrough));
+        }
+        caption(ui, tr("Sends these formats undecoded to a soundbar or receiver that supports them. An optical cable can't carry E-AC3. The app's volume and mute don't affect passed-through sound, and it may stutter at speeds other than 1x."));
+        if form_row(ui, tr("Video shaders"), &mut self.shader_entry, "/path/to/crt.glsl", tr("Add"), Some(tr("An mpv GLSL shader file")), false) {
+            match shader_path(&self.shader_entry) {
+                Ok(f) => {
+                    if !self.tuning.shaders.contains(&f) {
+                        self.tuning.shaders.push(f);
+                        save.push(settings::SHADERS.entry(&self.tuning.shaders));
+                    }
+                    self.shader_entry.clear();
+                }
+                Err(e) => report(&mut self.error, e),
+            }
+        }
+        let mut remove = None;
+        for (i, f) in self.tuning.shaders.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if small_button(ui, tr("Remove")).clicked() {
+                    remove = Some(i);
+                }
+                ui.add(egui::Label::new(f).truncate());
+            });
+        }
+        if let Some(i) = remove {
+            self.tuning.shaders.remove(i);
+            save.push(settings::SHADERS.entry(&self.tuning.shaders));
+        }
+        caption(ui, tr("Shaders run in this order. These settings apply from the next video."));
+    }
+
+    fn settings_subtitles(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
+        let mut style = self.sub_style;
+        ui.scope(|ui| {
+            ui.set_max_width(row_width(ui));
+            let step = stepper(ui, tr("Subtitle size"), &format!("{:.1}x", style.scale));
+            if step != 0 {
+                style.scale = (style.scale * 10.0).round() / 10.0 + step as f64 * 0.1;
+            }
+            swatch_row(ui, tr("Subtitle color"), &tr_choices(&SUB_COLORS), &mut style.color);
+            swatch_row(ui, tr("Subtitle outline"), &tr_choices(&SUB_OUTLINES), &mut style.outline);
+            style.pos += stepper(ui, tr("Subtitle position"), &format!("{}%", style.pos)) as f64 * 5.0;
+            switch_row(ui, tr("Subtitle background box"), &mut style.background);
+            let mut off = settings::subs_off(&self.db).unwrap_or(true);
+            if switch_row(ui, tr("Subtitles off by default"), &mut off).changed() {
+                save.push(settings::SUB_OFF.entry(&Some(off)));
+            }
+            let mut smart = settings::SUB_SMART.get(&self.db).unwrap_or_default();
+            if switch_row(ui, tr("Hide subtitles in the audio's language"), &mut smart).changed() {
+                save.push(settings::SUB_SMART.entry(&smart));
+            }
+        });
+        let style = style.clamped();
+        if style != self.sub_style {
+            self.sub_style = style;
+            save.push(settings::SUB_STYLE.entry(&style));
+        }
+        if form_row(ui, tr("Subtitle font"), &mut self.font_entry, tr("Sans"), tr("Save"), Some(tr("Name of an installed font; empty for the default")), true) {
+            match player::valid_font(&self.font_entry) {
+                Some(f) => {
+                    save.push(settings::SUB_FONT.entry(&f));
+                    if let Some(Err(e)) = self.player.as_ref().map(|p| p.player.set_sub_font(&f)) {
+                        report(&mut self.error, e);
+                    }
+                    (self.sub_font, self.font_entry) = (f.clone(), f);
+                }
+                None => report(&mut self.error, tr("that is not a font name")),
+            }
+        }
+        caption(ui, tr("Subtitles with a style of their own (ASS) keep their font."));
+    }
+
+    fn settings_languages(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
+        for (i, setting, label) in [(0, &settings::ALANG, tr("Audio")), (1, &settings::SLANG, tr("Subtitles"))] {
+            field_row(ui, label, |ui, l| {
+                let width = field_width(ui, 0.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(width)).labelled_by(l);
+                match valid_langs(&self.langs[i]) {
+                    Some(v) if r.changed() => {
+                        // As in the player: a subtitle language preference turns subtitles back on after a remembered "Off".
+                        if i == 1 && !v.is_empty() {
+                            save.push(settings::SUB_OFF.entry(&Some(false)));
+                        }
+                        save.push(setting.entry(&v));
+                    }
+                    None => {
+                        error_caption(ui, tr("Use codes like en,eng,pt-BR (max 8)"));
+                    }
+                    _ => {}
+                }
+            });
+        }
+        caption(ui, tr("Comma-separated, most preferred first. Also editable in the player."));
+    }
+
+    fn settings_torrents(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
         let hint = self.data_dir.join("torrents").display().to_string();
         if form_row(ui, tr("Cache location"), &mut self.torrent_dir, &hint, tr("Save"), Some(tr("Empty: the app's data folder")), true) {
             let d = self.torrent_dir.trim().to_string();
@@ -313,6 +597,24 @@ impl App {
                 });
             }
         }
+    }
+
+    fn settings_network(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
+        field_row(ui, "User-Agent", |ui, l| {
+            let width = field_width(ui, 0.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.user_agent).hint_text("stremflix-rs").desired_width(width)).labelled_by(l);
+            match stremflix_rs::addon::valid_user_agent(&self.user_agent) {
+                Some(v) if r.changed() => {
+                    stremflix_rs::addon::set_user_agent(&v);
+                    save.push(settings::USER_AGENT.entry(&v));
+                }
+                None => {
+                    error_caption(ui, trf!("Printable ASCII only, max {n} characters", n = stremflix_rs::addon::MAX_UA_LEN));
+                }
+                _ => {}
+            }
+        });
+        caption(ui, tr("Sent to addons and for downloads. Empty uses the default. Torrent (librqbit) traffic is not covered."));
         row_title(ui, tr("Proxy"));
         combo_row(ui, tr("Type"), &mut self.proxy[0], &[(tr("Off"), String::new()), ("HTTP", "http".to_string()), ("SOCKS5", "socks5".to_string())]);
         let mut apply = false;
@@ -341,274 +643,141 @@ impl App {
         }
         let note = tr("Applies after a restart. HTTP covers addons, downloads, the update check and mpv streams, but not torrents. SOCKS5 covers addons, downloads, the update check and torrent peers and HTTP trackers, but not mpv's direct HTTP streams (mpv has no SOCKS support) or DHT. The password is stored unencrypted in the app's database.");
         caption(ui, note);
-        row_title(ui, tr("Player"));
-        if form_row(ui, tr("External player"), &mut self.external_player, "vlc", tr("Save"), Some(tr("Command run with the stream URL; no shell")), true) {
-            save.push(settings::EXTERNAL_PLAYER.entry(&self.external_player.trim().to_string()));
+    }
+
+    fn settings_data(&mut self, ui: &mut egui::Ui) {
+        if small_button(ui, tr("Export data")).on_hover_text(tr("Write addons, saved titles, progress and settings to a JSON file in the data folder")).clicked() {
+            match self.db.export_file(&self.data_dir.join("exports")) {
+                Ok(p) => self.data_msg = Some(trf!("Exported to {path}", path = p.display())),
+                Err(e) => report(&mut self.error, format!("exporting: {e:#}")),
+            }
         }
-        let mut style = self.sub_style;
-        ui.scope(|ui| {
-            ui.set_max_width(row_width(ui));
-            if switch_row(ui, tr("Play next episode automatically"), &mut self.autoplay_next).changed() {
-                save.push(settings::AUTOPLAY_NEXT.entry(&self.autoplay_next));
+        caption(ui, tr("The export includes addon URLs, which can hold account tokens. Keep it private."));
+        if form_row(ui, tr("Import file"), &mut self.data_import, "/path/to/stremflix-rs-export.json", tr("Import"), Some(tr("Merges the file into your data; nothing is deleted")), false) {
+            match self.db.import_file(std::path::Path::new(self.data_import.trim())) {
+                Ok(m) => self.data_msg = Some(trf!("{result}. Restart the app to apply.", result = m)),
+                Err(e) => report(&mut self.error, format!("importing: {e:#}")),
             }
-            if switch_row(ui, tr("Get skip times from TheIntroDB (sends what you watch)"), &mut self.introdb).changed() {
-                save.push(settings::INTRODB.entry(&self.introdb));
+        }
+        if let Some(m) = &self.data_msg {
+            caption(ui, m);
+        }
+        row_title(ui, tr("Diagnostics"));
+        caption(ui, trf!("Version {v}", v = stremflix_rs::diag::version()));
+        let out = self.data_dir.join("diagnostics.txt");
+        if small_button(ui, tr("Export diagnostics")).on_hover_text(trf!("Version, OS and recent log without secrets, saved to {path}", path = out.display())).clicked() {
+            let summary = format!("addons: {}\nsigned in: {}", self.addons.len(), self.account.is_some());
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            let res = o.open(&out).and_then(|mut f| {
+                // `mode` only applies to a new file: tighten an older one.
+                #[cfg(unix)]
+                f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+                std::io::Write::write_all(&mut f, stremflix_rs::diag::bundle(&summary).as_bytes())
+            });
+            match res {
+                Ok(()) => self.diag_msg = Some(trf!("Diagnostics saved to {path}", path = out.display())),
+                Err(e) => report(&mut self.error, format!("diagnostics export: {e}")),
             }
-            for (label, setting, on) in [
-                (tr("Skip intros and recaps automatically"), &settings::AUTO_SKIP, &mut self.switches.auto_skip),
-                (tr("Ask \"Are you still watching?\" after 3 episodes"), &settings::STILL_WATCHING, &mut self.switches.still_watching),
-                (tr("Show time left and when the video ends"), &settings::TIME_LEFT, &mut self.switches.time_left),
-                (tr("Show chapter marks on the seek bar"), &settings::CHAPTER_MARKS, &mut self.switches.chapter_marks),
-                (tr("Hide pictures of unwatched episodes"), &settings::HIDE_SPOILERS, &mut self.switches.hide_spoilers),
-            ] {
-                if switch_row(ui, label, on).changed() {
-                    save.push(setting.entry(on));
+        }
+        if let Some(m) = &self.diag_msg {
+            caption(ui, m);
+        }
+    }
+
+    fn settings_layout(&mut self, ui: &mut egui::Ui) {
+        let id = ui.make_persistent_id("section");
+        let mut current = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(Section::Appearance);
+        if ui.available_width() < 800.0 {
+            chip_row(ui, |ui| {
+                for s in Section::ALL {
+                    if pill(ui, s.title(), current == s, egui::Role::RadioButton).clicked() {
+                        current = s;
+                    }
                 }
-            }
-            if switch_row(ui, tr("Play in a separate window"), &mut self.player_window).changed() {
-                save.push(settings::PLAYER_WINDOW.entry(&self.player_window));
-            }
-            if switch_row(ui, tr("Hardware decoding"), &mut self.hwdec).changed() {
-                save.push(settings::HWDEC.entry(&self.hwdec));
-            }
-            if switch_row(ui, tr("Notify about new episodes"), &mut self.notify_eps).changed() {
-                save.push(settings::NOTIFY_EPS.entry(&self.notify_eps));
-            }
-            if switch_row(ui, tr("Minimize to tray on close"), &mut self.tray_on_close).changed() {
-                save.push(settings::TRAY_ON_CLOSE.entry(&self.tray_on_close));
-            }
-            if switch_row(ui, tr("Pause when minimized"), &mut self.pause_on_minimize).changed() {
-                save.push(settings::PAUSE_ON_MINIMIZE.entry(&self.pause_on_minimize));
-            }
-            let step = stepper(ui, tr("Subtitle size"), &format!("{:.1}x", style.scale));
-            if step != 0 {
-                style.scale = (style.scale * 10.0).round() / 10.0 + step as f64 * 0.1;
-            }
-            swatch_row(ui, tr("Subtitle color"), &tr_choices(&SUB_COLORS), &mut style.color);
-            swatch_row(ui, tr("Subtitle outline"), &tr_choices(&SUB_OUTLINES), &mut style.outline);
-            style.pos += stepper(ui, tr("Subtitle position"), &format!("{}%", style.pos)) as f64 * 5.0;
-            switch_row(ui, tr("Subtitle background box"), &mut style.background);
-            let mut off = settings::subs_off(&self.db).unwrap_or(true);
-            if switch_row(ui, tr("Subtitles off by default"), &mut off).changed() {
-                save.push(settings::SUB_OFF.entry(&Some(off)));
-            }
-            let mut smart = settings::SUB_SMART.get(&self.db).unwrap_or_default();
-            if switch_row(ui, tr("Hide subtitles in the audio's language"), &mut smart).changed() {
-                save.push(settings::SUB_SMART.entry(&smart));
-            }
-            field_row(ui, tr("Default speed"), |ui, _| {
-                chip_row(ui, |ui| {
-                    for sp in SPEEDS {
-                        if pill(ui, &format!("{sp}x"), self.default_speed == sp, egui::Role::RadioButton).clicked() {
-                            self.default_speed = sp;
-                            save.push(settings::DEFAULT_SPEED.entry(&sp));
+            });
+            ui.add_space(20.0);
+            self.controls(ui, current);
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(232.0);
+                    for s in Section::ALL {
+                        let selected = current == s;
+                        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, s.title()));
+                        if selected || r.hovered() {
+                            ui.painter().rect_filled(rect, 12, tint(ui, if selected { 23 } else { 12 }));
+                        }
+                        focus_ring(ui, &r, 12);
+                        let color = if selected { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+                        let p = ui.painter();
+                        p.text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::CENTER_CENTER, s.icon(), egui::FontId::new(21.0, phosphor()), if selected { accent(ui.ctx()) } else { color });
+                        p.text(rect.left_center() + vec2(48.0, 0.0), egui::Align2::LEFT_CENTER, s.title(), egui::FontId::proportional(15.0), color);
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            current = s;
                         }
                     }
                 });
-            });
-        });
-        let style = style.clamped();
-        if style != self.sub_style {
-            self.sub_style = style;
-            save.push(settings::SUB_STYLE.entry(&style));
-        }
-        if form_row(ui, tr("Subtitle font"), &mut self.font_entry, tr("Sans"), tr("Save"), Some(tr("Name of an installed font; empty for the default")), true) {
-            match player::valid_font(&self.font_entry) {
-                Some(f) => {
-                    save.push(settings::SUB_FONT.entry(&f));
-                    if let Some(Err(e)) = self.player.as_ref().map(|p| p.player.set_sub_font(&f)) {
-                        report(&mut self.error, e);
-                    }
-                    (self.sub_font, self.font_entry) = (f.clone(), f);
-                }
-                None => report(&mut self.error, tr("that is not a font name")),
-            }
-        }
-        caption(ui, tr("Subtitles with a style of their own (ASS) keep their font."));
-        for (i, setting, label) in [(0, &settings::SEEK_STEP, tr("Arrow-key seek")), (1, &settings::SEEK_STEP_SHIFT, tr("Shift + arrow seek"))] {
-            field_row(ui, label, |ui, l| {
-                field_style(ui);
-                if ui.add(egui::DragValue::new(&mut self.seek_steps[i]).range(SEEK_STEP_RANGE).suffix(" s")).labelled_by(l).changed() {
-                    save.push(setting.entry(&self.seek_steps[i]));
-                }
+                ui.add_space(52.0);
+                ui.vertical(|ui| {
+                    ui.set_width(row_width(ui));
+                    ui.add_space(9.0);
+                    section_heading(ui, current.title());
+                    ui.add_space(18.0);
+                    self.controls(ui, current);
+                });
             });
         }
-        if combo_row(ui, tr("Buffer size"), &mut self.tuning.buffer, &tr_choices(&BUFFER_SIZES)) {
-            save.push(settings::BUFFER.entry(&self.tuning.buffer));
+        ui.ctx().data_mut(|d| d.insert_temp(id, current));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Section {
+    Appearance, Profile, Home, Player, Subtitles, Languages, Torrents, Network, Data,
+}
+
+impl Section {
+    const ALL: [Self; 9] = [
+        Self::Appearance,
+        Self::Profile,
+        Self::Home,
+        Self::Player,
+        Self::Subtitles,
+        Self::Languages,
+        Self::Torrents,
+        Self::Network,
+        Self::Data,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => tr("Appearance"),
+            Self::Profile => tr("Profile"),
+            Self::Home => tr("Customize Home"),
+            Self::Player => tr("Player"),
+            Self::Subtitles => tr("Subtitles"),
+            Self::Languages => tr("Languages"),
+            Self::Torrents => tr("Torrents"),
+            Self::Network => tr("Network"),
+            Self::Data => tr("Data"),
         }
-        let mut read_ahead = self.tuning.read_ahead();
-        if combo_row(ui, tr("Read ahead"), &mut read_ahead, &tr_choices(&READ_AHEADS)) {
-            self.tuning.read_ahead = Some(read_ahead);
-            save.push(settings::READ_AHEAD.entry(&self.tuning.read_ahead));
-        }
-        caption(ui, tr("How much of a stream to load ahead of playback, in memory. Loading stops at whichever limit comes first."));
-        if combo_row(ui, tr("Audio passthrough"), &mut self.tuning.passthrough, &PASSTHROUGHS.map(|(label, v)| (tr(label), v.to_string()))) {
-            save.push(settings::PASSTHROUGH.entry(&self.tuning.passthrough));
-        }
-        caption(ui, tr("Sends these formats undecoded to a soundbar or receiver that supports them. An optical cable can't carry E-AC3. The app's volume and mute don't affect passed-through sound, and it may stutter at speeds other than 1x."));
-        if form_row(ui, tr("Video shaders"), &mut self.shader_entry, "/path/to/crt.glsl", tr("Add"), Some(tr("An mpv GLSL shader file")), false) {
-            match shader_path(&self.shader_entry) {
-                Ok(f) => {
-                    if !self.tuning.shaders.contains(&f) {
-                        self.tuning.shaders.push(f);
-                        save.push(settings::SHADERS.entry(&self.tuning.shaders));
-                    }
-                    self.shader_entry.clear();
-                }
-                Err(e) => report(&mut self.error, e),
-            }
-        }
-        let mut remove = None;
-        for (i, f) in self.tuning.shaders.iter().enumerate() {
-            ui.horizontal(|ui| {
-                if small_button(ui, tr("Remove")).clicked() {
-                    remove = Some(i);
-                }
-                ui.add(egui::Label::new(f).truncate());
-            });
-        }
-        if let Some(i) = remove {
-            self.tuning.shaders.remove(i);
-            save.push(settings::SHADERS.entry(&self.tuning.shaders));
-        }
-        caption(ui, tr("Shaders run in this order. These settings apply from the next video."));
-        row_title(ui, tr("Languages"));
-        for (i, setting, label) in [(0, &settings::ALANG, tr("Audio")), (1, &settings::SLANG, tr("Subtitles"))] {
-            field_row(ui, label, |ui, l| {
-                let width = field_width(ui, 0.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(width)).labelled_by(l);
-                match valid_langs(&self.langs[i]) {
-                    Some(v) if r.changed() => {
-                        // As in the player: a subtitle language preference turns subtitles back on after a remembered "Off".
-                        if i == 1 && !v.is_empty() {
-                            save.push(settings::SUB_OFF.entry(&Some(false)));
-                        }
-                        save.push(setting.entry(&v));
-                    }
-                    None => {
-                        error_caption(ui, tr("Use codes like en,eng,pt-BR (max 8)"));
-                    }
-                    _ => {}
-                }
-            });
-        }
-        caption(ui, tr("Comma-separated, most preferred first. Also editable in the player."));
-        row_title(ui, tr("Network"));
-        field_row(ui, "User-Agent", |ui, l| {
-            let width = field_width(ui, 0.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.user_agent).hint_text("stremflix-rs").desired_width(width)).labelled_by(l);
-            match stremflix_rs::addon::valid_user_agent(&self.user_agent) {
-                Some(v) if r.changed() => {
-                    stremflix_rs::addon::set_user_agent(&v);
-                    save.push(settings::USER_AGENT.entry(&v));
-                }
-                None => {
-                    error_caption(ui, trf!("Printable ASCII only, max {n} characters", n = stremflix_rs::addon::MAX_UA_LEN));
-                }
-                _ => {}
-            }
-        });
-        caption(ui, tr("Sent to addons and for downloads. Empty uses the default. Torrent (librqbit) traffic is not covered."));
-        row_title(ui, tr("Customize navigation"));
-        ui.scope(|ui| {
-            ui.set_max_width(row_width(ui));
-            for (label, setting, on) in [
-                (tr("Show Discover"), &settings::SHOW_DISCOVER, &mut self.show_discover),
-                (tr("Show Library"), &settings::SHOW_LIBRARY, &mut self.show_library),
-                (tr("Show Calendar in Library"), &settings::SHOW_CALENDAR, &mut self.show_calendar),
-            ] {
-                if switch_row(ui, label, on).changed() {
-                    save.push(setting.entry(on));
-                }
-            }
-        });
-        caption(ui, tr("Hiding a section keeps its data."));
-        row_title(ui, tr("Customize Home"));
-        let (mut swap, mut toggle, mut reset, mut renamed) = (None, None, false, false);
-        let n = self.home_all.len();
-        for (i, (key, default)) in self.home_all.iter().enumerate() {
-            let title = row_title_of(&self.home_titles, key, default);
-            ui.horizontal(|ui| {
-                if ui.add_enabled_ui(i > 0, |ui| small_button(ui, tr("Up"))).inner.clicked() {
-                    swap = Some(i - 1);
-                }
-                if ui.add_enabled_ui(i + 1 < n, |ui| small_button(ui, tr("Down"))).inner.clicked() {
-                    swap = Some(i);
-                }
-                let hidden = self.home_hidden.contains(key);
-                if small_button(ui, if hidden { tr("Show") } else { tr("Hide") }).clicked() {
-                    toggle = Some(key.clone());
-                }
-                let Some(edit) = self.home_rename.as_mut().filter(|r| r.key == *key) else {
-                    if small_button(ui, tr("Rename")).clicked() {
-                        self.home_rename = Some(RowRename { key: key.clone(), text: title.clone(), focused: false });
-                    }
-                    let r = ui.add(egui::Label::new(if hidden { RichText::new(&title).weak() } else { RichText::new(&title) }).truncate());
-                    if title != *default {
-                        r.on_hover_text(default);
-                    }
-                    return;
-                };
-                let width = field_width(ui, 160.0).min(280.0); // room for Save and Cancel
-                let field = egui::TextEdit::singleline(&mut edit.text).hint_text(default).desired_width(width);
-                let r = ui.add(field).accessible_name(tr("Row title"));
-                if !std::mem::replace(&mut edit.focused, true) {
-                    r.request_focus();
-                }
-                let pressed = |k| r.lost_focus() && ui.input(|i| i.key_pressed(k));
-                let (enter, escape) = (pressed(egui::Key::Enter), pressed(egui::Key::Escape));
-                if small_button(ui, tr("Save")).on_hover_text(tr("Leave empty for the original title")).clicked() || enter {
-                    rename_row(&mut self.home_titles, key.clone(), default, &edit.text);
-                    (self.home_rename, renamed) = (None, true);
-                } else if small_button(ui, tr("Cancel")).clicked() || escape {
-                    self.home_rename = None;
-                }
-            });
-        }
-        if self.home_all.is_empty() {
-            muted(ui, tr("No catalog rows yet."));
-        }
-        if small_button(ui, tr("Reset")).on_hover_text(tr("Addon order, original titles, nothing hidden")).clicked() {
-            reset = true;
-        }
-        if reset {
-            (renamed, self.home_rename) = (true, None);
-            self.home_titles.clear();
-        }
-        if renamed {
-            save.push(settings::HOME_TITLES.entry(&self.home_titles));
-            self.name_rows();
-        }
-        if swap.is_some() || toggle.is_some() || reset {
-            // Show and Reset need a fetch, so they rebuild. Up, Down and Hide reorder or filter the loaded rows.
-            let rebuild = reset || toggle.as_ref().is_some_and(|k| self.home_hidden.contains(k));
-            if let Some(i) = swap {
-                self.home_all.swap(i, i + 1);
-                self.home_order = self.home_all.iter().map(|(k, _)| k.clone()).collect();
-            }
-            if let Some(k) = toggle {
-                match self.home_hidden.iter().position(|x| *x == k) {
-                    Some(p) => drop(self.home_hidden.remove(p)),
-                    None => self.home_hidden.push(k),
-                }
-            }
-            if reset {
-                (self.home_order, self.home_hidden) = (Vec::new(), Vec::new());
-            }
-            save.push(settings::HOME_ORDER.entry(&self.home_order));
-            save.push(settings::HOME_HIDDEN.entry(&self.home_hidden));
-            if rebuild {
-                self.build_rows(&ctx);
-            } else {
-                let order = &self.home_all;
-                self.rows.sort_by_key(|r| order.iter().position(|(k, _)| *k == row_key(&r.src)));
-                self.rows.retain(|r| !self.home_hidden.contains(&row_key(&r.src)));
-            }
-        }
-        for (k, v) in save {
-            if let Err(e) = self.db.set_setting(k, &v) {
-                report(&mut self.error, format!("saving {k}: {e:#}"));
-            }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Appearance => "\u{e6c8}",
+            Self::Profile => "\u{e4c4}",
+            Self::Home => "\u{e2c2}",
+            Self::Player => icons::PLAY,
+            Self::Subtitles => icons::SUBTITLES,
+            Self::Languages => "\u{e4a2}",
+            Self::Torrents => "\u{e20c}",
+            Self::Network => "\u{e288}",
+            Self::Data => "\u{e1de}",
         }
     }
 }
