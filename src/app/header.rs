@@ -2,6 +2,9 @@
 
 use crate::*;
 
+/// Between the nav island and the round buttons after it.
+const HEADER_GAP: f32 = 8.0;
+
 impl App {
     /// A hidden page never shows, even for one frame; a saved tab or an install link may point there.
     /// A locked profile hides Addons.
@@ -17,7 +20,7 @@ impl App {
         }
     }
 
-    /// Floating header over the page: logo, centered nav and search button, profile menu.
+    /// Floating header over the page: logo, centered nav, search and queue buttons, profile menu.
     /// `scrolled`: the page's scroll offset; the header turns solid as content moves under it.
     pub(crate) fn ui_header(&mut self, ui: &mut egui::Ui, full: egui::Rect, scrolled: f32) {
         let ctx = ui.ctx().clone();
@@ -55,7 +58,7 @@ impl App {
         let tabs: Vec<(Tab, &str)> = tabs.into_iter().filter(|t| t.2).map(|(tab, name, _)| (tab, name)).collect();
         let tab_w: f32 = tabs.iter().map(|(_, n)| ui.painter().layout_no_wrap((*n).into(), egui::FontId::proportional(14.0), Color32::WHITE).size().x + 30.0).sum();
         let nav_w = tab_w + 2.0 * (tabs.len() - 1) as f32 + 10.0;
-        let group_w = nav_w + 10.0 + 42.0;
+        let group_w = nav_w + 2.0 * (HEADER_GAP + 42.0);
         let left = (bar.center().x - group_w / 2.0).max(left_end + 10.0).min(inner.right() - 32.0 - 10.0 - group_w);
         let nav = egui::Rect::from_min_size(pos2(left, bar.center().y - 22.0), vec2(nav_w, 44.0));
         island(ui.painter(), nav);
@@ -79,13 +82,14 @@ impl App {
             let rect = self.pill_rect(&ctx, target);
             ui.painter().set(pill_slot, nav_pill(rect));
         }
-        let search = egui::Rect::from_min_size(pos2(nav.right() + 10.0, bar.center().y - 21.0), vec2(42.0, 42.0));
+        let search = egui::Rect::from_min_size(pos2(nav.right() + HEADER_GAP, bar.center().y - 21.0), vec2(42.0, 42.0));
         let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, tr("Search")));
         // "/" (when not typing) or Ctrl+F opens search too.
         if r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F) || (!self.had_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))) {
             // Opens empty, so recent searches show.
             (self.search_open, self.search) = (true, String::new());
         }
+        self.ui_queue_button(ui, search.translate(vec2(42.0 + HEADER_GAP, 0.0)));
         let shown = if self.profile.is_empty() { tr("Default").to_string() } else { self.profile.clone() };
         let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown));
         egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_END).show(|ui| {

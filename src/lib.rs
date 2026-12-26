@@ -11,6 +11,7 @@ pub mod key;
 pub mod lang;
 pub mod library;
 pub mod memory;
+pub mod play_queue;
 pub mod player;
 pub mod profile;
 pub mod settings;

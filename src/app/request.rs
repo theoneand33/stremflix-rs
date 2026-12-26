@@ -63,4 +63,8 @@ pub(crate) struct Handover {
     /// Opened through its page in the main window, so leaving that page or failing there ends it.
     /// Otherwise only its own replies do: the user is browsing something else.
     pub(crate) on_page: bool,
+    /// Sleep timer of the player it follows, for another item picked meanwhile.
+    pub(crate) sleep: Option<Sleep>,
+    /// For a queued title opened through the main window: the `nav` of its lookup. Only that lookup's end ends it.
+    pub(crate) lookup: Option<u64>,
 }

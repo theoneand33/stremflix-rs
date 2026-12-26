@@ -11,7 +11,7 @@ const SHORTCUTS: [(&str, &str); 19] = [
     ("0 – 9", mark("Jump to 0% – 90%")),
     ("G", mark("Jump to a time")),
     (", / .", mark("Step one frame back / forward")),
-    ("N", mark("Next episode")),
+    ("N", mark("Next in queue, or next episode")),
     ("[ / ]", mark("Slower / faster")),
     (mark("↑ / ↓, wheel"), mark("Volume")),
     ("M", mark("Mute")),
@@ -81,7 +81,7 @@ pub(crate) fn quick_key(events: &[egui::Event]) -> Option<Quick> {
 
 impl App {
     pub(crate) fn quick(&mut self, ctx: &egui::Context, q: Quick) {
-        let has_next = self.playing_episode().is_some_and(|o| o.next_episode().is_some());
+        let has_next = self.next_queued().is_some() || self.playing_episode().is_some_and(|o| o.next_episode().is_some());
         let tv = self.cast.session.as_ref();
         let Some(p) = &mut self.player else { return };
         if tv.is_some() && !q.on_tv() {

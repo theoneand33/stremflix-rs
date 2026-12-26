@@ -69,7 +69,20 @@ Settings → Customize Home moves, hides, and renames the catalog rows on Home f
 
 Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row, and the arrow beside it starts over from the beginning; so does the arrow beside Play on a started title's page.
 
-For series, pick a season and episode. ⏭ in the player opens the next episode. If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
+For series, pick a season and episode. ⏭ in the player opens the next episode, or the next item of the [queue](#queue). If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
+
+### Queue
+
+The queue button (a list with a play sign) on a movie's page, an episode row, and a local or downloaded file in Library offers **Play next**, which puts the item at the front, and **Add to queue**, which puts it at the end. Adding an item again moves it. The queue button in the header, or at the top right of the player, lists the items to play now, move up or down, remove, or clear.
+
+When a video ends, the next queued item plays, also with "Play next episode automatically" off. The queue goes before the next episode: ⏭, N, the media key for next, and the card at the end of a video all lead to the queued item. With an empty queue nothing changes, so after a queued episode the series goes on by itself if autoplay is on.
+
+- A title plays the stream it was last played from, if its addon still offers it. Otherwise it plays from the series' `bingeGroup` or its only stream; when there is a choice, its stream picker opens. It leaves the queue once its video opens, so when none of its streams plays it stays first in the list: play another item, or remove it. ⏭ while an item is still opening skips it for good.
+- An item added after a video has already ended waits for ⏭ or its play button.
+- The sleep timer runs on through the queue, and its pause stops it. Repeat and an A-B loop hold the queue until you press ⏭. A trailer doesn't start it.
+- A TV, the mini player and the separate window go on to the next item.
+- A file that is missing is skipped and stays listed.
+- The queue is kept per profile across restarts, and isn't part of an export. A child-safe profile doesn't see titles that none of its visible addons handle, and plays only streams those addons offer.
 
 When a stream fails, a card offers Try next stream, which goes on from the position reached, and Choose source, which opens the title's stream list. Streams of the same `bingeGroup` come first, then the rest of the list from the failed one down and around. No stream is tried twice, and the card says when none is left. Settings → Try the next stream automatically when one fails does this without asking (off by default). Trailers, local files, and pasted magnets have no other streams, so they only show the error.
 
@@ -82,7 +95,7 @@ When a stream fails, a card offers Try next stream, which goes on from the posit
 | 0–9 | Jump to 0–90% |
 | G | Jump to a typed time (field in the Playback panel) |
 | ↑/↓, wheel, M | Volume, mute |
-| N | Next episode |
+| N | Next item of the queue, or next episode |
 | [ / ] | Slower / faster (the next video starts at that speed too) |
 | V, B | Next subtitle track (then off), next audio track |
 | Z/X | Subtitles 0.1 s earlier / later |
@@ -104,7 +117,7 @@ The Subtitles panel loads a subtitle file by path, and so does dropping one (SRT
 These switches in Settings → Player are off by default:
 
 - **Skip intros and recaps automatically**: uses the same spans as the Skip button, each once, so you can go back into one.
-- **Ask "Are you still watching?" after 3 episodes**: when three episodes in a row started by themselves and you pressed or moved nothing, the player asks before the next one.
+- **Ask "Are you still watching?" after 3 episodes**: when three episodes in a row started by themselves and you pressed or moved nothing, the player asks before the next one. Items of the queue count too.
 - **Show time left and when the video ends**: the end is in local time and follows the playback speed.
 - **Show chapter marks on the seek bar**.
 - **Hide pictures of unwatched episodes**: the up-next card shows the series' artwork instead of the episode's still.
