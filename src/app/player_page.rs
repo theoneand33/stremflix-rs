@@ -344,7 +344,7 @@ impl App {
 
         let [vw, vh] = p.player.state.video;
         if let (None, Some(gl), Some(v)) = (tv, &self.gl, &mut self.video) {
-            v.show(gl, ui, rect, &mut p.player, p.fill);
+            v.show(gl, ui, rect, &mut p.player, p.fill, p.panel.rotate);
         }
         let st = p.player.state.clone();
         if let Some(tv) = tv {

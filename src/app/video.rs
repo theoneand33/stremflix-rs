@@ -14,6 +14,11 @@ pub(crate) struct VideoSurface {
     allocated: bool,
 }
 
+/// Size of a `video` turned by `rotate` degrees; mpv reports the unturned one.
+fn turned([w, h]: [usize; 2], rotate: u32) -> [usize; 2] {
+    if rotate % 180 == 90 { [h, w] } else { [w, h] }
+}
+
 impl VideoSurface {
     pub(crate) fn new(gl: &glow::Context, frame: &mut eframe::Frame) -> Result<Self, String> {
         // SAFETY: called from `logic` with eframe's GL context current.
@@ -30,10 +35,10 @@ impl VideoSurface {
         self.size = [0, 0];
     }
 
-    /// Draws the video in `rect`, letterboxed or (`fill`) cropped; false while there is no picture yet.
+    /// Draws the video in `rect`, turned by `rotate` degrees, letterboxed or (`fill`) cropped; false while there is no picture yet.
     /// mpv renders on the GPU into our framebuffer at on-screen pixel size.
-    pub(crate) fn show(&mut self, gl: &glow::Context, ui: &egui::Ui, rect: egui::Rect, player: &mut Player, fill: bool) -> bool {
-        let [vw, vh] = player.state.video;
+    pub(crate) fn show(&mut self, gl: &glow::Context, ui: &egui::Ui, rect: egui::Rect, player: &mut Player, fill: bool, rotate: u32) -> bool {
+        let [vw, vh] = turned(player.state.video, rotate);
         if vw == 0 || vh == 0 {
             return false;
         }
@@ -93,5 +98,15 @@ impl VideoSurface {
         self.size = size;
         self.allocated = true;
         self.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::turned;
+
+    #[test]
+    fn a_quarter_turn_swaps_the_sides() {
+        assert_eq!([0, 90, 180, 270].map(|r| turned([1920, 800], r)), [[1920, 800], [800, 1920], [1920, 800], [800, 1920]]);
     }
 }

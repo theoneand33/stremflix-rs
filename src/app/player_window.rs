@@ -244,7 +244,7 @@ impl App {
         }
         ui.painter().rect_filled(rect, 0, Color32::BLACK);
         let shown = match (&self.gl, &mut self.video) {
-            (Some(gl), Some(v)) if tv.is_none() => v.show(gl, ui, rect, &mut p.player, p.fill),
+            (Some(gl), Some(v)) if tv.is_none() => v.show(gl, ui, rect, &mut p.player, p.fill, p.panel.rotate),
             _ => false,
         };
         let st = p.player.state.clone();
