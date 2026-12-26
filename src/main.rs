@@ -13,7 +13,7 @@ use stremflix_rs::addon::{AddonClient, Skip, SkipKind, AddonEntry, CatalogDef, D
 use stremflix_rs::{api, image_cache::ImageCache, instance, key, memory, trf};
 use stremflix_rs::i18n::{LANGUAGES, mark, tr, tr_choices};
 use stremflix_rs::shortcuts::{Action, Chord, Scope, Shortcuts, is_modifier};
-use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE, clamp_scale};
+use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE};
 use stremflix_rs::db::{Db, Download, List, Progress, SavedTitle, Watched};
 use stremflix_rs::download::{self, State};
 use stremflix_rs::library::{LibraryItem, is_media, scan};
@@ -131,8 +131,8 @@ enum Msg {
     NextStreams(Box<Origin>, Vec<Stream>, Subs, Option<String>, Option<Sleep>),
     /// What was looked up for a queued title.
     QueuedStreams(Box<QueuedStreams>),
-    /// The `nav` a queued title was asked at, through the main window, and why it can't play.
-    QueuedFailed(u64, String),
+    /// The navigation that requested a title in the main window, and why it couldn't open.
+    OpenFailed(u64, String),
     /// Keys of the queued files that are missing.
     QueueFiles(std::collections::HashSet<String>),
     /// The episode with this key, which the player was going on to while the user browses, can't be opened.
@@ -441,12 +441,12 @@ struct App {
     pending: Option<(String, OnEpisodes)>,
     /// Bumped by every navigation (open a title or episode, play, Back); replies for an older one are dropped.
     nav: u64,
-    /// `nav` and title of a title or episode whose streams or episodes were asked for and have not arrived.
+    /// Navigation and title while fetching episodes, streams or the playable source.
     opening: Option<(u64, String)>,
     /// Full meta of the selected title, if an addon served one; checked against `selected` by id.
     details: Option<Meta>,
     /// Type and id of the movie whose details were last requested; older replies are dropped.
-    details_want: (String, String),
+    details_want: Option<(String, String)>,
     scroll_top: bool,
     /// Scroll the stream picker into view on the next frame.
     show_streams: bool,
@@ -842,7 +842,7 @@ impl App {
             nav: 0,
             opening: None,
             details: None,
-            details_want: Default::default(),
+            details_want: None,
             scroll_top: false,
             show_streams: false,
             magnet: String::new(),
@@ -919,11 +919,7 @@ impl App {
 
     fn handle(&mut self, ctx: &egui::Context, msg: Msg) {
         match msg {
-            Msg::Error(e) => {
-                self.opening = None;
-                report(&mut self.error, e);
-                self.drop_page_handover();
-            }
+            Msg::Error(e) => report(&mut self.error, e),
             Msg::NextFailed(key, e) => {
                 if self.awaits(&key) {
                     report(&mut self.error, e);
@@ -934,14 +930,16 @@ impl App {
             }
             // A resume still plays its saved stream, only without the next episode to autoplay.
             Msg::NoEpisodes(id, why, nav) => {
-                let resume = nav == self.nav && matches!(&self.pending, Some((p, OnEpisodes::Resume(_))) if *p == id);
-                let play = self.pending.take_if(|_| resume).and_then(|(_, p)| if let OnEpisodes::Resume(p) = p { Some((self.resume_source(&p)?, p)) } else { None });
+                if nav != self.nav {
+                    return;
+                }
+                let play = self.pending.take_if(|(p, _)| *p == id).and_then(|(_, p)| if let OnEpisodes::Resume(p) = p { Some((self.resume_source(&p)?, p)) } else { None });
                 match play {
                     Some((source, p)) => {
                         self.opening = None;
                         self.play(ctx, p.key, p.title, source, vec![]);
                     }
-                    None => self.handle(ctx, Msg::Error(why)),
+                    None => self.handle(ctx, Msg::OpenFailed(nav, why)),
                 }
             }
             // Only while still locked: nothing can have been removed since the fetch began.
@@ -1100,11 +1098,14 @@ impl App {
             Msg::OtherStreams(r, e, found) => self.other_streams(ctx, r, e, found),
             Msg::NextStreams(o, streams, subs, binge, sleep) => self.play_next_from(ctx, *o, streams, subs, binge, sleep),
             Msg::QueuedStreams(q) => self.play_queued_from(ctx, *q),
-            Msg::QueuedFailed(nav, e) if nav == self.nav => {
+            Msg::OpenFailed(nav, e) => {
                 self.end_lookup(nav);
-                self.handle(ctx, Msg::Error(e));
+                if nav == self.nav {
+                    self.opening = None;
+                    report(&mut self.error, e);
+                    self.drop_page_handover();
+                }
             }
-            Msg::QueuedFailed(nav, _) => self.end_lookup(nav),
             Msg::QueueFiles(missing) => self.queue_files.found(missing),
             // A failure stays `None`, so it isn't retried and play_next fetches as before.
             Msg::Preloaded(id, found) => {
@@ -1124,7 +1125,7 @@ impl App {
                 // A Continue Watching entry only knows the episode title.
                 let meta = MetaPreview { name: m.name.clone(), poster: meta.poster.or(m.poster.clone()), ..meta };
                 self.backfill_saved_facts(&m);
-                self.details = Some(m);
+                self.set_details(m);
                 sort_episodes(&mut videos);
                 self.apply_imported_watched(&meta, &videos);
                 self.auto_episodes(&meta, &videos);
@@ -1229,12 +1230,12 @@ impl App {
                 }
             }
             Msg::Details(m) => {
-                if self.details_want == (m.kind.clone(), m.id.clone()) {
+                if self.details_want.as_ref().is_some_and(|(kind, id)| *kind == m.kind && *id == m.id) {
                     if let Some((sel, ..)) = self.selected.as_mut() {
                         fill_deep_linked(sel, &m);
                     }
                     self.backfill_saved_facts(&m);
-                    self.details = Some(m);
+                    self.set_details(m);
                 }
             }
             Msg::RecentPoster(key, url) => {
@@ -1772,24 +1773,16 @@ impl App {
         if ctx.input(has_input) {
             self.attendance.seen();
         }
-        // Card posters sized for a lower scale (zoom, or a new monitor) are refetched sharp as they are drawn.
-        // From the zoom the UI will settle on (the clamp below lands next pass), floored at 1 and rounded up to half steps so a zoom sweep refetches a few times, not once per step.
-        let want_ppp = ((ctx.pixels_per_point() / ctx.zoom_factor() * clamp_scale(ctx.zoom_factor())).max(1.0) * 2.0).ceil() / 2.0;
+        self.scale_shortcuts(&ctx);
+        let current_zoom = ctx.zoom_factor();
+        let zoom = fitting_scale(self.ui_scale, ctx.content_rect().size() * current_zoom);
+        ctx.set_zoom_factor(zoom);
+        // Refetch posters for the new scale in half steps, not on every resize.
+        let want_ppp = ((ctx.pixels_per_point() / current_zoom * zoom).max(1.0) * 2.0).ceil() / 2.0;
         if want_ppp > self.poster_ppp {
             self.poster_ppp = want_ppp;
         }
-        // egui's built-in zoom keys change the factor too: bound it, then persist any change.
-        let zoom = clamp_scale(ctx.zoom_factor());
-        if zoom != ctx.zoom_factor() {
-            ctx.set_zoom_factor(zoom);
-        }
-        if zoom != self.ui_scale {
-            self.ui_scale = zoom;
-            if let Err(e) = settings::UI_SCALE.set(&self.db, &zoom) {
-                report(&mut self.error, format!("saving ui_scale: {e:#}"));
-            }
-        }
-        ctx.input(|i| self.window.track(i.viewport()));
+        ctx.input(|i| self.window.track(i.viewport(), current_zoom));
         // A dropped .torrent or media file, or a magnet pasted with no text field focused, plays at once.
         // Window systems deliver dropped files only, not dropped text, so magnets come in by paste.
         let (dropped, pasted) = ctx.input(|i| {
@@ -1950,7 +1943,8 @@ fn main() -> eframe::Result {
     let creator: eframe::AppCreator = Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, app.light, ACCENTS[app.accent].1);
-        cc.egui_ctx.set_zoom_factor(app.ui_scale);
+        // The fitted scale can differ from the preference changed by the zoom keys.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.gl_proc = cc.get_proc_address.clone();
         app.gl = cc.gl.clone();
         app.media = media_controls(cc, app.tx.clone());
@@ -2692,7 +2686,7 @@ mod tests {
         let ctx = egui::Context::default();
         let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
         let ends = [
-            Msg::Error("boom".into()),
+            Msg::OpenFailed(0, "boom".into()),
             Msg::Streams(m.clone(), None, vec![], vec![], Autoplay::Next(None, None), 0),
             Msg::PickFile(request("k", "magnet:x", 0), vec![(0, "a.mkv".into(), 1)]),
         ];
@@ -2763,7 +2757,7 @@ mod tests {
     fn looked_up(app: &mut App) -> Msg {
         loop {
             let m = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            if matches!(m, Msg::QueuedStreams(_) | Msg::QueuedFailed(..) | Msg::NextFailed(..)) {
+            if matches!(m, Msg::QueuedStreams(_) | Msg::OpenFailed(..) | Msg::NextFailed(..)) {
                 return m;
             }
         }
@@ -2885,7 +2879,7 @@ mod tests {
         // The same one again, then another.
         for next in [&items[2], &items[3]] {
             app.queue_act(&ctx, QueueAct::Play(next.clone()));
-            app.handle(&ctx, Msg::QueuedFailed(app.nav - 1, "boom".into()));
+            app.handle(&ctx, Msg::OpenFailed(app.nav - 1, "boom".into()));
             assert!(app.handover.as_ref().is_some_and(|h| h.key == next.key) && app.error.is_none());
         }
         // The first one's reply, and a stream of it that was already being opened.
@@ -2990,9 +2984,60 @@ mod tests {
         rt.block_on(engine.stream_url(dir.path().join("a.torrent").to_str().unwrap(), false)).unwrap();
         let id = engine.list()[0].id;
         app.handover = Some(Handover { key: "movie:c".into(), on_page: true, sleep: None, lookup: None });
-        app.handle(&ctx, Msg::Error("boom".into()));
+        app.handle(&ctx, Msg::OpenFailed(app.nav, "boom".into()));
         rt.block_on(engine.release_except(Some(id)));
         assert!(engine.list().is_empty());
+    }
+
+    #[test]
+    fn failed_lookups_only_affect_the_title_still_opening() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let manifest = stremflix_rs::addon::parse_manifest(br#"{"id":"t","name":"Dead","version":"1","resources":["stream"],"types":["movie"]}"#).unwrap();
+        app.addons.push(("http://127.0.0.1:1/manifest.json".into(), manifest));
+        let movie = |name: &str| MetaPreview { id: name.into(), kind: "movie".into(), name: name.into(), ..Default::default() };
+        let receive = |app: &App| app.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.open_meta(&ctx, movie("First"), false);
+        let old = app.nav;
+        let failure = receive(&app);
+        app.open_meta(&ctx, movie("Second"), false);
+        for msg in [
+            failure,
+            Msg::NoEpisodes("s".into(), "earlier series".into(), old),
+            Msg::PlayFailed(request("movie:First", "https://x.example/a", old), "earlier stream".into()),
+        ] {
+            app.handle(&ctx, msg);
+            assert_eq!(app.loading(), Some("Second"));
+            assert!(app.error.is_none(), "{:?}", app.error);
+        }
+        app.handle(&ctx, Msg::Error("import failed".into()));
+        assert_eq!(app.error.as_deref(), Some("import failed"));
+        assert_eq!(app.loading(), Some("Second"));
+        app.handle(&ctx, receive(&app));
+        assert_eq!(app.loading(), None);
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("no streams")));
+    }
+
+    #[test]
+    fn leaving_a_loading_title_prevents_late_autoplay() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        for destination in [Tab::Home, Tab::Library] {
+            let movie = MetaPreview { id: "m".into(), kind: "movie".into(), name: "Movie".into(), ..Default::default() };
+            app.quick_play(&ctx, movie.clone());
+            let nav = app.nav;
+            assert_eq!(app.loading(), Some("Movie"));
+            if destination == Tab::Home {
+                app.go_back();
+            } else {
+                app.go_tab(destination);
+            }
+            assert!(app.loading().is_none());
+            let stream = Stream { url: Some("https://x.example/m".into()), ..Default::default() };
+            app.handle(&ctx, Msg::Streams(movie, None, vec![stream], vec![], Autoplay::Top(None), nav));
+            assert!(app.tab == destination && app.selected.is_none());
+            assert!(!app.rx.try_iter().any(|msg| matches!(msg, Msg::Play(..))));
+        }
     }
 
     #[test]
@@ -3044,7 +3089,7 @@ mod tests {
         app.close_details();
         assert_eq!(app.loading(), None, "Back left the request behind");
         app.open_streams(&ctx, m, None, Autoplay::Off);
-        app.handle(&ctx, Msg::Error("boom".into()));
+        app.handle(&ctx, Msg::OpenFailed(app.nav, "boom".into()));
         assert_eq!(app.loading(), None);
     }
 
@@ -3173,6 +3218,36 @@ mod tests {
                 check(&mut app, section, App::ui_settings, w);
             }
         }
+    }
+
+    #[test]
+    fn resizing_fits_the_controls_without_overwriting_the_requested_zoom() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let frame = |app: &mut App, size: egui::Vec2, shortcut: Option<egui::Key>| {
+            let events = shortcut.into_iter().map(|key| egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND,
+            }).collect();
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size / ctx.zoom_factor()));
+            let input = egui::RawInput { screen_rect, events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.ui(ui)).drop_without_applying_deltas();
+        };
+        let small = egui::Vec2::from(MIN_WINDOW);
+        app.set_scale(&ctx, 2.0);
+        for (size, expected) in [(small, 1.0), (small * 2.0, 2.0), (vec2(840.0, 900.0), 1.5), (small, 1.0)] {
+            // egui applies a zoom change on the next pass.
+            frame(&mut app, size, None);
+            frame(&mut app, size, None);
+            assert_eq!(ctx.zoom_factor(), expected);
+            assert_eq!(settings::UI_SCALE.get(&app.db).unwrap(), 2.0);
+        }
+        frame(&mut app, small, Some(egui::Key::Num0));
+        assert_eq!(settings::UI_SCALE.get(&app.db).unwrap(), 1.0);
+        frame(&mut app, small, Some(egui::Key::Plus));
+        assert_eq!(settings::UI_SCALE.get(&app.db).unwrap(), 1.1);
+        frame(&mut app, small, Some(egui::Key::Minus));
+        assert_eq!(settings::UI_SCALE.get(&app.db).unwrap(), 1.0);
     }
 
     #[test]
@@ -3450,6 +3525,21 @@ mod tests {
     }
 
     #[test]
+    fn late_movie_details_do_not_replace_a_series() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let movie = MetaPreview { kind: "movie".into(), id: "film".into(), ..Default::default() };
+        app.open_meta(&ctx, movie, false);
+        let series = MetaPreview { kind: "series".into(), id: "show".into(), ..Default::default() };
+        app.open_meta(&ctx, series.clone(), false);
+        let full = stremflix_rs::addon::parse_meta(br#"{"meta":{"type":"series","id":"show","name":"Show","videos":[{"id":"show:1:1"}]}}"#).unwrap();
+        app.handle(&ctx, Msg::Episodes(series, full, app.nav));
+        let late = stremflix_rs::addon::parse_meta(br#"{"meta":{"type":"movie","id":"film","name":"Film"}}"#).unwrap();
+        app.handle(&ctx, Msg::Details(late));
+        assert_eq!(app.selected_details().map(|m| m.name.as_str()), Some("Show"));
+    }
+
+    #[test]
     fn deep_link_title_gets_its_name_in_either_order() {
         let ctx = egui::Context::default();
         let meta = |id: &str| stremflix_rs::addon::parse_meta(format!(r#"{{"meta":{{"id":"{id}","type":"movie","name":"Name {id}","description":"About {id}"}}}}"#).as_bytes()).unwrap();
@@ -3458,7 +3548,7 @@ mod tests {
         // Details first, then streams.
         let (_d, mut app) = test_app();
         app.nav = 1;
-        app.details_want = ("movie".into(), "tt1".into());
+        app.details_want = Some(("movie".into(), "tt1".into()));
         app.handle(&ctx, Msg::Details(meta("tt1")));
         app.handle(&ctx, Msg::Streams(preview("tt1"), None, vec![], vec![], Autoplay::Off, 1));
         assert_eq!(name(&app).as_deref(), Some("Name tt1"));
@@ -3466,10 +3556,10 @@ mod tests {
         let (_d, mut app) = test_app();
         app.nav = 1;
         app.handle(&ctx, Msg::Streams(preview("tt1"), None, vec![], vec![], Autoplay::Off, 1));
-        app.details_want = ("movie".into(), "tt2".into());
+        app.details_want = Some(("movie".into(), "tt2".into()));
         app.handle(&ctx, Msg::Details(meta("tt2")));
         assert_eq!(name(&app).as_deref(), Some("tt1"));
-        app.details_want = ("movie".into(), "tt1".into());
+        app.details_want = Some(("movie".into(), "tt1".into()));
         app.handle(&ctx, Msg::Details(meta("tt1")));
         assert_eq!(name(&app).as_deref(), Some("Name tt1"));
         assert_eq!(app.selected.as_ref().unwrap().0.description.as_deref(), Some("About tt1"));

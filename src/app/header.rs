@@ -276,6 +276,7 @@ impl App {
 
     /// A nav click. Home while already on Home also leaves the open title, like Back; from another tab it returns to that title.
     pub(crate) fn go_tab(&mut self, tab: Tab) {
+        self.cancel_opening();
         if tab == Tab::Home && self.tab == Tab::Home && self.selected.is_some() {
             self.close_details();
         }
@@ -283,14 +284,16 @@ impl App {
         self.search_page = None;
     }
 
-    /// Escape or the mouse's back button: close the file picker, else the title page, else the search page.
+    /// Escape or the mouse's back button: leave the innermost picker, lookup, title or search.
     pub(crate) fn go_back(&mut self) {
         if self.file_pick.is_some() {
             self.clear_file_pick();
-        } else if self.tab == Tab::Home && self.selected.is_some() {
-            self.close_details();
-        } else if self.tab == Tab::Home {
-            self.search_page = None;
+        } else if !self.cancel_opening() && self.tab == Tab::Home {
+            if self.selected.is_some() {
+                self.close_details();
+            } else {
+                self.search_page = None;
+            }
         }
     }
 }

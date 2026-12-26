@@ -155,7 +155,7 @@ impl App {
         });
         let info = ctx.input(|i| i.raw.viewports.get(&view.id()).cloned());
         if let Some(info) = &info {
-            w.now.track(info);
+            w.now.track(info, 1.0);
         }
         let title = self.player.as_ref().map_or("Stremflix-rs".into(), |p| format!("{} - Stremflix-rs", p.title));
         let mut b = ViewportBuilder::default().with_title(title).with_inner_size(w.opened.size).with_icon(app_icon());
@@ -197,6 +197,7 @@ impl App {
     /// Everything in the player's own window.
     fn ui_player_window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.scale_shortcuts(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.stop_player();
         }
