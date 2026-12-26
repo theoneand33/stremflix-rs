@@ -273,7 +273,7 @@ impl App {
         p.control_focus = focused;
         // Windowing systems can report a pointer outside the window when it gets the focus.
         let over = ctx.input(|i| i.pointer.latest_pos().is_some_and(|q| rect.contains(q)) && i.pointer.time_since_last_movement() < 3.0);
-        let show = over || focused.is_some() || st.paused;
+        let show = over || focused.is_some() || st.paused || ctx.dragged_id().is_some();
         let a = ctx.animate_bool_with_time(ui.scope_id().with("osd"), show, 0.2);
         // A thin line of progress stays when the controls are gone.
         let frac = if st.dur > 0.0 { (st.pos / st.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -334,14 +334,13 @@ impl App {
 /// A button of the mini player at opacity `a`; whether it was clicked.
 /// Its `id` stays while the label changes, or pressing it would lose the keyboard focus.
 fn mini_button(ui: &mut egui::Ui, id: &str, c: egui::Pos2, size: f32, (glyph, family): (&str, egui::FontFamily), label: &str, a: f32) -> bool {
-    let r = ui.interact(egui::Rect::from_center_size(c, vec2(size, size)), ui.scope_id().with(id), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    if r.hovered() {
+    let (r, highlight) = super::player_page::player_button(ui, egui::Rect::from_center_size(c, vec2(size, size)), id, label);
+    if highlight {
         ui.painter().rect_filled(r.rect, 8, Color32::from_white_alpha((30.0 * a) as u8));
     }
     focus_ring(ui, &r, 8);
     ui.painter().text(c, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(size * 0.5, family), Color32::WHITE.gamma_multiply(a));
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked()
+    r.on_hover_text(label).clicked()
 }
 
 fn mini_close(ui: &mut egui::Ui, a: f32) -> bool {
