@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::*;
+use stremflix_rs::play_queue::What;
 use stremflix_rs::settings::AutoSeries;
 
 /// How long a watched episode's file stays, in seconds: time to unmark it or to watch the end again.
@@ -390,7 +391,8 @@ impl App {
         // The player keeps its file while casting. The handover is the episode it goes on to.
         let playing = self.player.as_ref().map(|p| (p.key.as_str(), p.source.as_str()));
         let next = self.handover.as_ref().map(|h| (h.key.as_str(), ""));
-        let in_use = playing.into_iter().chain(next).any(|(key, source)| plays(d, key, source));
+        let queued = self.play_queue.items().iter().map(|i| (i.key.as_str(), if let What::File { path } = &i.what { path } else { "" }));
+        let in_use = playing.into_iter().chain(next).chain(queued).any(|(key, source)| plays(d, key, source));
         // Started again, here or on another device. An unreadable position counts as one.
         let resumes = || self.db.progress(&k).map_or(true, |p| p.is_some_and(|p| p.position > 0.0));
         now - watched_at >= WAIT && self.watched_keys.contains(&k) && !in_use && !resumes() && self.is_own_file(&d.path)
@@ -753,9 +755,15 @@ mod tests {
         let (_dir, mut app, _) = app();
         let d = put(&mut app, "1:1", true);
         app.set_watched(&d.key(), true);
-        app.handover = Some(Handover { key: d.key(), on_page: false });
+        app.handover = Some(Handover { key: d.key(), on_page: false, sleep: None, lookup: None });
         assert!(stays(&mut app, &d), "the player goes on to it");
         app.handover = None;
+        // Lined up to watch, as an episode or as a file added under another key.
+        for item in [queued_title(&show(), Some(&serde_json::from_value(serde_json::json!({"id": d.video_id})).unwrap())), queued_file(key::file("x"), "t", &d.path)] {
+            app.change_queue(|q| q.add(item.clone(), stremflix_rs::play_queue::Place::Last));
+            assert!(stays(&mut app, &d), "queued");
+            app.change_queue(|q| q.remove(&item.key));
+        }
         // The player itself needs mpv and a GL context, so its rule is checked on its own.
         assert!(plays(&d, &key::file("x"), &d.path.to_string_lossy()), "opened as a plain file");
         assert!(plays(&d, &d.key(), "https://x.example/a"));
@@ -843,6 +851,12 @@ mod tests {
         assert_eq!(app.resume_source(&p), Some(path), "resuming what was streamed before");
         app.open_streams(&ctx, show(), Some(video.clone()), Autoplay::Off);
         assert!(app.loading().is_some(), "the streams can still be shown");
+        // From the play queue, though no addon has a stream.
+        let item = queued_title(&show(), Some(&video));
+        app.change_queue(|q| q.add(item, stremflix_rs::play_queue::Place::Last));
+        assert!(app.play_next_queued(&ctx));
+        run(&mut app, &ctx, "the queued episode's lookup", |a| a.play_key().is_some_and(|(k, _)| k == d.key()) && a.loading().is_none());
+        assert_eq!(played(&mut app).map(|p| p.0), Some(d.path.to_string_lossy().into_owned()));
         std::fs::remove_file(&d.path).unwrap();
         assert_eq!(app.resume_source(&p), Some(p.source.clone()), "a missing file is not played");
         app.open_streams(&ctx, show(), Some(video), Autoplay::Only);

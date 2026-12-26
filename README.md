@@ -103,7 +103,7 @@ Settings → Downloads → **Delete watched episodes** (off by default) deletes 
 - you downloaded it yourself, or it is in a folder you added to the library
 - the mark came with a whole season or series, a Stremio account sync, or an import
 - you mark it unwatched or open it again (finishing it again starts another 24 hours)
-- it is playing, casting, or next to play
+- it is playing, casting, next to play, or in the play queue
 
 Turning the switch on starts the 24 hours anew for episodes watched before.
 

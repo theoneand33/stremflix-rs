@@ -221,6 +221,7 @@ impl App {
         // Without a player there is no window and no TV to keep for it.
         self.handover = playing.then(|| Handover { key: item.key.clone(), on_page: !detached, sleep, lookup: nav });
         let QueueItem { key, title, what } = item;
+        let item_key = key.clone();
         let (meta, episode) = match what {
             What::File { path } => {
                 self.start_play(ctx, Request { key, title, source: path, subs: vec![], sleep, origin: None, nav, attempt: Attempt::default() });
@@ -245,7 +246,8 @@ impl App {
             None => Msg::NextFailed(key, e),
         };
         // A child-safe profile plays only what its addons offer, so it needs their answer.
-        let optional = saved.is_some() && !self.locked();
+        // A downloaded episode plays from its file, also offline.
+        let optional = (saved.is_some() && !self.locked()) || (episode.is_some() && self.local_file(&item_key).is_some());
         self.spawn_or(ctx, failed, async move {
             let series = async {
                 let lookup = client.first_meta(list.as_ref()?, &meta.kind, &meta.id, |m| !m.videos.is_empty());
@@ -281,10 +283,11 @@ impl App {
         let binge = self.saved_binge(&o.meta);
         let next = next_source(&streams, binge.as_deref());
         // A saved stream the addons no longer offer may have expired: it only saves the user from having to choose.
-        let source = match saved {
+        let local = o.episode.as_ref().and_then(|_| self.local_file(&key));
+        let source = local.or_else(|| match saved {
             Some(s) if streams.iter().any(|x| x.source().as_ref() == Some(&s)) => Some(s),
             saved => next.or(saved.filter(|_| !self.locked())),
-        };
+        });
         if nav.is_some() || source.is_none() {
             self.open_series_of(&o);
             match meta {
