@@ -242,7 +242,7 @@ impl App {
         let list = (episode.is_some() && known.is_none()).then(|| self.addons_for("meta", &meta.kind, &meta.id));
         let client = self.client.clone();
         let failed = move |e| match nav {
-            Some(nav) => Msg::QueuedFailed(nav, e),
+            Some(nav) => Msg::OpenFailed(nav, e),
             None => Msg::NextFailed(key, e),
         };
         // A child-safe profile plays only what its addons offer, so it needs their answer.
@@ -291,7 +291,7 @@ impl App {
         if nav.is_some() || source.is_none() {
             self.open_series_of(&o);
             match meta {
-                Some(m) => self.details = Some(m),
+                Some(m) => self.set_details(m),
                 None => self.fetch_details(ctx, &o.meta),
             }
         }

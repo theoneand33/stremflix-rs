@@ -29,6 +29,10 @@ impl App {
             let _ = self.tx.send(Msg::Play(r, url, None));
             return;
         }
+        // A slow torrent or subtitle lookup is still part of opening this title.
+        if let Some(nav) = r.nav {
+            self.opening = Some((nav, r.title.clone()));
+        }
         let (start, client) = (self.engine(), self.client.clone());
         let asked = r.clone();
         self.spawn_or(ctx, |e| Msg::PlayFailed(asked, e), async move {
@@ -131,8 +135,20 @@ impl App {
         self.opening.as_ref().filter(|(nav, _)| *nav == self.nav).map(|(_, t)| t.as_str())
     }
 
+    /// Leaving a loading title must not let its streams take over the new page.
+    pub(crate) fn cancel_opening(&mut self) -> bool {
+        if self.loading().is_none() {
+            return false;
+        }
+        self.details_want = None;
+        self.begin_nav();
+        self.drop_page_handover();
+        true
+    }
+
     /// Leave the open title's page, dropping replies still on their way to it.
     pub(crate) fn close_details(&mut self) {
+        self.details_want = None;
         (self.selected, self.details) = (None, None);
         (self.episodes, self.episode) = (Vec::new(), None);
         self.scroll_top = true;
@@ -146,6 +162,8 @@ impl App {
             self.clear_file_pick();
         }
         self.failed = None;
+        self.pending = None;
+        self.opening = None;
         self.nav += 1;
         self.nav
     }
@@ -161,7 +179,7 @@ impl App {
         let addons = self.addons_for("meta", &meta.kind, &meta.id);
         let (client, tx, ctx) = (self.client.clone(), self.tx.clone(), ctx.clone());
         let (kind, id) = (meta.kind.clone(), meta.id.clone());
-        self.details_want = (kind.clone(), id.clone());
+        self.details_want = Some((kind.clone(), id.clone()));
         // Not `spawn`: the page works without details, so a failure is not worth an error.
         self.rt.spawn(async move {
             if let Ok(m) = client.first_meta(&addons, &kind, &id, |_| true).await {
@@ -169,6 +187,12 @@ impl App {
                 wake_main(&ctx);
             }
         });
+    }
+
+    /// Series and queued episodes can bring their own details before a previous movie replies.
+    pub(crate) fn set_details(&mut self, meta: Meta) {
+        self.details_want = None;
+        self.details = Some(meta);
     }
 
     /// Full meta of the selected title, once loaded.
@@ -209,8 +233,6 @@ impl App {
 
     /// Series load their episode list; anything else loads streams for its own id.
     pub(crate) fn open_meta(&mut self, ctx: &egui::Context, meta: MetaPreview, autoplay: bool) {
-        // Opening any title cancels a play/show request still waiting for episodes.
-        self.pending = None;
         // Something will likely play next: have libmpv ready by then.
         self.rt.spawn_blocking(player::load_mpv);
         if meta.kind != "series" {
@@ -257,7 +279,6 @@ impl App {
             DeepLink::Addon(url) => {
                 // Invalidate in-flight play/streams/episodes replies so they can't act over the Addons tab.
                 self.begin_nav();
-                self.pending = None;
                 (self.tab, self.addon_url) = (Tab::Addons, url.into());
             }
             DeepLink::Detail { kind, id, video } => {
@@ -344,7 +365,7 @@ impl App {
         let fetch = self.fetch_streams(&meta.kind, &id);
         let nav = self.begin_nav();
         self.opening = Some((nav, episode.as_ref().and_then(|v| v.title.clone()).unwrap_or_else(|| meta.name.clone())));
-        self.spawn(ctx, async move {
+        self.spawn_or(ctx, move |e| Msg::OpenFailed(nav, e), async move {
             let (streams, subs) = fetch.await?;
             Ok(Msg::Streams(meta, episode, streams, subs, autoplay, nav))
         });

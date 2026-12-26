@@ -1,7 +1,48 @@
 //! Window size and position, restored on launch.
 
 use eframe::egui;
-use stremflix_rs::settings::Setting;
+use stremflix_rs::settings::{self, Setting, clamp_scale};
+
+use crate::{App, MIN_WINDOW, report};
+
+impl App {
+    /// Zoom keys change the preference, even when the current window can't fit it.
+    pub(crate) fn scale_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::gui_zoom::kb_shortcuts::*;
+        let scale = ctx.input_mut(|i| {
+            if i.consume_shortcut(&ZOOM_RESET) {
+                Some(1.0)
+            } else if i.consume_shortcut(&ZOOM_IN) || i.consume_shortcut(&ZOOM_IN_SECONDARY) {
+                Some(self.ui_scale + 0.1)
+            } else if i.consume_shortcut(&ZOOM_OUT) {
+                Some(self.ui_scale - 0.1)
+            } else {
+                None
+            }
+        });
+        if let Some(scale) = scale {
+            self.set_scale(ctx, scale);
+        }
+    }
+
+    pub(crate) fn set_scale(&mut self, ctx: &egui::Context, scale: f32) {
+        let scale = clamp_scale(scale);
+        if scale != self.ui_scale {
+            self.ui_scale = scale;
+            if let Err(e) = settings::UI_SCALE.set(&self.db, &scale) {
+                report(&mut self.error, format!("saving ui_scale: {e:#}"));
+            }
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+}
+
+/// The main window must still fit the controls at its minimum size. Undo egui's
+/// zoom before measuring, so the limit is stable across successive frames.
+pub(crate) fn fitting_scale(preferred: f32, size: egui::Vec2) -> f32 {
+    let available = (size.round() / egui::Vec2::from(MIN_WINDOW)).min_elem();
+    preferred.min(available.max(1.0))
+}
 
 /// Window size and position at the last exit.
 pub(crate) const WINDOW: Setting<Geo> = Setting::new("window", Geo::default, |s| s.parse().ok(), Geo::to_string);
@@ -42,7 +83,9 @@ impl std::str::FromStr for Geo {
 
 impl Geo {
     /// Fullscreen is transient and a maximized rect is not the restore size, so those keep the last normal rect.
-    pub(crate) fn track(&mut self, vp: &egui::ViewportInfo) {
+    /// The main window is created before egui applies its zoom, while child windows
+    /// are already in zoomed points. Save in the units each window will reopen in.
+    pub(crate) fn track(&mut self, vp: &egui::ViewportInfo, scale: f32) {
         if vp.minimized == Some(true) || vp.fullscreen == Some(true) {
             return;
         }
@@ -55,10 +98,10 @@ impl Geo {
         }
         // Clamp to the ranges from_str accepts, or one bad field would discard the whole record on next launch.
         if let Some(r) = vp.inner_rect {
-            self.size = [r.width().clamp(200.0, 16384.0), r.height().clamp(150.0, 16384.0)];
+            self.size = [(r.width() * scale).clamp(200.0, 16384.0), (r.height() * scale).clamp(150.0, 16384.0)];
         }
         // shortcut: Wayland reports no outer position, so only size is restored there.
-        let pos = vp.outer_rect.map(|r| [r.min.x, r.min.y]).filter(|p| p.iter().all(|v| v.abs() <= 10000.0));
+        let pos = vp.outer_rect.map(|r| [r.min.x * scale, r.min.y * scale]).filter(|p| p.iter().all(|v| v.abs() <= 10000.0));
         self.pos = pos.or(self.pos);
     }
 }
@@ -78,14 +121,24 @@ mod tests {
     }
 
     #[test]
+    fn main_window_reopens_at_the_same_size_and_position_after_zooming() {
+        let rect = egui::Rect::from_min_size(egui::pos2(-20.0, 40.0), egui::vec2(560.0, 420.0));
+        let vp = egui::ViewportInfo { maximized: Some(false), inner_rect: Some(rect), outer_rect: Some(rect), ..Default::default() };
+        let mut geo = Geo::default();
+        geo.track(&vp, 2.0);
+        assert_eq!(geo.size, [1120.0, 840.0]);
+        assert_eq!(geo.pos, Some([-40.0, 80.0]));
+    }
+
+    #[test]
     fn geo_track_keeps_state_and_stays_parseable() {
         let r = |w, h| egui::Rect::from_min_size(egui::pos2(50_000.0, 5.0), egui::vec2(w, h));
         let vp = |maximized, fullscreen, w, h| egui::ViewportInfo { maximized, fullscreen, inner_rect: Some(r(w, h)), outer_rect: Some(r(w, h)), ..Default::default() };
         let mut g = Geo { maximized: true, ..Default::default() };
-        g.track(&vp(None, Some(true), 1920.0, 1080.0));
-        g.track(&vp(None, None, 1920.0, 1080.0));
+        g.track(&vp(None, Some(true), 1920.0, 1080.0), 1.0);
+        g.track(&vp(None, None, 1920.0, 1080.0), 1.0);
         assert!(g.maximized && g.size == [1000.0, 700.0]);
-        g.track(&vp(Some(false), None, 10.0, 99999.0));
+        g.track(&vp(Some(false), None, 10.0, 99999.0), 1.0);
         assert!(!g.maximized && g.size == [200.0, 16384.0] && g.pos.is_none());
         assert_eq!(g.to_string().parse(), Ok(g));
     }

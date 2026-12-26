@@ -79,7 +79,7 @@ impl App {
         }
         // Nothing loaded from a now hidden addon stays open, and replies still on their way are dropped (`nav`).
         self.close_details();
-        (self.pending, self.opening, self.browse, self.search_page, self.discover) = (None, None, None, None, Discover::default());
+        (self.browse, self.search_page, self.discover) = (None, None, Discover::default());
         self.build_rows(ctx);
     }
 
@@ -181,7 +181,7 @@ impl App {
             ui.set_max_width(row_width(ui));
             let step = stepper(ui, tr("UI scale"), &format!("{:.0}%", self.ui_scale * 100.0));
             if step != 0 {
-                ui.ctx().set_zoom_factor(clamp_scale(self.ui_scale + step as f32 * 0.25));
+                self.set_scale(ui.ctx(), self.ui_scale + step as f32 * 0.25);
             }
         });
         caption(ui, tr("Also Ctrl and +, Ctrl and −, Ctrl and 0."));
