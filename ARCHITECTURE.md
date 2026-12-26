@@ -24,7 +24,7 @@ src/main.rs     The GUI binary: `App` state, the message loop (`handle`), `logic
 src/app/        One file per GUI feature. account decides when the Stremio account syncs. Rules without egui: cli, catalog (rows, paging), episodes (watch order, new/upcoming,
                 notified), playback (minimize pause, sleep timer, autoplay, automatic skips, chapters, typed times), posters (image cache), saved (Library sort/filter/selection),
                 streams (autoplay pick, headers, hash-matched subtitles), casting (the player page as a TV's remote), geo, video (mpv framebuffer), request (what is played and the title it came from),
-                file_picker (files of a torrent), player_window (separate window and mini player), shortcuts (quick keys of the player and the list of all of them), still_watching (the question after unattended episodes). Pages as `impl App`:
+                fallback (trying another stream when one fails), file_picker (files of a torrent), player_window (separate window and mini player), shortcuts (quick keys of the player and the list of all of them), still_watching (the question after unattended episodes). Pages as `impl App`:
                 home_page, discover_page, addons_page, library_page, settings_page, player_page, header, navigation, images
 src/widgets.rs  Reusable egui widgets, theme and fonts; no app state or addon types
 test-addon/     Std-only HTTP addon server (lib + bin). The bin can also seed via librqbit.
@@ -54,6 +54,7 @@ packaging/windows/  setup.iss, the Inno Setup installer (per user, so src/update
 - **librqbit's HTTP API** needs the `http-api` feature and also `tracing-subscriber-utils` (librqbit 9.1 fails to compile without it). It also needs `librqbit-dualstack-sockets` for its listener type.
 
 - **Player windows.** The separate window and the mini player are egui deferred viewports: they draw by themselves, so they play on while the main window is minimized and gets no frames, in the same GL context, so mpv's framebuffer works in each. eframe calls them outside `App`'s own callbacks, so `Shell` (the `eframe::App`) shares `App` through an `Rc<RefCell>`. mpv wakes the window the player is in (`Waker`). What is played carries its `Origin` (title, episodes, stream), so the next episode doesn't depend on the page the main window shows.
+- **Failed streams.** What was tried (`Attempt`: failed sources, the first one's binge group, the position reached) travels with `Request` and `Playing`, so a chain of streams tries each once and ends; playing anything another way starts a new one. `Origin` holds the stream list it was played from. A resume from Continue Watching has none, so the list is fetched at the first failure, once. The replacement starts from the title's own subtitles and gets its own hash match and request headers. A handover keeps the TV and the player's window meanwhile, as between episodes. An error from the TV itself is not a failed stream: playback goes back to the window.
 
 ## Protocol notes
 

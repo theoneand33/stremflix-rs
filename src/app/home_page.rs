@@ -215,7 +215,7 @@ impl App {
             // Not `play`: its `nav` bump would drop the title's still-loading streams and episodes.
             let key = format!("{TRAILER}{}", t.yt_id.clone().unwrap_or_default());
             let title = format!("{} - {}", d.name, t.title.as_deref().unwrap_or(tr("Trailer")));
-            let _ = self.tx.send(Msg::Play(Request { key, title, source: src.clone(), subs: vec![], sleep: None, origin: None, nav: Some(self.nav) }, src, None));
+            let _ = self.tx.send(Msg::Play(Request { key, title, source: src.clone(), subs: vec![], sleep: None, origin: None, nav: Some(self.nav), attempt: Attempt::default() }, src, None));
         }
         // The open title's page reads in a centered column, like its banner.
         let col_w = ui.available_width().min(1024.0);

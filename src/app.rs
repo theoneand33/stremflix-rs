@@ -5,6 +5,7 @@ pub(crate) mod catalog;
 pub(crate) mod cli;
 pub(crate) mod discover_page;
 pub(crate) mod episodes;
+pub(crate) mod fallback;
 pub(crate) mod file_picker;
 pub(crate) mod geo;
 pub(crate) mod header;

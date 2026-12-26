@@ -63,6 +63,17 @@ fn route(path: &str, host: &str, cfg: &Config) -> Option<(&'static str, Vec<u8>)
     let json = |v: serde_json::Value| Some(("application/json", v.to_string().into_bytes()));
     // Stremio may insert extra args as a path segment: /stream/movie/<id>/<extra>.json
     let p = path.split('?').next().unwrap_or("");
+    // The same addon whose first streams don't play: a missing file, and one that is no video.
+    if let Some(rest) = p.strip_prefix("/flaky/") {
+        let (ctype, body) = route(&format!("/{rest}"), host, cfg)?;
+        if !rest.starts_with("stream/") {
+            return Some((ctype, body));
+        }
+        let mut v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        let broken = |title: &str, file: &str| serde_json::json!({ "name": "Test Addon", "title": title, "url": format!("http://{host}/{file}") });
+        v["streams"].as_array_mut()?.splice(0..0, [broken("Broken: missing file", "media/missing.mp4"), broken("Broken: not a video", "manifest.json")]);
+        return json(v);
+    }
     match p {
         "/manifest.json" => json(manifest()),
         "/catalog/movie/test-movies.json" => json(serde_json::json!({ "metas": [meta_preview(host)] })),

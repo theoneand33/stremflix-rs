@@ -1,7 +1,7 @@
 //! Streams and subtitles of a title: which one to autoplay, the headers it needs, and subtitles matched to the exact file.
 
 use std::time::{Duration, Instant};
-use stremflix_rs::addon::{AddonClient, PlayTarget, Stream};
+use stremflix_rs::addon::{AddonClient, PlayTarget, Stream, parse_magnet_hash};
 
 /// Addon subtitles as (url, lang).
 pub(crate) type Subs = Vec<(String, String)>;
@@ -76,6 +76,22 @@ pub(crate) fn only_source(streams: &[Stream]) -> Option<String> {
 /// What the next episode plays by itself: the stream of the series' binge group, else the only one.
 pub(crate) fn next_source(streams: &[Stream], binge: Option<&str>) -> Option<String> {
     binge.and_then(|g| binge_source(streams, g)).or_else(|| only_source(streams))
+}
+
+/// Whether two sources are the same stream: a torrent can have other trackers, or its file still to be picked.
+pub(crate) fn same_source(a: &str, b: &str) -> bool {
+    let file = |m: &str| url::Url::parse(m).ok()?.query_pairs().find(|(k, _)| k == "so").map(|(_, v)| v.into_owned());
+    a == b || parse_magnet_hash(a).is_some_and(|h| parse_magnet_hash(b) == Some(h)) && file(a).zip(file(b)).is_none_or(|(a, b)| a == b)
+}
+
+/// The stream to try after those in `failed`: the next one down the list from the first of them, wrapping around,
+/// with streams of binge group `group` before the others. `None` once every one failed.
+pub(crate) fn untried_stream<'a>(streams: &'a [Stream], group: Option<&str>, failed: &[String]) -> Option<&'a Stream> {
+    let is = |s: &Stream, f: &String| s.source().is_some_and(|s| same_source(&s, f));
+    let from = failed.first().and_then(|f| streams.iter().position(|s| is(s, f))).unwrap_or(0);
+    let (before, after) = streams.split_at(from);
+    let untried = || after.iter().chain(before).filter(|s| s.source().is_some() && !failed.iter().any(|f| is(s, f)));
+    group.and_then(|g| untried().find(|s| s.hints.binge_group.as_deref() == Some(g))).or_else(|| untried().next())
 }
 
 /// Inputs of [`hashed_subs`].
@@ -153,6 +169,34 @@ mod tests {
         let streams = [s("https://a/1", None), s("javascript:x", Some("hd")), s("https://a/2", Some("sd")), s("https://a/3", Some("hd"))];
         assert_eq!(binge_source(&streams, "hd").as_deref(), Some("https://a/3"), "skips unplayable");
         assert_eq!(binge_source(&streams, "4k"), None);
+    }
+
+    #[test]
+    fn untried_streams_come_from_the_group_then_down_the_list() {
+        let s = |u: &str, g: Option<&str>| Stream { url: Some(u.into()), hints: stremflix_rs::addon::BehaviorHints { binge_group: g.map(String::from), ..Default::default() }, ..Default::default() };
+        let streams = [s("https://a/1", None), s("https://a/2", Some("hd")), s("javascript:x", Some("hd")), s("https://a/3", None), s("https://a/4", Some("hd"))];
+        let order = |first: &str, group| {
+            let mut failed = vec![first.to_string()];
+            while let Some(s) = untried_stream(&streams, group, &failed) {
+                failed.push(s.source().unwrap());
+            }
+            failed[1..].iter().map(|s| s.trim_start_matches("https://a/").to_string()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(order("https://a/2", None), "3 4 1");
+        assert_eq!(order("https://a/2", Some("hd")), "4 3 1", "the unplayable one is skipped");
+        assert_eq!(order("https://a/expired", Some("hd")), "2 4 1 3", "a stream that is not listed");
+        assert_eq!(order("https://a/1", Some("4k")), "2 3 4");
+        assert!(untried_stream(&[], None, &[]).is_none());
+    }
+
+    #[test]
+    fn a_torrent_is_the_same_stream_with_other_trackers_or_a_picked_file() {
+        let m = |hash: &str, rest: &str| format!("magnet:?xt=urn:btih:{}{rest}", hash.repeat(40));
+        assert!(same_source(&m("a", "&so=1"), &m("a", "&tr=udp%3A%2F%2Ft.example&so=1")));
+        assert!(same_source(&m("a", ""), &m("a", "&so=1")));
+        assert!(!same_source(&m("a", "&so=2"), &m("a", "&so=1")), "another file");
+        assert!(!same_source(&m("a", ""), &m("b", "")));
+        assert!(!same_source("https://a/1", "https://a/2"));
     }
 
     #[test]

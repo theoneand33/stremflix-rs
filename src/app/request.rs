@@ -12,6 +12,8 @@ pub(crate) struct Origin {
     pub(crate) episode: Option<Video>,
     /// The stream played; `None` for one saved earlier or picked by hand.
     pub(crate) stream: Option<Stream>,
+    /// Every stream and subtitle found for it, in list order; `None` when played without its list (Continue Watching).
+    pub(crate) found: Option<Arc<(Vec<Stream>, Subs)>>,
 }
 
 impl Origin {
@@ -38,6 +40,7 @@ pub(crate) fn title_key(m: &MetaPreview, v: Option<&Video>) -> (String, String) 
 }
 
 /// An item on its way to the player, while its source is being resolved.
+#[derive(Clone)]
 pub(crate) struct Request {
     pub(crate) key: String,
     pub(crate) title: String,
@@ -50,6 +53,8 @@ pub(crate) struct Request {
     /// The `nav` it was asked at: a later navigation drops it. `None` for the episode the player's window goes on to
     /// ([`Handover`]), which browsing in the main window leaves alone.
     pub(crate) nav: Option<u64>,
+    /// The streams that failed before it, when it replaces them.
+    pub(crate) attempt: Attempt,
 }
 
 /// The episode the player goes on to, while it is being opened. The TV and the player's window wait for it.

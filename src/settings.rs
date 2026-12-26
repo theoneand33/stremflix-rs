@@ -135,6 +135,8 @@ pub const STILL_WATCHING: Setting<bool> = flag("still_watching", || false);
 pub const TIME_LEFT: Setting<bool> = flag("time_left", || false);
 pub const CHAPTER_MARKS: Setting<bool> = flag("chapter_marks", || false);
 pub const HIDE_SPOILERS: Setting<bool> = flag("hide_spoilers", || false);
+/// Go on to the title's next stream when one fails.
+pub const AUTO_NEXT_STREAM: Setting<bool> = flag("auto_next_stream", || false);
 pub const INTRODB: Setting<bool> = flag("introdb", || true);
 pub const NOTIFY_EPS: Setting<bool> = flag("notify_eps", || true);
 pub const TRAY_ON_CLOSE: Setting<bool> = flag("tray_on_close", || false);

@@ -20,6 +20,15 @@ impl Playing {
     }
 }
 
+/// A custom player button and whether to paint its hover highlight.
+pub(super) fn player_button(ui: &egui::Ui, rect: egui::Rect, id: &str, label: &str) -> (egui::Response, bool) {
+    // A click-only widget loses the press once egui's click timeout expires.
+    let r = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let highlight = r.hovered() || r.is_pointer_button_down_on() || r.clicked();
+    (r, highlight)
+}
+
 impl App {
     /// Leave the player like its Back button does, so what opens next isn't behind it.
     /// In a window of its own it is not in the way.
@@ -99,8 +108,7 @@ impl App {
         let Some(p) = &mut self.player else { return };
         if !p.player.poll() || p.player.state.error.is_some() {
             if let Some(e) = p.player.state.error.clone() {
-                report(&mut self.error, e);
-                self.show_main_for_player(ctx);
+                return self.player_failed(ctx, e);
             }
             self.stop_player();
             return;
@@ -213,7 +221,7 @@ impl App {
             report(&mut self.error, e);
         }
         let on_page = self.play_key().is_some_and(|(k, _)| self.player.as_ref().is_some_and(|p| p.key == k));
-        let next = self.playing_episode().and_then(|o| Some(Origin { episode: Some(o.next_episode()?.clone()), stream: None, ..o.clone() }));
+        let next = self.playing_episode().and_then(|o| Some(Origin { episode: Some(o.next_episode()?.clone()), stream: None, found: None, ..o.clone() }));
         let binge = next.as_ref().and_then(|o| self.saved_binge(&o.meta));
         let sleep = self.sleep;
         let preload = self.preload.take();
@@ -270,8 +278,9 @@ impl App {
             return;
         }
         if let Some(source) = next_source(&streams, binge.as_deref()) {
-            o.stream = streams.into_iter().find(|s| s.source().as_ref() == Some(&source));
-            return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None });
+            o.stream = streams.iter().find(|s| s.source().as_ref() == Some(&source)).cloned();
+            o.found = Some(Arc::new((streams, subs.clone())));
+            return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None, attempt: Attempt::default() });
         }
         let nav = self.begin_nav();
         self.handover = Some(Handover { key, on_page: true });
@@ -463,7 +472,7 @@ impl App {
         if st.buffering || vw == 0 {
             p.osd_until = now + 3.0;
         }
-        let show = tv.is_some() || st.paused || focused.is_some() || p.menu.is_some() || p.scrub.is_some() || now < p.osd_until;
+        let show = tv.is_some() || st.paused || focused.is_some() || p.menu.is_some() || ctx.dragged_id().is_some() || now < p.osd_until;
         if now < p.osd_until {
             ctx.request_repaint_after(Duration::from_secs_f64(p.osd_until - now));
         }
@@ -501,31 +510,30 @@ impl App {
             };
             fade(rect.top(), rect.top() + 110.0, [170.0, 0.0]);
             fade(rect.bottom() - 170.0, rect.bottom(), [0.0, 200.0]);
-            // Icon button: Stremio-style glyph on a rounded highlight that appears on hover.
+            // Keep the open panel's button highlighted while the pointer is in the panel.
             // Its `id` stays while the label changes, or pressing it would lose the keyboard focus.
-            let icon = |ui: &mut egui::Ui, id: &str, c: egui::Pos2, glyph: &str, label: &str| {
-                let r = ui.interact(egui::Rect::from_center_size(c, vec2(56.0, 56.0)), ui.scope_id().with(id), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            let icon = |ui: &mut egui::Ui, id: &str, c: egui::Pos2, glyph: &str, label: &str, selected: bool| {
+                let (r, highlight) = player_button(ui, egui::Rect::from_center_size(c, vec2(56.0, 56.0)), id, label);
                 control(ui, &r, 8);
-                if r.hovered() {
+                if highlight || selected {
                     paint.rect_filled(r.rect, 8, Color32::from_white_alpha((20.0 * a) as u8));
                 }
                 paint.text(c, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(26.0, if glyph == icons::PLAY || glyph == icons::PAUSE { fill() } else { phosphor() }), white);
-                r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                r
             };
             // Top bar: back chevron + title on the left, full screen on the right.
-            back |= icon(ui, "back", rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, tr("Back to browse")).clicked();
+            back |= icon(ui, "back", rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, tr("Back to browse"), false).clicked();
             // Truncated with an ellipsis so a long title stops short of the buttons.
             let mut job = egui::text::LayoutJob::simple_singleline(p.title.clone(), egui::FontId::proportional(17.0), white);
             job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 224.0).max(0.0));
             let title = paint.layout_job(job);
             paint.galley(rect.min + vec2(82.0, 46.0 - title.size().y / 2.0), title, white);
-            if icon(ui, "shortcuts", pos2(rect.right() - 180.0, rect.top() + 46.0), icons::QUESTION, tr("Keyboard shortcuts")).on_hover_text(tr("Keyboard shortcuts")).clicked() {
+            if icon(ui, "shortcuts", pos2(rect.right() - 180.0, rect.top() + 46.0), icons::QUESTION, tr("Keyboard shortcuts"), false).on_hover_text(tr("Keyboard shortcuts")).clicked() {
                 quick = Some(Quick::Help);
             }
             // Without windows of its own (egui's tests) there is no mini player.
-            mini = !ctx.embed_viewports() && icon(ui, "mini", pos2(rect.right() - 116.0, rect.top() + 46.0), icons::PICTURE_IN_PICTURE, tr("Mini player")).clicked();
-            toggle_fs |= icon(ui, "full screen", pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { tr("Exit full screen") } else { tr("Full screen") }).clicked();
+            mini = !ctx.embed_viewports() && icon(ui, "mini", pos2(rect.right() - 116.0, rect.top() + 46.0), icons::PICTURE_IN_PICTURE, tr("Mini player"), false).clicked();
+            toggle_fs |= icon(ui, "full screen", pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { tr("Exit full screen") } else { tr("Full screen") }, false).clicked();
 
             // Seek bar between elapsed and total time: thin track, purple progress and knob; drag or click to seek.
             let font = egui::FontId::proportional(15.0);
@@ -625,14 +633,14 @@ impl App {
             // Control row: play, next episode, volume on the left; audio, subtitles, playback on the right.
             let y = rect.bottom() - 38.0;
             let x = |i: f32| rect.left() + 48.0 + i * 64.0;
-            if icon(ui, "pause", pos2(x(0.0), y), if st.paused { icons::PLAY } else { icons::PAUSE }, if st.paused { tr("Play") } else { tr("Pause") }).clicked() {
+            if icon(ui, "pause", pos2(x(0.0), y), if st.paused { icons::PLAY } else { icons::PAUSE }, if st.paused { tr("Play") } else { tr("Pause") }, false).clicked() {
                 cmd(&["cycle", "pause"]);
             }
-            next = has_next && icon(ui, "next", pos2(x(1.0), y), icons::SKIP_FORWARD, tr("Next episode")).clicked();
+            next = has_next && icon(ui, "next", pos2(x(1.0), y), icons::SKIP_FORWARD, tr("Next episode"), false).clicked();
             let mut slot = if has_next { 2.0 } else { 1.0 };
             if !st.chapters.is_empty() && chapter_room(slot, rect.width()) {
                 for (id, glyph, label, dir) in [("previous chapter", icons::CARET_LINE_LEFT, tr("Previous chapter"), -1), ("next chapter", icons::CARET_LINE_RIGHT, tr("Next chapter"), 1)] {
-                    if icon(ui, id, pos2(x(slot), y), glyph, label).on_hover_text(label).clicked()
+                    if icon(ui, id, pos2(x(slot), y), glyph, label, false).on_hover_text(label).clicked()
                         && let Some(t) = chapter_target(&st.chapters, st.pos, dir)
                     {
                         seek = Some((t, false));
@@ -641,7 +649,7 @@ impl App {
                 }
             }
             let vx = x(slot);
-            let vol = icon(ui, "mute", pos2(vx, y), if st.muted || p.volume <= 0.0 { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, tr("Mute"));
+            let vol = icon(ui, "mute", pos2(vx, y), if st.muted || p.volume <= 0.0 { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, tr("Mute"), false);
             if vol.clicked() {
                 cmd(&["cycle", "mute"]);
             }
@@ -677,7 +685,7 @@ impl App {
             let menus = &menus[if tv.is_some() { menus.len() - 1 } else { 0 }..];
             let button_x = |i: usize| rect.right() - 52.0 - (menus.len() - 1 - i) as f32 * 64.0;
             for (i, &(m, glyph, label)) in menus.iter().enumerate() {
-                if icon(ui, label, pos2(button_x(i), y), glyph, label).clicked() {
+                if icon(ui, label, pos2(button_x(i), y), glyph, label, p.menu == Some(m)).clicked() {
                     p.menu = if p.menu == Some(m) { None } else { Some(m) };
                     find_tvs = p.menu == Some(Menu::Cast) && self.cast.devices.is_empty();
                 }
@@ -1095,14 +1103,13 @@ impl App {
                 let watch = egui::Rect::from_center_size(pos2(card.right() - 20.0 - 80.0, by), vec2(160.0, 50.0));
                 let dismiss = egui::Rect::from_center_size(pos2(watch.left() - 16.0 - 60.0, by), vec2(120.0, 50.0));
                 for (r, glyph, family, text, id) in [(dismiss, icons::X, phosphor(), tr("Dismiss"), "up_next_dismiss"), (watch, icons::PLAY, fill(), tr("Watch now"), "up_next_watch")] {
-                    let resp = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+                    let (resp, highlight) = player_button(ui, r, id, text);
                     control(ui, &resp, 25);
-                    let color = if id == "up_next_watch" || resp.hovered() { Color32::WHITE } else { Color32::from_gray(150) };
+                    let color = if id == "up_next_watch" || highlight { Color32::WHITE } else { Color32::from_gray(150) };
                     if id == "up_next_watch" {
                         paint.rect_stroke(r, 25, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
                     }
-                    if resp.hovered() {
+                    if highlight {
                         paint.rect_filled(r, 25, Color32::from_white_alpha(20));
                     }
                     let label = paint.layout_no_wrap(text.into(), egui::FontId::proportional(17.0), color);
@@ -1128,11 +1135,10 @@ impl App {
             let label = if to_next { tr("Next episode") } else { tr(sk.kind.label()) };
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - 50.0), vec2(200.0, 50.0));
             let paint = ui.painter().clone();
-            let resp = ui.interact(r, ui.scope_id().with("skip"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            let (resp, highlight) = player_button(ui, r, "skip", label);
             paint.rect_filled(r, 25, surface(255));
             paint.rect_stroke(r, 25, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
-            if resp.hovered() {
+            if highlight {
                 paint.rect_filled(r, 25, Color32::from_white_alpha(20));
             }
             control(ui, &resp, 25);
@@ -1285,5 +1291,33 @@ impl App {
             }
             self.ask_still_watching(ui, rect);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_button_keeps_its_hover_highlight_through_a_long_press() {
+        let ctx = egui::Context::default();
+        let pos = pos2(50.0, 50.0);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let frame = |time, events| {
+            let mut state = None;
+            ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
+                let (r, highlight) = player_button(ui, egui::Rect::from_center_size(pos, vec2(56.0, 56.0)), "pause", "Pause");
+                state = Some((highlight, r.clicked()));
+            }).textures_delta.clear();
+            state.unwrap()
+        };
+        assert_eq!(frame(0.0, vec![]), (false, false));
+        assert_eq!(frame(0.1, vec![egui::Event::PointerMoved(pos)]), (true, false));
+        assert_eq!(frame(0.2, vec![button(true)]), (true, false));
+        assert_eq!(frame(4.0, vec![]), (true, false));
+        assert!(!frame(4.1, vec![button(false)]).1);
+        assert_eq!(frame(4.2, vec![egui::Event::PointerMoved(pos2(120.0, 50.0))]), (false, false));
+        assert_eq!(frame(4.3, vec![egui::Event::PointerMoved(pos), button(true)]), (true, false));
+        assert_eq!(frame(4.4, vec![button(false)]), (true, true));
     }
 }

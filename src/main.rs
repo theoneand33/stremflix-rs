@@ -26,7 +26,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
+use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -110,6 +110,10 @@ enum Msg {
     Poster(String, f32, Option<egui::ColorImage>),
     /// What to play, its playable URL/path, and its torrent's id
     Play(Request, String, Option<usize>),
+    /// What couldn't be opened, and why.
+    PlayFailed(Request, String),
+    /// What failed, why, and the streams and subtitles there are for it, or why there are none.
+    OtherStreams(Request, String, Result<(Vec<Stream>, Subs), String>),
     /// A multi-file torrent to play and the media files to choose from
     PickFile(Request, Vec<MediaFile>),
     /// The episode the player's window goes on to, its streams and subtitles, the series' binge group, the sleep timer.
@@ -289,6 +293,8 @@ struct Playing {
     headers: Vec<(String, String)>,
     /// Torrent being streamed, if any.
     torrent: Option<usize>,
+    /// The streams that failed before this one.
+    attempt: Attempt,
     /// The TV has the file: `player` is suspended and its state is the TV's. Then `tv_note` is something to know about that.
     on_tv: bool,
     tv_note: Option<&'static str>,
@@ -541,6 +547,7 @@ struct App {
     accent: usize,
     /// Play the next episode when one ends.
     autoplay_next: bool,
+    auto_next_stream: bool,
     introdb: bool,
     /// Closing the window hides it to the tray instead of quitting.
     tray_on_close: bool,
@@ -574,6 +581,8 @@ struct App {
     /// Last error, shown in a dismissible red line until cleared.
     error: Option<String>,
     handover: Option<Handover>,
+    /// A stream that failed, on a card over the page.
+    failed: Option<Failed>,
     /// A multi-file torrent waiting for the user to pick files.
     file_pick: Option<FilePick>,
     /// Downloads to pick files for once no other picker is open.
@@ -735,6 +744,7 @@ impl App {
             light: settings::THEME_LIGHT.get(&db)?,
             accent: accent_index(&settings::ACCENT.get(&db)?),
             autoplay_next: settings::AUTOPLAY_NEXT.get(&db)?,
+            auto_next_stream: settings::AUTO_NEXT_STREAM.get(&db)?,
             introdb: settings::INTRODB.get(&db)?,
             tray_on_close: settings::TRAY_ON_CLOSE.get(&db)?,
             pause_on_minimize: settings::PAUSE_ON_MINIMIZE.get(&db)?,
@@ -755,6 +765,7 @@ impl App {
             seek_steps: [settings::SEEK_STEP.get(&db)?, settings::SEEK_STEP_SHIFT.get(&db)?],
             error: None,
             handover: None,
+            failed: None,
             file_pick: None,
             more_picks: Default::default(),
             listing: vec![],
@@ -1039,7 +1050,7 @@ impl App {
                         (Some(source), Some((key, title))) => {
                             let origin = self.origin(&key, &source);
                             let nav = Some(self.begin_nav());
-                            self.start_play(ctx, Request { key, title, source, subs, sleep, origin, nav });
+                            self.start_play(ctx, Request { key, title, source, subs, sleep, origin, nav, attempt: Attempt::default() });
                         }
                         _ => {
                             self.show_streams = true;
@@ -1048,6 +1059,8 @@ impl App {
                     }
                 }
             }
+            Msg::PlayFailed(r, e) => self.play_failed(ctx, r, e),
+            Msg::OtherStreams(r, e, found) => self.other_streams(ctx, r, e, found),
             Msg::NextStreams(o, streams, subs, binge, sleep) => self.play_next_from(ctx, *o, streams, subs, binge, sleep),
             // A failure stays `None`, so it isn't retried and play_next fetches as before.
             Msg::Preloaded(id, found) => {
@@ -1307,6 +1320,9 @@ impl App {
             }
             Msg::PickFile(r, files) => {
                 let wanted = self.wanted(&r);
+                if wanted && r.nav.is_some() {
+                    self.opening = None;
+                }
                 if wanted && r.nav.is_none() {
                     self.end_handover();
                     self.show_main_for_player(ctx);
@@ -1332,8 +1348,8 @@ impl App {
             Msg::Play(r, url, torrent) => {
                 if !self.wanted(&r) {
                     self.end_page_handover();
-                    // A torrent resolved after the user moved on: drop it, keeping only what is playing.
-                    if torrent.is_some() {
+                    // A torrent resolved after the user moved on, or left running by a failed stream: keep only what is playing.
+                    if torrent.is_some() || !r.attempt.failed.is_empty() {
                         self.release_unused();
                     }
                     return;
@@ -1346,8 +1362,13 @@ impl App {
                         Ok(Msg::Play(r, url, torrent))
                     });
                 }
+                // A card about another stream would cover this one, and could replace it.
+                self.failed = None;
                 let asked = r.nav.is_some() && r.sleep.is_none();
-                let Request { key, title, source, subs, sleep, origin, .. } = r;
+                if r.nav.is_some() {
+                    self.opening = None;
+                }
+                let Request { key, title, source, subs, sleep, origin, attempt, .. } = r;
                 // Something other than the episode the player went on to.
                 if self.handover.take().is_none_or(|h| h.key != key) {
                     self.end_handover();
@@ -1359,10 +1380,7 @@ impl App {
                 self.sleep = sleep;
                 self.release_torrents(torrent);
                 let prev = self.db.progress(&key).ok().flatten();
-                let start = match &prev {
-                    Some(p) if p.position > 3.0 && (p.duration <= 0.0 || p.position < p.duration - 5.0) => p.position,
-                    _ => 0.0,
-                };
+                let start = start_at(attempt.reached, prev.as_ref());
                 // Poster of the opened title (the series, for an episode), else the one saved earlier for this key.
                 let poster = origin.as_ref().and_then(|o| o.meta.poster.clone()).or(prev.and_then(|p| p.poster));
                 let wake = self.waker.callback(ctx);
@@ -1400,7 +1418,8 @@ impl App {
                             (!stremflix_rs::addon::is_youtube(&url)).then(|| player::Thumbs::new(&url, &headers, demuxer, wake))
                         };
                         let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
-                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: vec![], next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: 0.0, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash: None, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let flash = (!attempt.failed.is_empty()).then(|| (tr("Playing another stream").into(), ctx.input(|i| i.time) + 4.0));
+                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: vec![], next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
@@ -1746,7 +1765,7 @@ impl App {
         // Not a key repeat: holding Escape to leave the player must not also close the page under it. An open dropdown takes Escape for itself.
         let esc = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. });
         let back = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1) || (!self.had_focus && i.events.iter().any(esc)));
-        if back && !self.search_open && !egui::Popup::is_any_open(&ctx) {
+        if back && !self.search_open && self.failed.is_none() && !egui::Popup::is_any_open(&ctx) {
             self.go_back();
         }
         // The search page lives on Home; any other tab (also set by links) closes it.
@@ -1781,6 +1800,7 @@ impl App {
         });
         self.ui_toasts(&ctx, false);
         self.ui_search_palette(&ctx);
+        self.ui_failed(&ctx);
         self.had_focus = ctx.memory(|m| m.focused().is_some());
     }
 
@@ -2027,7 +2047,7 @@ mod tests {
     }
 
     fn request(key: &str, source: &str, nav: u64) -> Request {
-        Request { key: key.into(), title: key.into(), source: source.into(), subs: vec![], sleep: None, origin: None, nav: Some(nav) }
+        Request { key: key.into(), title: key.into(), source: source.into(), subs: vec![], sleep: None, origin: None, nav: Some(nav), attempt: Attempt::default() }
     }
 
     /// One frame of the header and search palette with `events` as input.
