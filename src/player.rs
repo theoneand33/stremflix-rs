@@ -349,14 +349,14 @@ impl SubStyle {
         Self { scale: n(self.scale, 0.5, 3.0, 1.0), color: self.color.min(SUB_COLORS.len() - 1), background: self.background, outline: self.outline.min(SUB_OUTLINES.len() - 1), pos: n(self.pos, 0.0, 100.0, 100.0).round() }
     }
 
-    /// mpv properties to `set`. `sub-border-style` makes `sub-back-color` show as a box.
+    /// mpv properties to `set`. Older mpv builds use the background alpha alone to enable the box.
     pub fn props(&self) -> [(&'static str, String); 6] {
         let s = self.clamped();
         [
             ("sub-scale", format!("{:.2}", s.scale)),
             ("sub-color", SUB_COLORS[s.color].1.into()),
             ("sub-border-style", if s.background { "background-box" } else { "outline-and-shadow" }.into()),
-            ("sub-back-color", "#99000000".into()),
+            ("sub-back-color", if s.background { "#99000000" } else { "#00000000" }.into()),
             ("sub-border-color", SUB_OUTLINES[s.outline].1.into()),
             ("sub-pos", format!("{}", s.pos)),
         ]
@@ -1652,7 +1652,15 @@ mod tests {
         assert_eq!((p[4].1.as_str(), p[5].1.as_str()), ("#0000FF", "90"));
         assert_eq!(SubStyle::decode("junk"), SubStyle::default());
         assert_eq!(SubStyle::decode("NaN,0,0,0").scale, 1.0);
-        assert_eq!(SubStyle { background: true, ..Default::default() }.props()[2].1, "background-box");
+    }
+
+    #[test]
+    fn subtitle_box_switches_both_border_style_and_background_alpha() {
+        for (background, border, color) in [(true, "background-box", "#99000000"), (false, "outline-and-shadow", "#00000000")] {
+            let props = SubStyle { background, ..Default::default() }.props();
+            assert!(props.contains(&("sub-border-style", border.into())));
+            assert!(props.contains(&("sub-back-color", color.into())));
+        }
     }
 
     #[test]
