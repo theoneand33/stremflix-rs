@@ -854,12 +854,16 @@ pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::
 
 /// Dark round icon button beside the Play pill (add to library …).
 pub fn round_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Response {
-    let r = with_widgets(ui, |ui| pill_style(ui, DARK_BUTTON, WARM_WHITE), |ui| ui.add(round_pill(icon)));
+    let r = with_widgets(ui, |ui| pill_style(ui, DARK_BUTTON, WARM_WHITE), |ui| ui.add(round_icon(icon)));
     r.accessible_name(label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// The round dark button as a widget, to build other controls from, such as a menu button.
+/// Menu buttons don't inherit the hover and fill styles from `round_button`.
 pub fn round_pill<'a>(icon: &str) -> egui::Button<'a> {
+    round_icon(icon).fill(DARK_BUTTON[0])
+}
+
+fn round_icon<'a>(icon: &str) -> egui::Button<'a> {
     egui::Button::new(RichText::new(icon).size(18.0).family(phosphor()).color(WARM_WHITE)).min_size(vec2(47.0, 47.0)).corner_radius(24).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(27)))
 }
 
