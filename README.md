@@ -69,6 +69,8 @@ Hover a poster and press its play button. Continue Watching resumes the saved st
 
 For series, pick a season and episode. ⏭ in the player opens the next episode. If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
 
+When a stream fails, a card offers Try next stream, which goes on from the position reached, and Choose source, which opens the title's stream list. Streams of the same `bingeGroup` come first, then the rest of the list from the failed one down and around. No stream is tried twice, and the card says when none is left. Settings → Try the next stream automatically when one fails does this without asking (off by default). Trailers, local files, and pasted magnets have no other streams, so they only show the error.
+
 ### Player controls
 
 | Key | Action |
@@ -190,7 +192,8 @@ STREMFLIX_RS_DATA=/tmp/stremflix-rs-demo STREMFLIX_RS_NO_DHT=1 cargo run --bin s
 2. Home: open Test Pattern in the Test Addon - Test Movies row and play the HTTP stream (subtitle loads), then the torrent stream. Or paste the printed magnet into Library → Torrent.
 3. Library: add the absolute path of `demo-media/library` and play test-pattern-local.
 4. Close and restart with the same command: Continue Watching resumes at the saved position.
-5. Casting without a TV: `cargo test --test cast -- --ignored --nocapture serve_fakes` puts a fake Chromecast and a fake DLNA TV on your network and prints what they are told.
+5. Failing streams: install `http://127.0.0.1:7070/flaky/manifest.json` instead. Its first two streams don't play, so Try next stream has something to do.
+6. Casting without a TV: `cargo test --test cast -- --ignored --nocapture serve_fakes` puts a fake Chromecast and a fake DLNA TV on your network and prints what they are told.
 
 Query player state while it runs: `printf '{"command":["get_property","time-pos"]}\n' | socat - /tmp/stremflix-rs-mpv.sock`. With `STREMFLIX_RS_DATA` set, use `<data>/mpv.sock`.
 

@@ -1,6 +1,7 @@
 //! Playback rules that do not touch the GUI: pausing on minimize, the sleep timer, autoplay, loops, media keys, the screen-sleep inhibit.
 
 use std::path::PathBuf;
+use stremflix_rs::db::Progress;
 
 /// Our own pause from minimizing: `Sent` until mpv reports it, `Held` while it stays paused,
 /// `Yielded` once the user or the sleep timer changes the pause while minimized (left alone until restore).
@@ -37,6 +38,12 @@ pub(crate) fn preload_due(pos: f64, dur: f64) -> bool {
 /// duration, so trust `eof`; the 90% floor keeps a stream that died mid-episode from skipping to the next one.
 pub(crate) fn at_end(pos: f64, dur: f64, paused: bool, eof: bool) -> bool {
     paused && eof && dur > 0.0 && pos >= dur * 0.9
+}
+
+/// Where a video starts: where the stream it replaces stopped, else its saved position unless that is the very start or end.
+pub(crate) fn start_at(reached: Option<f64>, saved: Option<&Progress>) -> f64 {
+    let resumable = |p: &&Progress| p.position > 3.0 && (p.duration <= 0.0 || p.position < p.duration - 5.0);
+    reached.or(saved.filter(resumable).map(|p| p.position)).unwrap_or(0.0)
 }
 
 /// Sets loop point `i` (0 = A, 1 = B) to `t`, keeping A before B; true if the points were swapped.
@@ -167,6 +174,18 @@ pub(crate) fn can_spare(pos: f64, dur: f64, cached_to: f64, buffering: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replacement_starts_where_the_failed_stream_stopped() {
+        let saved = |position| Progress { key: "movie:a".into(), title: "A".into(), source: String::new(), position, duration: 100.0, poster: None };
+        assert_eq!(start_at(None, Some(&saved(50.0))), 50.0);
+        assert_eq!(start_at(None, Some(&saved(2.0))), 0.0);
+        assert_eq!(start_at(None, Some(&saved(97.0))), 0.0);
+        assert_eq!(start_at(None, None), 0.0);
+        // Past 90% the title counts as watched and has no saved position any more.
+        assert_eq!(start_at(Some(95.0), None), 95.0);
+        assert_eq!(start_at(Some(60.0), Some(&saved(50.0))), 60.0);
+    }
     use stremflix_rs::player::VOLUME_MAX;
     use std::time::Duration;
 

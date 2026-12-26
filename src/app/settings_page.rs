@@ -353,6 +353,9 @@ impl App {
             if switch_row(ui, tr("Play next episode automatically"), &mut self.autoplay_next).changed() {
                 save.push(settings::AUTOPLAY_NEXT.entry(&self.autoplay_next));
             }
+            if switch_row(ui, tr("Try the next stream automatically when one fails"), &mut self.auto_next_stream).changed() {
+                save.push(settings::AUTO_NEXT_STREAM.entry(&self.auto_next_stream));
+            }
             if switch_row(ui, tr("Get skip times from TheIntroDB (sends what you watch)"), &mut self.introdb).changed() {
                 save.push(settings::INTRODB.entry(&self.introdb));
             }
