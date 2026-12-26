@@ -288,6 +288,24 @@ impl App {
         }
     }
 
+    /// Play a Continue Watching entry with its saved stream, from the beginning.
+    pub(crate) fn start_over(&mut self, ctx: &egui::Context, p: Progress) {
+        // Already playing in a window of its own, which would save its position over the new one.
+        if let Some(playing) = self.player.as_mut().filter(|x| x.key == p.key) {
+            if let Err(e) = playing.seek(self.cast.session.as_ref(), 0.0, false) {
+                report(&mut self.error, e);
+            }
+            return;
+        }
+        let p = Progress { position: 0.0, ..p };
+        // The saved position is where any way of playing it starts, so that is what moves.
+        match self.db.save_progress(&p) {
+            Ok(()) => self.reload_history(),
+            Err(e) => return report(&mut self.error, format!("starting over: {e:#}")),
+        }
+        self.resume(ctx, p);
+    }
+
     /// The title a Continue Watching entry belongs to (the series, for an episode); `None` for torrents and local files.
     pub(crate) fn progress_meta(&self, p: &Progress) -> Option<MetaPreview> {
         let (kind, id) = key::addon_item(&p.key)?;

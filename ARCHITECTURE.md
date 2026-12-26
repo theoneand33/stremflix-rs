@@ -22,9 +22,9 @@ src/stremio_import.rs  Reads a local Stremio's localStorage (WebKit SQLite or Ch
 src/stremio_account.rs  Two-way sync with a Stremio account (api.strem.io)
 src/main.rs     The GUI binary: `App` state, the message loop (`handle`), `logic`/`ui`, startup
 src/app/        One file per GUI feature. account decides when the Stremio account syncs. Rules without egui: cli, catalog (rows, paging), episodes (watch order, new/upcoming,
-                notified), playback (minimize pause, sleep timer, autoplay), posters (image cache), saved (Library sort/filter/selection),
+                notified), playback (minimize pause, sleep timer, autoplay, automatic skips, chapters, typed times), posters (image cache), saved (Library sort/filter/selection),
                 streams (autoplay pick, headers, hash-matched subtitles), casting (the player page as a TV's remote), geo, video (mpv framebuffer), request (what is played and the title it came from),
-                fallback (trying another stream when one fails), file_picker (files of a torrent), player_window (separate window and mini player). Pages as `impl App`:
+                fallback (trying another stream when one fails), file_picker (files of a torrent), player_window (separate window and mini player), shortcuts (quick keys of the player and the list of all of them), still_watching (the question after unattended episodes). Pages as `impl App`:
                 home_page, discover_page, addons_page, library_page, settings_page, player_page, header, navigation, images
 src/widgets.rs  Reusable egui widgets, theme and fonts; no app state or addon types
 test-addon/     Std-only HTTP addon server (lib + bin). The bin can also seed via librqbit.
@@ -78,7 +78,7 @@ packaging/windows/  setup.iss, the Inno Setup installer (per user, so src/update
 
 ## Persistence
 
-SQLite in WAL mode at `$STREMFLIX_RS_DATA/stremflix-rs.db`. A profile other than the default uses `profiles/<name>/` under the data folder as its whole data folder (database, downloads, torrents), so one profile's startup cleanup never touches another's files; the instance socket, the log and the image cache stay in the root. An empty `running` file next to the database marks a live run; one found at startup means the last run did not exit cleanly. Progress keys are `<type>:<id>` for addon items, `file:<path>` for local files, and `btih:<hash>` for raw magnets. Each row stores a resumable source: URL, magnet, or path.
+SQLite in WAL mode at `$STREMFLIX_RS_DATA/stremflix-rs.db`. A profile other than the default uses `profiles/<name>/` under the data folder as its whole data folder (database, downloads, torrents), so one profile's startup cleanup never touches another's files; the instance socket, the log and the image cache stay in the root. An empty `running` file next to the database marks a live run; one found at startup means the last run did not exit cleanly. Subtitle and audio delay are settings per progress key (`delays:<key>`); `sub_style` keeps two zeros where it once held them for all videos. Progress keys are `<type>:<id>` for addon items, `file:<path>` for local files, and `btih:<hash>` for raw magnets. Each row stores a resumable source: URL, magnet, or path.
 
 Settings > Data exports addons, saved titles, progress, watched marks and safe settings to `exports/stremflix-rs-<time>.json` (`{"format":"stremflix-rs-export","version":1}`; no auth key, no local paths). Import treats the file as untrusted (16 MiB cap, validated entries) and merges it in one transaction, keeping newer progress.
 

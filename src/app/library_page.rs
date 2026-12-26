@@ -267,6 +267,13 @@ impl App {
             .filter(|t| list.is_none_or(|l| l.keys.contains(&t.key)))
             .filter_map(SavedTitle::preview)
             .collect();
+        if !items.is_empty() && self.lib_select.is_none() {
+            let label = format!("{}  {}", icons::SHUFFLE, tr("Surprise me"));
+            if small_button(ui, &label).on_hover_text(tr("Open one of these titles at random")).clicked() {
+                // Without system randomness, the first one is as good.
+                open = Some((items[pick_index(items.len(), getrandom::u32().unwrap_or(0))].clone(), false));
+            }
+        }
         if self.saved.is_empty() {
             muted(ui, tr("Nothing saved yet. Open a title and choose \"+ Library\"."));
         } else if items.is_empty() {

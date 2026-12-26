@@ -18,7 +18,7 @@ use stremflix_rs::download::{self, State};
 use stremflix_rs::library::{LibraryItem, is_media, scan};
 use eframe::glow;
 use stremflix_rs::profile;
-use stremflix_rs::player::{self, AUTO_DEVICE, Asked, BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, chapter_skips, shader_path, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, prefer_lang, valid_langs, zoom_value};
+use stremflix_rs::player::{self, AUTO_DEVICE, Asked, BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, ROTATIONS, SUB_FONTS, Tuning, chapter_skips, shader_path, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, valid_langs, zoom_value};
 use stremflix_rs::stremio_account::{Account, Synced};
 use stremflix_rs::stremio_import::{self, Import};
 use stremflix_rs::torrent::{self, Listen, NetStats, Profile, SeedLimit, TorrentEngine, fmt_rate};
@@ -26,7 +26,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, request::*, saved::*, streams::*, video::*};
+use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -147,6 +147,8 @@ enum Msg {
     SubSearch(String, Vec<SubFound>),
     /// A saved subtitle's path, or why saving failed.
     SubSaved(Result<PathBuf, String>),
+    /// The frame asked for the clipboard, or why there is none.
+    Frame(Result<egui::ColorImage, String>),
     /// A media key or OS media overlay button.
     Media(souvlaki::MediaControlEvent),
     /// A TV to cast to was found.
@@ -254,8 +256,30 @@ fn media_controls(cc: &eframe::CreationContext, tx: Sender<Msg>) -> Option<souvl
     attached.inspect_err(|e| stremflix_rs::elog!("media controls: {e:?}")).ok().map(|()| controls)
 }
 
+/// What the viewer opened or set in the player, for this video only.
+#[derive(Default)]
+struct PanelState {
+    /// The list of shortcuts is up.
+    help: bool,
+    /// Time typed to jump to, and whether its field takes the focus in the next frame.
+    jump: String,
+    focus_jump: bool,
+    /// The field for a subtitle file is open, and the path in it.
+    sub_open: bool,
+    sub_path: String,
+    /// Clockwise, in degrees.
+    rotate: u32,
+    deinterlace: bool,
+    /// A frame is on its way to the clipboard.
+    copying: bool,
+}
+
 struct Playing {
     player: Player,
+    delays: player::Delays,
+    panel: PanelState,
+    /// Spans skipped without the button.
+    auto_skipped: Vec<Skip>,
     /// Captured at launch so browsing another title cannot change what comes next.
     next: Option<(String, Progress)>,
     /// `None` for what has no page: files, magnets, trailers.
@@ -341,6 +365,12 @@ impl Drop for Playing {
 
 struct App {
     sub_style: SubStyle,
+    /// Subtitle font; empty is mpv's default.
+    sub_font: String,
+    /// Settings > Player: the font name being typed.
+    font_entry: String,
+    switches: settings::Switches,
+    attendance: Attendance,
     rt: tokio::runtime::Runtime,
     db: Db,
     /// The active profile's folder: `root` for the default profile.
@@ -644,6 +674,10 @@ impl App {
         stremflix_rs::addon::set_user_agent(&stremflix_rs::addon::valid_user_agent(&ua).unwrap_or_default());
         let mut app = Self {
             sub_style: settings::SUB_STYLE.get(&db)?,
+            sub_font: settings::SUB_FONT.get(&db)?,
+            font_entry: settings::SUB_FONT.get(&db)?,
+            switches: settings::switches(&db)?,
+            attendance: Attendance::default(),
             // Tasks mostly wait for the network; decoding and hashing run on blocking threads.
             rt: tokio::runtime::Builder::new_multi_thread().worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(4))).enable_all().build()?,
             addons: Vec::new(),
@@ -1229,6 +1263,18 @@ impl App {
                     };
                 }
             }
+            Msg::Frame(res) => {
+                if let Some(p) = &mut self.player {
+                    p.panel.copying = false;
+                    if res.is_ok() {
+                        p.flash = Some((tr("Frame copied").into(), ctx.input(|i| i.time) + 2.0));
+                    }
+                }
+                match res {
+                    Ok(image) => ctx.copy_image(image),
+                    Err(e) => report(&mut self.error, format!("copying the frame: {e}")),
+                }
+            }
             Msg::Media(e) => self.media_event(ctx, e),
             Msg::Tv(d) => self.cast.found(d),
             Msg::TvSearched => self.cast.searching = false,
@@ -1328,6 +1374,9 @@ impl App {
                     self.end_handover();
                 }
                 self.end_playback();
+                if self.attendance.asking {
+                    self.attendance.reset();
+                }
                 self.sleep = sleep;
                 self.release_torrents(torrent);
                 let prev = self.db.progress(&key).ok().flatten();
@@ -1351,7 +1400,8 @@ impl App {
                     self.remember_episode_stream(o);
                 }
                 let (alang, slang) = (lang(&settings::ALANG), lang(&settings::SLANG));
-                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style, tuning: &self.tuning };
+                let delays = settings::DELAYS.get_at(&self.db, &key).unwrap_or_default();
+                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style, sub_font: &self.sub_font, delays, tuning: &self.tuning };
                 match Player::launch(&url, &launch, gl_proc, wake) {
                     Ok(player) => {
                         // It goes to the TV once it is open: no sound from here until then.
@@ -1369,7 +1419,7 @@ impl App {
                         };
                         let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
                         let flash = (!attempt.failed.is_empty()).then(|| (tr("Playing another stream").into(), ctx.input(|i| i.time) + 4.0));
-                        let p = Playing { player, next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
@@ -1547,6 +1597,7 @@ impl App {
                 if title.is_none() && key::is_local(&kind) {
                     Err((404, "not in Continue Watching".into()))
                 } else {
+                    self.attendance.reset();
                     self.show_window(ctx, true);
                     self.leave_player(ctx);
                     // Saved progress keeps this name until the addon's meta renames it.
@@ -1662,6 +1713,10 @@ impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.poster_frame = ctx.cumulative_frame_nr();
+        // Not in `logic`: alone, while the window is hidden, it sees the last frame's input again and again.
+        if ctx.input(has_input) {
+            self.attendance.seen();
+        }
         // Card posters sized for a lower scale (zoom, or a new monitor) are refetched sharp as they are drawn.
         // From the zoom the UI will settle on (the clamp below lands next pass), floored at 1 and rounded up to half steps so a zoom sweep refetches a few times, not once per step.
         let want_ppp = ((ctx.pixels_per_point() / ctx.zoom_factor() * clamp_scale(ctx.zoom_factor())).max(1.0) * 2.0).ceil() / 2.0;
@@ -2109,10 +2164,10 @@ mod tests {
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Clear filter")));
     }
 
-    /// One 800x3000 frame of `page` with `events`; the center of each labelled control.
+    /// One 800x4000 frame (all of Settings fits) of `page` with `events`; the center of each labelled control.
     fn page_frame(ctx: &egui::Context, events: Vec<egui::Event>, page: impl FnMut(&mut egui::Ui)) -> HashMap<String, egui::Pos2> {
         ctx.enable_accesskit();
-        let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 3000.0))), ..Default::default() };
+        let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 4000.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, page);
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
@@ -2417,6 +2472,27 @@ mod tests {
         app.handle(&ctx, Msg::NoEpisodes("tt2".into(), "no episodes for S".into(), app.nav));
         assert!(matches!(&app.pending, Some((id, OnEpisodes::Next)) if id == "tt3"));
         assert!(app.error.is_some());
+    }
+
+    #[test]
+    fn starting_over_moves_the_saved_position_to_the_beginning() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let p = Progress { key: "movie:a".into(), title: "A".into(), source: "https://x.example/a".into(), position: 50.0, duration: 100.0, poster: None };
+        app.db.save_progress(&p).unwrap();
+        app.start_over(&ctx, p);
+        assert_eq!(app.db.progress("movie:a").unwrap().map(|p| p.position), Some(0.0));
+        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.key == "movie:a" && r.source == "https://x.example/a")));
+    }
+
+    #[test]
+    fn a_font_name_counts_only_once_saved() {
+        let (_dir, mut app) = test_app();
+        app.font_entry = "Noto Se".into();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let shown = click_on(&mut app, &ctx, App::ui_settings, "Subtitles");
+        assert!(shown.contains_key("Subtitle font") && app.sub_font.is_empty(), "{shown:?}");
     }
 
     #[test]

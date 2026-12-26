@@ -1,7 +1,12 @@
-//! Playback rules that do not touch the GUI: pausing on minimize, the sleep timer, autoplay, loops, media keys, the screen-sleep inhibit.
+//! Playback rules that do not touch the GUI: pausing on minimize, the sleep timer, autoplay, loops, media keys, the screen-sleep inhibit,
+//! chapters, typed times, automatic skips, and what a track or delay choice saves.
 
 use std::path::PathBuf;
-use stremflix_rs::db::Progress;
+use stremflix_rs::addon::{Skip, SkipKind};
+use stremflix_rs::i18n::tr;
+use stremflix_rs::player::{Delays, SPEEDS, Track, is_subtitle, prefer_lang};
+use stremflix_rs::settings;
+use stremflix_rs::db::{Db, Progress};
 
 /// Our own pause from minimizing: `Sent` until mpv reports it, `Held` while it stays paused,
 /// `Yielded` once the user or the sleep timer changes the pause while minimized (left alone until restore).
@@ -171,9 +176,217 @@ pub(crate) fn can_spare(pos: f64, dur: f64, cached_to: f64, buffering: bool) -> 
     !buffering && dur > 0.0 && cached_to - pos >= SPARE_BUFFER.min(dur - pos - 1.0)
 }
 
+/// The offered speed above (`dir` > 0) or below `now`, or the last one there is. mpv reports 0 until a file plays.
+pub(crate) fn next_speed(now: f64, dir: i32) -> f64 {
+    let now = if now > 0.0 { now } else { 1.0 };
+    let (first, last) = (SPEEDS[0], SPEEDS[SPEEDS.len() - 1]);
+    if dir > 0 { SPEEDS.into_iter().find(|s| *s > now + 0.01).unwrap_or(last) } else { SPEEDS.into_iter().rev().find(|s| *s < now - 0.01).unwrap_or(first) }
+}
+
+/// The track after the selected one of `kind`; subtitles also go through off (`Some(None)`). `None` when there is nothing to change to.
+pub(crate) fn next_track<'a>(tracks: &'a [Track], kind: &str) -> Option<Option<&'a Track>> {
+    let of_kind: Vec<&Track> = tracks.iter().filter(|t| t.kind == kind).collect();
+    let next = of_kind.iter().position(|t| t.selected).map_or(0, |i| i + 1);
+    match of_kind.get(next) {
+        Some(t) => Some(Some(t)),
+        None if of_kind.is_empty() => None,
+        None if kind == "sub" => Some(None),
+        None => (of_kind.len() > 1).then(|| Some(of_kind[0])),
+    }
+}
+
+/// Remember a picked track for later videos: its language goes first in `langs` (audio, subtitles), and subtitles stay on or off.
+pub(crate) fn remember_track(db: &Db, langs: &mut [String; 2], kind: &str, off: bool, lang: Option<&str>) -> anyhow::Result<()> {
+    let sub = kind == "sub";
+    if sub {
+        settings::SUB_OFF.set(db, &Some(off))?;
+    }
+    // shortcut: name-only addon languages ("English") fail `valid_langs` and aren't remembered; map names to codes if users hit it.
+    let (langs, setting) = if sub { (&mut langs[1], settings::SLANG) } else { (&mut langs[0], settings::ALANG) };
+    if let Some(v) = lang.and_then(|l| prefer_lang(langs, l)) {
+        setting.set(db, &v)?;
+        *langs = v;
+    }
+    Ok(())
+}
+
+/// Keep the delays of the video with progress key `key`; none leaves no row.
+pub(crate) fn save_delays(db: &Db, key: &str, d: &Delays) -> anyhow::Result<()> {
+    if *d == Delays::default() { settings::DELAYS.clear_at(db, key) } else { settings::DELAYS.set_at(db, key, d) }
+}
+
+/// Seconds of a typed time: `1:23:45`, `23:45`, or plain seconds.
+pub(crate) fn parse_time(s: &str) -> Option<f64> {
+    let parts: Vec<u32> = s.trim().split(':').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    // Only the leading part may run over: 90:00 is an hour and a half.
+    (parts.len() <= 3 && parts[1..].iter().all(|p| *p < 60)).then(|| parts.iter().fold(0.0, |t, p| t * 60.0 + f64::from(*p)))
+}
+
+/// Clock time (HH:MM) when `left` seconds of video are over at `speed` (0: not known yet).
+pub(crate) fn ends_at(now: &jiff::Zoned, left: f64, speed: f64) -> String {
+    let secs = left.max(0.0) / if speed > 0.0 { speed } else { 1.0 };
+    let end = jiff::SignedDuration::try_from_secs_f64(secs).ok().and_then(|d| now.checked_add(d).ok());
+    end.map(|t| t.strftime("%H:%M").to_string()).unwrap_or_default()
+}
+
+/// Where the next (`dir` > 0) or previous chapter button goes. Back first returns to the start of a chapter that has played a while.
+pub(crate) fn chapter_target(chapters: &[(f64, String)], pos: f64, dir: i32) -> Option<f64> {
+    // Seeks are rounded to tenths, so one to a chapter can land just before it.
+    let slack = 0.5;
+    if dir > 0 {
+        return chapters.iter().map(|c| c.0).find(|t| *t > pos + slack);
+    }
+    let i = chapters.iter().rposition(|c| c.0 <= pos + slack)?;
+    Some(chapters[if pos - chapters[i].0 > 3.0 { i } else { i.saturating_sub(1) }].0)
+}
+
+/// Whether the control row has room for two chapter buttons before the volume at slot `slots` (64 px each) in a window `width` wide.
+pub(crate) fn chapter_room(slots: f32, width: f32) -> bool {
+    let left = 48.0 + (slots + 2.0) * 64.0 + 36.0;
+    left + 60.0 <= width - 244.0 - 28.0 - 12.0
+}
+
+/// The intro or recap to skip by itself at `pos`. Nothing inside one already skipped (`done`): whoever goes back into it
+/// wants to see it. Two sources can give one intro with different times, so it is the position that counts, not the span.
+/// One that lasts to the end of the video is left alone, or it would count as watched.
+pub(crate) fn auto_skip(mut spans: impl Iterator<Item = Skip>, pos: f64, dur: f64, done: &[Skip]) -> Option<Skip> {
+    let inside = |s: &Skip| s.start <= pos && pos < s.end;
+    if done.iter().any(inside) {
+        return None;
+    }
+    spans.find(|s| matches!(s.kind, SkipKind::Intro | SkipKind::Recap) && inside(s) && s.end < dur - 1.0)
+}
+
+/// A subtitle file's path as typed (or pasted with quotes), checked. Absolute: a relative one would depend on the working directory.
+pub(crate) fn subtitle_path(typed: &str) -> Result<String, &'static str> {
+    let p = typed.trim().trim_matches(['"', '\'']);
+    let path = std::path::Path::new(p);
+    match () {
+        _ if !is_subtitle(path) => Err(tr("Choose an SRT, ASS, SSA, VTT or SUB file")),
+        _ if !path.is_absolute() || !path.is_file() => Err(tr("No such file: use its full path")),
+        _ => Ok(p.into()),
+    }
+}
+
+/// The frame mpv wrote to `path`, which is removed.
+pub(crate) fn read_frame(path: &std::path::Path) -> anyhow::Result<egui::ColorImage> {
+    let bytes = std::fs::read(path)?;
+    let _ = std::fs::remove_file(path);
+    let img = image::load_from_memory(&bytes)?.into_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_steps_through_the_offered_ones() {
+        assert_eq!((next_speed(1.0, 1), next_speed(1.0, -1)), (1.25, 0.75));
+        assert_eq!((next_speed(2.0, 1), next_speed(0.5, -1)), (2.0, 0.5));
+        assert_eq!((next_speed(1.1, 1), next_speed(1.1, -1)), (1.25, 1.0), "from one set elsewhere");
+        assert_eq!(next_speed(0.0, 1), 1.25, "not known yet");
+    }
+
+    #[test]
+    fn track_cycling_goes_through_off_for_subtitles_only() {
+        let t = |kind: &str, id, selected| Track { id, kind: kind.into(), label: String::new(), lang: None, selected, forced: false, external: None };
+        let id = |r: Option<Option<&Track>>| r.map(|t| t.map(|t| t.id));
+        let on = |sub: i64, audio: i64| [t("sub", 1, sub == 1), t("sub", 2, sub == 2), t("audio", 1, audio == 1), t("audio", 2, audio == 2)];
+        assert_eq!(id(next_track(&on(0, 1), "sub")), Some(Some(1)));
+        assert_eq!(id(next_track(&on(1, 1), "sub")), Some(Some(2)));
+        assert_eq!(id(next_track(&on(2, 1), "sub")), Some(None));
+        assert_eq!(id(next_track(&on(0, 1), "audio")), Some(Some(2)));
+        assert_eq!(id(next_track(&on(0, 2), "audio")), Some(Some(1)));
+        assert_eq!(id(next_track(&[t("audio", 1, true)], "audio")), None);
+        assert_eq!(id(next_track(&[], "sub")), None);
+    }
+
+    #[test]
+    fn a_picked_track_and_delays_are_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let mut langs = ["en".to_string(), String::new()];
+        remember_track(&db, &mut langs, "audio", false, Some("ja")).unwrap();
+        assert_eq!((settings::ALANG.get(&db).unwrap().as_str(), settings::SUB_OFF.get(&db).unwrap()), ("ja,en", None));
+        remember_track(&db, &mut langs, "sub", false, Some("de")).unwrap();
+        remember_track(&db, &mut langs, "sub", true, None).unwrap();
+        assert_eq!(langs, ["ja,en", "de"], "off keeps the languages");
+        assert_eq!(settings::SUB_OFF.get(&db).unwrap(), Some(true));
+        let d = Delays { sub: 1.5, audio: 0.0 };
+        save_delays(&db, "movie:a", &d).unwrap();
+        assert_eq!(settings::DELAYS.all(&db).unwrap(), [("movie:a".to_string(), d)]);
+        save_delays(&db, "movie:a", &Delays::default()).unwrap();
+        assert!(settings::DELAYS.all(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn typed_times() {
+        for (s, t) in [("90", 90.0), (" 1:30 ", 90.0), ("1:02:03", 3723.0), ("90:00", 5400.0), ("0", 0.0)] {
+            assert_eq!(parse_time(s), Some(t), "{s}");
+        }
+        for bad in ["", ":", "1:", "1:75", "1:60:00", "1:2:3:4", "-5", "1.5", "abc"] {
+            assert_eq!(parse_time(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_end_time_follows_the_speed() {
+        let now: jiff::Zoned = "2026-01-01T23:30:00[UTC]".parse().unwrap();
+        assert_eq!(ends_at(&now, 3600.0, 1.0), "00:30");
+        assert_eq!(ends_at(&now, 3600.0, 2.0), "00:00");
+        assert_eq!(ends_at(&now, 600.0, 0.0), "23:40", "speed not known yet");
+        assert_eq!(ends_at(&now, f64::INFINITY, 1.0), "");
+    }
+
+    #[test]
+    fn chapter_buttons_move_between_starts() {
+        let ch: Vec<(f64, String)> = [0.0, 30.54, 120.0].map(|t| (t, String::new())).into();
+        assert_eq!(chapter_target(&ch, 10.0, 1), Some(30.54));
+        assert_eq!(chapter_target(&ch, 30.5, 1), Some(120.0), "a rounded seek landed just before the chapter");
+        assert_eq!(chapter_target(&ch, 130.0, 1), None);
+        assert_eq!(chapter_target(&ch, 60.0, -1), Some(30.54), "back to the start of this one");
+        assert_eq!(chapter_target(&ch, 31.0, -1), Some(0.0), "just started: the one before");
+        assert_eq!(chapter_target(&ch, 1.0, -1), Some(0.0));
+        assert_eq!(chapter_target(&[], 1.0, -1), None);
+        assert!(chapter_room(2.0, 1000.0) && !chapter_room(2.0, 560.0));
+    }
+
+    #[test]
+    fn intros_and_recaps_skip_once() {
+        let s = |kind, start, end| Skip { kind, start, end };
+        let spans = [s(SkipKind::Recap, 0.0, 30.0), s(SkipKind::Intro, 30.0, 90.0), s(SkipKind::Credits, 900.0, 990.0)];
+        let [recap, intro, _] = spans;
+        let at = |pos, done: &[Skip]| auto_skip(spans.iter().copied(), pos, 1000.0, done).map(|s| s.end);
+        assert_eq!((at(5.0, &[]), at(30.0, &[recap])), (Some(30.0), Some(90.0)));
+        assert_eq!(at(40.0, &[recap, intro]), None, "gone back into it");
+        let other = |pos, done: &[Skip]| auto_skip([intro, s(SkipKind::Intro, 32.0, 95.0)].into_iter(), pos, 1000.0, done).map(|s| s.end);
+        assert_eq!(other(40.0, &[intro]), None, "nor by another source's times for it");
+        assert_eq!(other(90.0, &[intro]), Some(95.0), "the rest of a longer one still goes");
+        assert_eq!((at(100.0, &[]), at(950.0, &[])), (None, None), "credits keep their button");
+        assert_eq!(auto_skip([s(SkipKind::Intro, 0.0, 1000.0)].into_iter(), 5.0, 1000.0, &[]), None, "the whole video");
+    }
+
+    #[test]
+    fn typed_subtitle_paths_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a b.srt");
+        std::fs::write(&file, "").unwrap();
+        let p = file.to_str().unwrap();
+        assert_eq!(subtitle_path(&format!(" \"{p}\" ")).as_deref(), Ok(p));
+        assert!(subtitle_path("a b.srt").is_err() && subtitle_path(&format!("{p}x")).is_err() && subtitle_path("").is_err());
+        assert!(subtitle_path(dir.path().join("missing.srt").to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_copied_frame_is_read_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.png");
+        image::RgbImage::from_pixel(3, 2, image::Rgb([10, 20, 30])).save(&path).unwrap();
+        let img = read_frame(&path).unwrap();
+        assert_eq!((img.size, img.pixels[5]), ([3, 2], egui::Color32::from_rgb(10, 20, 30)));
+        assert!(!path.exists() && read_frame(&path).is_err());
+    }
 
     #[test]
     fn a_replacement_starts_where_the_failed_stream_stopped() {

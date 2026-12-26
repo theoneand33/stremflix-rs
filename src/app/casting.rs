@@ -91,13 +91,13 @@ impl Playing {
     }
 
     /// The open file as the TV should play it, and what the viewer should know about it.
-    fn tv_item(&self, sub_delay: f64) -> Result<(Item, Option<&'static str>), &'static str> {
+    fn tv_item(&self) -> Result<(Item, Option<&'static str>), &'static str> {
         let st = &self.player.state;
         let mut item = Item::new(&self.url, &st.format, self.headers.clone(), &self.title)?;
         item.dur = st.dur;
         item.start = self.player.position().map_or(self.pos, |(pos, _)| pos);
         let sub = st.tracks.iter().find(|t| t.kind == "sub" && t.selected).filter(|_| !self.player.subs_hidden());
-        item.subtitle = sub.and_then(|t| Some(Subtitle { source: t.external.clone()?, lang: t.lang.clone().unwrap_or_default(), delay: sub_delay }));
+        item.subtitle = sub.and_then(|t| Some(Subtitle { source: t.external.clone()?, lang: t.lang.clone().unwrap_or_default(), delay: self.delays.sub }));
         let inside = sub.is_some() && item.subtitle.is_none();
         Ok((item, inside.then_some(tr("Subtitles inside the video file aren't sent to the TV"))))
     }
@@ -124,7 +124,7 @@ impl App {
     /// Play on `device` from here on, instead of in the window or on another TV.
     pub(crate) fn cast_to(&mut self, ctx: &egui::Context, device: cast::Device) {
         if let Some(p) = self.player.as_ref().filter(|p| p.player.ready() || p.on_tv)
-            && let Err(e) = p.tv_item(0.0)
+            && let Err(e) = p.tv_item()
         {
             return report(&mut self.error, e);
         }
@@ -191,7 +191,7 @@ impl App {
     pub(crate) fn poll_tv(&mut self) {
         let (Some(p), Some(tv)) = (&mut self.player, &self.cast.session) else { return };
         if !p.on_tv && p.player.ready() {
-            match p.tv_item(self.sub_style.delay) {
+            match p.tv_item() {
                 Ok((item, note)) => {
                     if let Err(e) = p.player.suspend() {
                         report(&mut self.error, e);

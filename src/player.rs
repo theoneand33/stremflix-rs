@@ -235,6 +235,8 @@ pub struct State {
 pub enum Asked {
     Screenshot = 1,
     Subtitle = 2,
+    /// A frame written to a file for the clipboard.
+    Copy = 4,
 }
 
 /// `reply_userdata` of the `sub-add` for a subtitle the file is opened with; apart from every [`Asked`].
@@ -247,14 +249,62 @@ pub struct SubStyle {
     /// Index into [`SUB_COLORS`].
     pub color: usize,
     pub background: bool,
-    /// Seconds; positive shows subtitles later.
-    pub delay: f64,
-    /// Seconds; positive plays audio later (mpv `audio-delay`).
-    pub audio_delay: f64,
     /// Index into [`SUB_OUTLINES`].
     pub outline: usize,
     /// Percent from the top (mpv `sub-pos`); 100 is the bottom edge.
     pub pos: f64,
+}
+
+/// Shifts against the picture in seconds, positive later; they fit one file, so they are kept per video.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Delays {
+    /// mpv `sub-delay`.
+    pub sub: f64,
+    /// mpv `audio-delay`.
+    pub audio: f64,
+}
+
+impl Delays {
+    /// Within a minute, in tenths; anything but a number is 0.
+    pub fn clamped(self) -> Self {
+        let t = |v: f64| if v.is_finite() { (v.clamp(-60.0, 60.0) * 10.0).round() / 10.0 } else { 0.0 };
+        Self { sub: t(self.sub), audio: t(self.audio) }
+    }
+
+    /// mpv properties to `set`.
+    pub fn props(&self) -> [(&'static str, String); 2] {
+        let d = self.clamped();
+        [("sub-delay", format!("{:.1}", d.sub)), ("audio-delay", format!("{:.1}", d.audio))]
+    }
+
+    pub fn encode(&self) -> String {
+        format!("{},{}", self.sub, self.audio)
+    }
+
+    pub fn decode(s: &str) -> Option<Self> {
+        let (sub, audio) = s.split_once(',')?;
+        Some(Self { sub: sub.parse().ok()?, audio: audio.parse().ok()? }.clamped())
+    }
+}
+
+/// Subtitle fonts offered in the player: label and mpv `sub-font` value. libass maps the generic names on every system.
+pub const SUB_FONTS: [(&str, &str); 3] = [(mark("Sans"), ""), (mark("Serif"), "serif"), (mark("Mono"), "monospace")];
+
+/// A subtitle font name as typed or stored, if it is one line of a sane length; empty is mpv's default.
+pub fn valid_font(s: &str) -> Option<String> {
+    let s = s.trim();
+    (s.chars().count() <= 100 && !s.chars().any(char::is_control)).then(|| s.into())
+}
+
+/// Clockwise turns of the picture in degrees (mpv `video-rotate`).
+pub const ROTATIONS: [u32; 4] = [0, 90, 180, 270];
+
+/// Extensions of subtitle files.
+const SUB_EXTS: [&str; 5] = ["srt", "ass", "ssa", "vtt", "sub"];
+
+/// Whether `path` is named like a subtitle file, in any case.
+pub fn is_subtitle(path: &Path) -> bool {
+    path.extension().and_then(|x| x.to_str()).is_some_and(|x| SUB_EXTS.contains(&x.to_ascii_lowercase().as_str()))
 }
 
 /// mpv's default `volume-max`.
@@ -288,7 +338,7 @@ pub const SUB_OUTLINES: [(&str, &str); 4] = [(mark("Black"), "#000000"), (mark("
 
 impl Default for SubStyle {
     fn default() -> Self {
-        Self { scale: 1.0, color: 0, background: false, delay: 0.0, audio_delay: 0.0, outline: 0, pos: 100.0 }
+        Self { scale: 1.0, color: 0, background: false, outline: 0, pos: 100.0 }
     }
 }
 
@@ -296,39 +346,36 @@ impl SubStyle {
     /// Forces every field into its valid range (also guards NaN and stale stored values).
     pub fn clamped(self) -> Self {
         let n = |v: f64, lo: f64, hi: f64, d: f64| if v.is_finite() { v.clamp(lo, hi) } else { d };
-        let t = |v: f64| (n(v, -60.0, 60.0, 0.0) * 10.0).round() / 10.0;
-        Self { scale: n(self.scale, 0.5, 3.0, 1.0), color: self.color.min(SUB_COLORS.len() - 1), background: self.background, delay: t(self.delay), audio_delay: t(self.audio_delay), outline: self.outline.min(SUB_OUTLINES.len() - 1), pos: n(self.pos, 0.0, 100.0, 100.0).round() }
+        Self { scale: n(self.scale, 0.5, 3.0, 1.0), color: self.color.min(SUB_COLORS.len() - 1), background: self.background, outline: self.outline.min(SUB_OUTLINES.len() - 1), pos: n(self.pos, 0.0, 100.0, 100.0).round() }
     }
 
     /// mpv properties to `set`. `sub-border-style` makes `sub-back-color` show as a box.
-    pub fn props(&self) -> [(&'static str, String); 8] {
+    pub fn props(&self) -> [(&'static str, String); 6] {
         let s = self.clamped();
         [
             ("sub-scale", format!("{:.2}", s.scale)),
             ("sub-color", SUB_COLORS[s.color].1.into()),
             ("sub-border-style", if s.background { "background-box" } else { "outline-and-shadow" }.into()),
             ("sub-back-color", "#99000000".into()),
-            ("sub-delay", format!("{:.1}", s.delay)),
-            ("audio-delay", format!("{:.1}", s.audio_delay)),
             ("sub-border-color", SUB_OUTLINES[s.outline].1.into()),
             ("sub-pos", format!("{}", s.pos)),
         ]
     }
 
+    /// The two zeros stand where both delays were kept before they became per video ([`Delays`]).
     pub fn encode(&self) -> String {
-        format!("{},{},{},{},{},{},{}", self.scale, self.color, self.background as u8, self.delay, self.audio_delay, self.outline, self.pos)
+        format!("{},{},{},0,0,{},{}", self.scale, self.color, self.background as u8, self.outline, self.pos)
     }
 
     /// Parses [`encode`](Self::encode) output; any malformed value falls back to the default.
     pub fn decode(s: &str) -> Self {
         let p: Vec<&str> = s.split(',').collect();
-        let (Some(Ok(scale)), Some(Ok(color)), Some(bg), Some(Ok(delay))) = (p.first().map(|v| v.parse()), p.get(1).map(|v| v.parse()), p.get(2), p.get(3).map(|v| v.parse())) else { return Self::default() };
-        // Values stored before audio delay/outline/position existed have fewer fields.
+        let (Some(Ok(scale)), Some(Ok(color)), Some(bg)) = (p.first().map(|v| v.parse()), p.get(1).map(|v| v.parse()), p.get(2)) else { return Self::default() };
+        // Values stored before outline/position existed have fewer fields.
         let d = Self::default();
-        let audio_delay = p.get(4).and_then(|v| v.parse().ok()).unwrap_or(d.audio_delay);
         let outline = p.get(5).and_then(|v| v.parse().ok()).unwrap_or(d.outline);
         let pos = p.get(6).and_then(|v| v.parse().ok()).unwrap_or(d.pos);
-        Self { scale, color, background: *bg == "1", delay, audio_delay, outline, pos }.clamped()
+        Self { scale, color, background: *bg == "1", outline, pos }.clamped()
     }
 }
 
@@ -667,7 +714,7 @@ pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
     let mut out: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
         let name = e.file_name().into_string().ok()?.to_lowercase();
         let (base, ext) = name.rsplit_once('.')?;
-        if !["srt", "ass", "ssa", "vtt", "sub"].contains(&ext) {
+        if !SUB_EXTS.contains(&ext) {
             return None;
         }
         let tag = if base == stem { "" } else { base.strip_prefix(&stem)?.strip_prefix('.')? };
@@ -975,6 +1022,9 @@ pub struct Launch<'a> {
     pub speed: f64,
     pub volume: f64,
     pub sub_style: SubStyle,
+    /// mpv `sub-font`; empty leaves it alone.
+    pub sub_font: &'a str,
+    pub delays: Delays,
     pub tuning: &'a Tuning,
 }
 
@@ -1043,7 +1093,7 @@ impl Player {
             unsafe { mpv_observe_property(mpv, i as u64, cstr(name).as_ptr(), *fmt) };
         }
         // Preferences, not requirements: an mpv that rejects one (an older build, a bad stored value) still plays the video.
-        for (k, v) in [("speed", o.speed.to_string()), ("volume", o.volume.to_string())].into_iter().chain(o.sub_style.props()) {
+        for (k, v) in [("speed", o.speed.to_string()), ("volume", o.volume.to_string())].into_iter().chain(o.sub_style.props()).chain(o.delays.props()).chain((!o.sub_font.is_empty()).then(|| ("sub-font", o.sub_font.into()))) {
             if let Err(e) = p.command(&["set", k, &v]) {
                 crate::elog!("mpv {k}={v}: {e:#}");
             }
@@ -1150,7 +1200,12 @@ impl Player {
         command_on(self.mpv, Asked::Screenshot as u64, &["screenshot-to-file", path, "video"])
     }
 
-    /// Adds a subtitle from `url` and selects it; kept so a reload re-adds it. The outcome lands in [`done`](Self::done).
+    /// Writes the current frame, without subtitles, to `path` for the clipboard; the outcome lands in [`done`](Self::done).
+    pub fn copy_frame(&self, path: &Path) -> Result<()> {
+        command_on(self.mpv, Asked::Copy as u64, &["screenshot-to-file", &path.to_string_lossy(), "video"])
+    }
+
+    /// Adds a subtitle from `url` (or a path) and selects it; kept so a reload re-adds it. The outcome lands in [`done`](Self::done).
     pub fn add_sub(&mut self, url: &str, lang: &str) -> Result<()> {
         command_on(self.mpv, Asked::Subtitle as u64, &["sub-add", url, "select", "", lang])?;
         self.subs.push((url.into(), lang.into()));
@@ -1165,6 +1220,15 @@ impl Player {
             self.command(&["set", k, &v])?;
         }
         Ok(())
+    }
+
+    pub fn apply_delays(&self, d: &Delays) -> Result<()> {
+        d.props().iter().try_for_each(|(k, v)| self.command(&["set", k, v]))
+    }
+
+    /// Uses font `name` for subtitles without one of their own; empty is mpv's default.
+    pub fn set_sub_font(&self, name: &str) -> Result<()> {
+        self.command(&["set", "sub-font", if name.is_empty() { "sans-serif" } else { name }])
     }
 
     /// Drains mpv events into [`State`]. Returns false once mpv has shut down.
@@ -1212,7 +1276,7 @@ impl Player {
                     self.subs_opened += (ev.error >= 0) as usize;
                 }
                 EVENT_COMMAND_REPLY => {
-                    if let Some(asked) = [Asked::Screenshot, Asked::Subtitle].into_iter().find(|a| *a as u64 == ev.reply_userdata) {
+                    if let Some(asked) = [Asked::Screenshot, Asked::Subtitle, Asked::Copy].into_iter().find(|a| *a as u64 == ev.reply_userdata) {
                         self.done.push((asked, if ev.error < 0 { Err(err_text(ev.error)) } else { Ok(()) }));
                     }
                 }
@@ -1573,20 +1637,42 @@ mod tests {
 
     #[test]
     fn sub_style_clamps_and_roundtrips() {
-        let s = SubStyle { scale: 9.0, color: 99, background: true, delay: -500.0, audio_delay: 500.0, outline: 99, pos: -5.0 }.clamped();
-        assert_eq!((s.scale, s.color, s.delay, s.audio_delay, s.outline, s.pos), (3.0, SUB_COLORS.len() - 1, -60.0, 60.0, SUB_OUTLINES.len() - 1, 0.0));
-        assert_eq!(SubStyle::decode("1,0,0,0.5,-0.3").audio_delay, -0.3);
-        assert_eq!(SubStyle::decode("1,0,0,0.5").audio_delay, 0.0);
+        let s = SubStyle { scale: 9.0, color: 99, background: true, outline: 99, pos: -5.0 }.clamped();
+        assert_eq!((s.scale, s.color, s.outline, s.pos), (3.0, SUB_COLORS.len() - 1, SUB_OUTLINES.len() - 1, 0.0));
         assert_eq!(SubStyle::decode("1,0,0,0.5,0.2").outline, 0);
         assert_eq!(SubStyle::decode("1,0,0,0.5,0.2").pos, 100.0);
-        assert_eq!(SubStyle { audio_delay: 0.3, ..Default::default() }.props()[5], ("audio-delay", "0.3".into()));
         assert_eq!(SubStyle::decode(&s.encode()), s);
-        assert_eq!(SubStyle::decode("1.5,1,0,0.5"), SubStyle { scale: 1.5, color: 1, delay: 0.5, ..Default::default() });
+        assert_eq!(SubStyle::decode("1.5,1,0,0.5"), SubStyle { scale: 1.5, color: 1, ..Default::default() });
+        // Stored before delays were kept per video: the look is read, the delays are not.
+        let old = SubStyle::decode("1.2,2,1,-3.5,0.4,1,90");
+        assert_eq!(old, SubStyle { scale: 1.2, color: 2, background: true, outline: 1, pos: 90.0 });
+        assert!(old.props().iter().all(|(k, _)| !k.contains("delay")));
+        assert_eq!(old.encode(), "1.2,2,1,0,0,1,90", "older versions read it too");
         let p = SubStyle { outline: 2, pos: 90.0, ..Default::default() }.props();
-        assert_eq!((p[6].1.as_str(), p[7].1.as_str()), ("#0000FF", "90"));
+        assert_eq!((p[4].1.as_str(), p[5].1.as_str()), ("#0000FF", "90"));
         assert_eq!(SubStyle::decode("junk"), SubStyle::default());
         assert_eq!(SubStyle::decode("NaN,0,0,0").scale, 1.0);
         assert_eq!(SubStyle { background: true, ..Default::default() }.props()[2].1, "background-box");
+    }
+
+    #[test]
+    fn delays_clamp_and_roundtrip() {
+        let d = Delays { sub: -500.0, audio: 0.30000000000000004 }.clamped();
+        assert_eq!(d, Delays { sub: -60.0, audio: 0.3 });
+        assert_eq!(d.props(), [("sub-delay", "-60.0".into()), ("audio-delay", "0.3".into())]);
+        assert_eq!(Delays::decode(&d.encode()), Some(d));
+        assert_eq!(Delays::decode("NaN,inf"), Some(Delays::default()));
+        assert_eq!(Delays::decode("junk"), None);
+    }
+
+    #[test]
+    fn subtitle_files_and_fonts_are_checked() {
+        assert!(is_subtitle(Path::new("/a/Movie.EN.SRT")) && is_subtitle(Path::new("b.ass")));
+        assert!(!is_subtitle(Path::new("/a/movie.mkv")) && !is_subtitle(Path::new("srt")));
+        assert_eq!(valid_font("  Noto Sans ").as_deref(), Some("Noto Sans"));
+        assert_eq!(valid_font("").as_deref(), Some(""));
+        assert_eq!(valid_font("a\nb"), None);
+        assert_eq!(valid_font(&"x".repeat(101)), None);
     }
 
     #[test]

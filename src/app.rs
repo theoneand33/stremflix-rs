@@ -20,5 +20,7 @@ pub(crate) mod posters;
 pub(crate) mod request;
 pub(crate) mod saved;
 pub(crate) mod settings_page;
+pub(crate) mod shortcuts;
+pub(crate) mod still_watching;
 pub(crate) mod streams;
 pub(crate) mod video;
