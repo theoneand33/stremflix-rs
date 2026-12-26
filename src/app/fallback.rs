@@ -15,6 +15,8 @@ pub(crate) struct Attempt {
     pub(crate) reached: Option<f64>,
     /// Length of the title as the failed stream had it, 0 if unknown: near the end it still counts as watched.
     pub(crate) duration: f64,
+    /// Intros and recaps already skipped by themselves: whoever went back into one stays there.
+    pub(crate) skipped: Vec<Skip>,
 }
 
 /// A failed stream, shown until the viewer decides.
@@ -45,7 +47,7 @@ impl App {
         if let Some((pos, dur)) = p.player.position() {
             (p.pos, p.dur) = (pos, dur);
         }
-        let attempt = Attempt { reached: Some(p.pos), duration: p.dur, ..p.attempt.clone() };
+        let attempt = Attempt { reached: Some(p.pos), duration: p.dur, skipped: p.auto_skipped.clone(), ..p.attempt.clone() };
         let mut r = Request { key: p.key.clone(), title: p.title.clone(), source: p.source.clone(), subs: vec![], sleep: self.sleep, origin: p.origin.clone(), nav: None, attempt };
         // Like on the way to the next episode, the TV and the player's window wait for what plays next.
         self.handover = Some(Handover { key: r.key.clone(), on_page });
