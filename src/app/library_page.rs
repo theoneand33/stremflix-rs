@@ -15,6 +15,9 @@ impl App {
         for e in step.errors {
             report(&mut self.error, e);
         }
+        if step.disk_full && self.queue.jobs().iter().any(|j| j.is_auto() && j.state == State::DiskFull) {
+            self.error = Some(tr("The disk is full. Automatic downloads wait until you free some space and press Resume in Library > Downloads.").into());
+        }
         if let Some(d) = step.finished {
             self.downloads.insert(0, d);
         }
@@ -351,6 +354,7 @@ impl App {
                     State::Queued => (tr("Queued").to_string(), 0.0),
                     State::Active if j.total == 0 => (tr("Starting").to_string(), 0.0),
                     State::Failed => (tr("Failed").to_string(), 0.0),
+                    State::DiskFull => (tr("Disk full").to_string(), 0.0),
                     s => {
                         let (got, total) = (fmt_size(j.got), fmt_size(j.total));
                         let speed = if s == State::Active { format!(" - {}/s", fmt_size(j.speed as u64)) } else { format!(" - {}", tr("Paused")) };
@@ -360,10 +364,10 @@ impl App {
                 ui.add(egui::ProgressBar::new(frac).desired_width(160.0).text(txt));
                 match j.state {
                     State::Active | State::Queued if small_button(ui, tr("Pause")).clicked() => act = Some((i, 0)),
-                    State::Paused | State::Failed if small_button(ui, tr("Resume")).clicked() => act = Some((i, 1)),
+                    State::Paused | State::Failed | State::DiskFull if small_button(ui, tr("Resume")).clicked() => act = Some((i, 1)),
                     _ => {}
                 }
-                if small_button(ui, if j.state == State::Failed { tr("Remove") } else { tr("Cancel") }).clicked() {
+                if small_button(ui, if matches!(j.state, State::Failed | State::DiskFull) { tr("Remove") } else { tr("Cancel") }).clicked() {
                     act = Some((i, 2));
                 }
                 // Last and truncated: a long title would push the buttons out of the window.
@@ -375,12 +379,16 @@ impl App {
         let step = match act {
             Some((i, 0)) => self.queue.pause(&self.db, i),
             Some((i, 1)) => self.queue.resume(&self.db, i),
-            Some((i, _)) => self.queue.remove(&self.db, i),
+            Some((i, _)) => {
+                self.skip_episode(&self.queue.jobs()[i].d.clone());
+                self.queue.remove(&self.db, i)
+            }
             None => download::Step::default(),
         };
         self.apply_downloads(&ctx, step);
         let (mut play, mut delete, mut queue) = (None, None, None);
         for d in &self.downloads {
+            let note = self.deletion_note(d);
             ui.horizontal(|ui| {
                 // Stale if the file was removed outside the app; Delete still clears the row.
                 let on_disk = d.path.exists();
@@ -403,6 +411,9 @@ impl App {
                 } else if small_button(ui, tr("Delete")).on_hover_text(tr("Delete the downloaded file")).clicked() {
                     self.confirm_delete_dl = Some(d.path.clone());
                 }
+                if let Some(note) = &note {
+                    field_label(ui, note);
+                }
                 ui.add(egui::Label::new(d.path.display().to_string()).truncate());
             });
         }
@@ -411,13 +422,8 @@ impl App {
         }
         if let Some(d) = delete {
             self.confirm_delete_dl = None;
-            let gone = std::fs::remove_file(&d.path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
-            match gone.map_err(anyhow::Error::from).and_then(|()| self.db.remove_download(&d)) {
-                Ok(()) => {
-                    self.downloads.retain(|x| x.path != d.path);
-                    self.reload_history();
-                }
-                Err(e) => report(&mut self.error, format!("delete {}: {e:#}", d.path.display())),
+            if self.delete_download(&d) {
+                self.skip_episode(&d);
             }
         }
         row_title(ui, tr("Local files"));

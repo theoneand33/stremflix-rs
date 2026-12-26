@@ -59,6 +59,8 @@ impl App {
             self.fetch_row(ctx, src);
         }
         self.fetch_new_episodes(ctx);
+        // The addons may have changed.
+        self.auto.changed = true;
     }
 
     /// Title the loaded Home rows: the user's names over the default ones.
@@ -80,11 +82,15 @@ impl App {
         });
     }
 
-    /// Ask a meta addon for the episodes of each saved series and keep those released recently.
+    /// Ask a meta addon for the episodes of each saved series and keep those released recently. Automatic downloads use the
+    /// same lists, so their series are asked for too.
     pub(crate) fn fetch_new_episodes(&self, ctx: &egui::Context) {
         // At most 4 meta requests in flight, so a long library doesn't flood the addons.
         let slots = Arc::new(tokio::sync::Semaphore::new(4));
-        for meta in self.saved.iter().filter(|t| t.kind == "series").filter_map(SavedTitle::preview) {
+        let mut series: Vec<MetaPreview> = self.saved.iter().filter(|t| t.kind == "series").filter_map(SavedTitle::preview).collect();
+        let unsaved: Vec<MetaPreview> = self.auto.series().filter(|m| !series.iter().any(|s| s.id == m.id)).collect();
+        series.extend(unsaved);
+        for meta in series {
             let addons = self.addons_for("meta", &meta.kind, &meta.id);
             let (client, tx, ctx, epoch, slots) = (self.client.clone(), self.tx.clone(), ctx.clone(), self.new_eps_gen, slots.clone());
             // Not `spawn`: a series whose meta fails to load just has no row entry.
@@ -229,7 +235,7 @@ impl App {
         let mut fresh_click: Option<(MetaPreview, String)> = None;
         let mut toggle: Option<(String, bool)> = None;
         let mut bulk: Option<(Vec<String>, bool)> = None;
-        let mut save = None;
+        let (mut save, mut auto, mut find) = (None, None, false);
         let mut queue = None;
         // Movies show their streams; a series shows them once an episode is picked.
         if let Some((_, streams, subs)) = &self.selected
@@ -250,7 +256,16 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", key.1, if subs.len() == 1 { tr("1 subtitle track").into() } else { trf!("{n} subtitle tracks", n = subs.len()) })).size(15.0).color(ui.visuals().weak_text_color())).truncate());
             });
             ui.add_space(8.0);
-            if streams.is_empty() {
+            let file = self.episode.as_ref().and_then(|_| self.local_file(&key.0));
+            if let Some(path) = &file
+                && list_row(ui, 1, tr("Downloaded file").into(), path.clone(), 0.0).clicked()
+            {
+                play = Some((key.0.clone(), key.1.clone(), path.clone(), subs.clone()));
+            }
+            // Played from its file, the episode's streams were not asked for.
+            if streams.is_empty() && file.is_some() {
+                find = small_button(ui, tr("Show streams")).clicked();
+            } else if streams.is_empty() {
                 muted(ui, tr("No streams found."));
             }
             for (i, s) in streams.iter().enumerate() {
@@ -258,20 +273,16 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(RichText::new(&s.addon).size(17.0).family(bold()).color(ui.visuals().weak_text_color()));
                 }
-                // YouTube needs yt-dlp, which only mpv runs; a playlist GET would save only the manifest.
-                let src = s.source().filter(|src| !stremflix_rs::addon::is_youtube(src) && !is_playlist(src));
-                let r = stream_row(ui, i + 1, s, if src.is_some() { EPISODE_BUTTON.x + 12.0 } else { 0.0 });
-                if let Some(src) = src {
+                let request = download_request(s);
+                let r = stream_row(ui, i + 1, s, if request.is_some() { EPISODE_BUTTON.x + 12.0 } else { 0.0 });
+                if let Some((src, headers, hint)) = request {
                     // Overlaid like the episode rows' "Mark watched".
                     let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
                     let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, tr("Download"))).inner;
                     ui.advance_cursor_after_rect(r.rect);
                     if dl.clicked() {
                         let d = download_of(&key.0, key.1.clone(), self.selected.as_ref().map(|(m, ..)| m));
-                        let url = match s.target() { Some(PlayTarget::Http(u)) => Some(u), _ => None };
-                        let hint = s.hints.filename.clone().or_else(|| url.as_ref().map(|u| u.path().to_string()));
-                        let headers = if url.is_some() { s.hints.request_headers.clone() } else { vec![] };
-                        save = Some((d, src, headers, hint));
+                        save = Some((d, src, headers, hint, s.hints.binge_group.clone()));
                         continue;
                     }
                 }
@@ -309,6 +320,7 @@ impl App {
                     }
                 }
             });
+            auto = self.ui_auto(ui, meta).map(|keep| (meta.clone(), keep));
             ui.add_space(8.0);
             let today = date_string(unix_days());
             for v in self.episodes.iter().filter(|v| v.season == self.season) {
@@ -498,7 +510,14 @@ impl App {
         if let Some(change) = queue {
             self.apply_queue_change(change);
         }
-        if let Some((d, src, headers, hint)) = save {
+        if let Some((m, keep)) = auto {
+            self.set_auto(&ctx, &m, keep);
+        }
+        if find && let Some((m, ..)) = self.selected.clone() {
+            self.open_streams(&ctx, m, self.episode.clone(), Autoplay::Off);
+        }
+        if let Some((d, src, headers, hint, group)) = save {
+            self.follow_download(&d, group);
             self.download_stream(&ctx, d, src, headers, hint);
         }
         if let Some((m, autoplay)) = open {
@@ -741,7 +760,7 @@ impl App {
         }
         if do_play {
             match &self.selected {
-                Some((m, streams, subs)) if m == meta => match (only_source(streams), self.play_key()) {
+                Some((m, streams, subs)) if m == meta => match (self.episode.as_ref().and_then(|v| self.local_file(&title_key(m, Some(v)).0)).or_else(|| only_source(streams)), self.play_key()) {
                     (Some(src), Some((k, t))) => *play = Some((k, t, src, subs.clone())),
                     _ => self.show_streams = true,
                 },

@@ -13,11 +13,18 @@ impl App {
     /// Resolve what `r` asks for and start playback.
     pub(crate) fn start_play(&mut self, ctx: &egui::Context, mut r: Request) {
         let lookup = r.origin.as_ref().and_then(|o| self.sub_lookup(o));
+        self.keep_file(&r.source);
         let torrent = is_torrent_source(&r.source);
+        // A file has no stream whose addons gave subtitles along with it.
+        let subs = r.origin.as_ref().filter(|_| r.subs.is_empty() && std::path::Path::new(&r.source).is_file()).and_then(|o| {
+            let id = o.episode.as_ref().map_or(&o.meta.id, |v| &v.id).clone();
+            let addons = self.addons_for("subtitles", &o.meta.kind, &id);
+            (!addons.is_empty()).then(|| file_subs(self.client.clone(), addons, o.meta.kind.clone(), id))
+        });
         if !torrent {
             r.subs.extend(player::sidecar_subs(std::path::Path::new(&r.source))); // empty for URLs and missing paths
         }
-        if !torrent && lookup.is_none() {
+        if !torrent && lookup.is_none() && subs.is_none() {
             let url = r.source.clone();
             let _ = self.tx.send(Msg::Play(r, url, None));
             return;
@@ -39,6 +46,9 @@ impl App {
                 }
                 false => (r.source.clone(), None),
             };
+            if let Some(subs) = subs {
+                r.subs.extend(subs.await);
+            }
             if let Some(l) = lookup {
                 r.subs = hashed_subs(client, l, &url, r.subs).await;
             }
@@ -317,8 +327,19 @@ impl App {
         Some(meta)
     }
 
-    /// Fetch streams and subtitles for a movie, or for `episode` of a series.
+    /// Fetch streams and subtitles for a movie, or for `episode` of a series. An episode that would play by itself
+    /// plays from its download, if it has one, without asking the addons.
     pub(crate) fn open_streams(&mut self, ctx: &egui::Context, meta: MetaPreview, episode: Option<Video>, autoplay: Autoplay) {
+        if autoplay != Autoplay::Off
+            && let Some((key, title)) = episode.as_ref().map(|v| title_key(&meta, Some(v)))
+            && let Some(source) = self.local_file(&key)
+        {
+            let sleep = if let Autoplay::Next(_, sleep) = autoplay { sleep } else { None };
+            (self.selected, self.episode) = (Some((meta, vec![], vec![])), episode);
+            let origin = self.origin(&key, &source);
+            let nav = Some(self.begin_nav());
+            return self.start_play(ctx, Request { key, title, source, subs: vec![], sleep, origin, nav, attempt: Attempt::default() });
+        }
         let id = episode.as_ref().map_or(meta.id.clone(), |v| v.id.clone());
         let fetch = self.fetch_streams(&meta.kind, &id);
         let nav = self.begin_nav();
