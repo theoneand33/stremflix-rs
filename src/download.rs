@@ -75,6 +75,8 @@ fn reserve(dir: &Path, name: &str) -> Result<PathBuf> {
 
 /// At most this many downloads transfer at once; the rest wait queued.
 const MAX_ACTIVE: usize = 2;
+/// An automatic download that failed this often waits for the user.
+const MAX_FAILURES: u32 = 3;
 
 /// Where a download is in the queue (finished ones leave it).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,6 +85,8 @@ pub enum State {
     Active,
     Paused,
     Failed,
+    /// Failed because the disk is full. Automatic downloads wait until the user resumes or removes it.
+    DiskFull,
 }
 
 impl State {
@@ -92,6 +96,7 @@ impl State {
             Self::Active => "active",
             Self::Paused => "paused",
             Self::Failed => "failed",
+            Self::DiskFull => "disk_full",
         }
     }
 
@@ -100,6 +105,7 @@ impl State {
         match s {
             "queued" => Self::Queued,
             "failed" => Self::Failed,
+            "disk_full" => Self::DiskFull,
             _ => Self::Paused,
         }
     }
@@ -127,14 +133,26 @@ pub struct Job {
     validator: String,
     /// A transfer task is still alive (a paused one flushes its last write first); no new run starts until it reports.
     running: bool,
+    /// How often an automatic download failed; `None` for one the user asked for.
+    auto: Option<u32>,
 }
 
 impl Job {
-    fn new(d: Download, source: String, headers: Vec<(String, String)>, state: State, validator: String, total: u64) -> Self {
+    /// Queued by automatic downloads, not by the user.
+    pub fn is_auto(&self) -> bool {
+        self.auto.is_some()
+    }
+
+    /// An automatic download that failed, but not too often to try again.
+    pub fn can_retry(&self) -> bool {
+        self.state == State::Failed && self.auto.is_some_and(|n| n < MAX_FAILURES)
+    }
+
+    fn new(d: Download, source: String, headers: Vec<(String, String)>, state: State, validator: String, total: u64, auto: Option<u32>) -> Self {
         let got = part_len(&d.path);
         // A torrent stream is fixed by its info hash, so it needs no validator.
         let validator = if is_torrent(&source) { IMMUTABLE.into() } else { validator };
-        Self { d, source, headers, state, run: 0, got, total, speed: 0.0, last: (Instant::now(), got), cancel: None, err: None, validator, running: false }
+        Self { d, source, headers, state, run: 0, got, total, speed: 0.0, last: (Instant::now(), got), cancel: None, err: None, validator, running: false, auto }
     }
 }
 
@@ -162,7 +180,22 @@ pub enum Event {
     /// Bytes got, total and the file's validator, about 4 times a second.
     Progress { path: PathBuf, run: u64, got: u64, total: u64, validator: String },
     /// Finished, failed or stopped.
-    Done { path: PathBuf, run: u64, res: std::result::Result<(), String> },
+    Done { path: PathBuf, run: u64, res: std::result::Result<(), Failure> },
+}
+
+/// Why a transfer ended early.
+#[derive(Debug)]
+pub struct Failure {
+    why: String,
+    disk_full: bool,
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        let disk_full = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| matches!(e.kind(), StorageFull | QuotaExceeded));
+        Self { why: format!("{e:#}"), disk_full }
+    }
 }
 
 /// What a queue change asks of the caller: transfers to run, errors to show, a download that finished.
@@ -172,6 +205,8 @@ pub struct Step {
     pub start: Vec<Transfer>,
     pub errors: Vec<String>,
     pub finished: Option<Download>,
+    /// A transfer just failed because the disk is full.
+    pub disk_full: bool,
 }
 
 /// Downloads waiting, running, paused or failed, oldest first, into `<data>/downloads`; at most `MAX_ACTIVE` transfer at once.
@@ -182,11 +217,18 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// The unfinished downloads of `db`; a download that was transferring when the app quit comes back paused.
+    /// The unfinished downloads of `db`; a download that was transferring when the app quit comes back paused,
+    /// or queued if it is an automatic one: nobody is there to resume it.
     /// `.part` files no job owns are deleted.
     pub fn load(db: &Db, data_dir: &Path) -> Result<Self> {
         let dir = data_dir.join("downloads");
-        let jobs: Vec<Job> = db.download_queue()?.into_iter().map(|q| Job::new(q.d, q.source, q.headers, State::from_db(&q.status), q.validator, q.total)).collect();
+        let autos = db.auto_downloads()?;
+        let job = |q: crate::db::QueuedDownload| {
+            let auto = autos.get(&q.d.path).map(|a| a.failures);
+            let state = if auto.is_some() && q.status == State::Active.as_str() { State::Queued } else { State::from_db(&q.status) };
+            Job::new(q.d, q.source, q.headers, state, q.validator, q.total, auto)
+        };
+        let jobs: Vec<Job> = db.download_queue()?.into_iter().map(job).collect();
         clear_partial(&dir, &jobs.iter().map(|j| j.d.path.clone()).collect::<Vec<_>>());
         Ok(Self { dir, jobs, runs: 0 })
     }
@@ -200,15 +242,28 @@ impl Queue {
     }
 
     /// Queue `source` (http URL or magnet) as `d`, named from its title; `hint` (a file name or URL path) gives the extension.
-    pub fn add(&mut self, db: &Db, mut d: Download, source: String, headers: Vec<(String, String)>, hint: Option<&str>) -> Step {
+    pub fn add(&mut self, db: &Db, d: Download, source: String, headers: Vec<(String, String)>, hint: Option<&str>) -> Step {
+        self.enqueue(db, d, source, headers, hint, None)
+    }
+
+    /// [`Queue::add`] for automatic downloads.
+    pub fn add_auto(&mut self, db: &Db, d: Download, source: String, headers: Vec<(String, String)>, hint: Option<&str>) -> Step {
+        self.enqueue(db, d, source, headers, hint, Some(0))
+    }
+
+    fn enqueue(&mut self, db: &Db, mut d: Download, source: String, headers: Vec<(String, String)>, hint: Option<&str>, auto: Option<u32>) -> Step {
         let res = reserve(&self.dir, &file_name(&d.title, hint)).and_then(|p| {
             d.path = p;
-            db.queue_download(&d, &source, &headers, State::Queued.as_str()).inspect_err(|_| drop(std::fs::remove_file(part(&d.path))))
+            db.transaction(|| {
+                db.queue_download(&d, &source, &headers, State::Queued.as_str())?;
+                if auto.is_some() { db.mark_auto(&d) } else { Ok(()) }
+            })
+            .inspect_err(|_| drop(std::fs::remove_file(part(&d.path))))
         });
         if let Err(e) = res {
             return Step { errors: vec![format!("download: {e:#}")], ..Default::default() };
         }
-        self.jobs.push(Job::new(d, source, headers, State::Queued, String::new(), 0));
+        self.jobs.push(Job::new(d, source, headers, State::Queued, String::new(), 0, auto));
         self.pump(db, Step::default())
     }
 
@@ -221,7 +276,32 @@ impl Queue {
         self.pump(db, step)
     }
 
+    /// Resuming one also says there is space again, so the others no longer hold automatic downloads back.
     pub fn resume(&mut self, db: &Db, i: usize) -> Step {
+        let mut step = self.set_state(db, i, State::Queued, Step::default());
+        for i in 0..self.jobs.len() {
+            if self.jobs[i].state == State::DiskFull {
+                step = self.set_state(db, i, State::Failed, step);
+            }
+        }
+        self.pump(db, step)
+    }
+
+    /// Start waiting automatic downloads after a restart. Does nothing without any.
+    pub fn start_auto(&mut self, db: &Db) -> Step {
+        if self.jobs.iter().any(Job::is_auto) { self.pump(db, Step::default()) } else { Step::default() }
+    }
+
+    /// Try the failed job `i` again from `source`, looked up anew: links often expire.
+    pub fn retry(&mut self, db: &Db, i: usize, source: String, headers: Vec<(String, String)>) -> Step {
+        let j = &mut self.jobs[i];
+        if j.source != source {
+            if let Err(e) = db.set_download_source(&j.d, &source, &headers) {
+                return Step { errors: vec![format!("saving download state: {e:#}")], ..Default::default() };
+            }
+            j.validator = if is_torrent(&source) { IMMUTABLE.into() } else { String::new() };
+            (j.source, j.headers, j.got, j.total) = (source, headers, 0, 0);
+        }
         let step = self.set_state(db, i, State::Queued, Step::default());
         self.pump(db, step)
     }
@@ -261,7 +341,13 @@ impl Queue {
                 step
             }
             Event::Done { path, run, res } => {
-                let Some(i) = self.jobs.iter().position(|j| j.d.path == path && j.run == run) else { return step };
+                let Some(i) = self.jobs.iter().position(|j| j.d.path == path && j.run == run) else {
+                    // Removed just as it finished: nothing lists the file, so it goes too.
+                    if res.is_ok() && !self.jobs.iter().any(|j| j.d.path == path) {
+                        drop(std::fs::remove_file(&path));
+                    }
+                    return step;
+                };
                 self.jobs[i].running = false;
                 // A paused download's error only frees its slot; it was flushed, so Resume continues from the `.part` length.
                 // A finished one (paused as it completed) is already renamed into place, so it is kept.
@@ -272,8 +358,20 @@ impl Queue {
                 match res {
                     // The `.part` stays so Resume can continue it.
                     Err(e) => {
-                        self.jobs[i].err = Some(e);
-                        step = self.set_state(db, i, State::Failed, step);
+                        step.disk_full = e.disk_full;
+                        let j = &mut self.jobs[i];
+                        j.err = Some(e.why);
+                        if let Some(n) = &mut j.auto {
+                            *n += 1;
+                            if let Err(e) = db.set_auto_failures(&j.d, *n) {
+                                step.errors.push(format!("saving download state: {e:#}"));
+                            }
+                            // Nobody asked for it right now, so it gives back the space the rest of the system needs.
+                            if e.disk_full && std::fs::File::create(part(&path)).is_ok() {
+                                j.got = 0;
+                            }
+                        }
+                        step = self.set_state(db, i, if e.disk_full { State::DiskFull } else { State::Failed }, step);
                     }
                     Ok(()) => {
                         let d = self.jobs.remove(i).d;
@@ -298,11 +396,14 @@ impl Queue {
         step
     }
 
-    /// Start queued jobs, oldest first, while fewer than `MAX_ACTIVE` transfer.
+    /// Start queued jobs, the user's own before automatic ones and then oldest first, while fewer than `MAX_ACTIVE` transfer.
     fn pump(&mut self, db: &Db, mut step: Step) -> Step {
         // A stopped job whose task is still flushing keeps its slot and can't restart yet.
         let busy = self.jobs.iter().filter(|j| j.running || j.state == State::Active).count();
-        let start: Vec<usize> = self.jobs.iter().enumerate().filter(|(_, j)| j.state == State::Queued && !j.running).map(|(i, _)| i).take(MAX_ACTIVE.saturating_sub(busy)).collect();
+        let full = self.jobs.iter().any(|j| j.state == State::DiskFull && j.is_auto());
+        let mut start: Vec<usize> = self.jobs.iter().enumerate().filter(|(_, j)| j.state == State::Queued && !j.running && !(full && j.is_auto())).map(|(i, _)| i).collect();
+        start.sort_by_key(|&i| self.jobs[i].is_auto());
+        start.truncate(MAX_ACTIVE.saturating_sub(busy));
         for i in start {
             step = self.set_state(db, i, State::Active, step);
             self.runs += 1;
@@ -336,7 +437,7 @@ pub async fn run(t: Transfer, engine: impl Future<Output = Result<std::sync::Arc
         }
         res
     };
-    let res = res.await.map_err(|e| format!("{e:#}"));
+    let res = res.await.map_err(Failure::from);
     report(Event::Done { path, run, res });
 }
 
@@ -499,7 +600,7 @@ mod tests {
     }
 
     fn done(q: &mut Queue, db: &Db, t: &Transfer, res: std::result::Result<(), String>) -> Step {
-        q.on_event(db, Event::Done { path: t.path.clone(), run: t.run, res })
+        q.on_event(db, Event::Done { path: t.path.clone(), run: t.run, res: res.map_err(|e| anyhow::anyhow!(e).into()) })
     }
 
     #[test]
@@ -551,6 +652,94 @@ mod tests {
         let q = Queue::load(&db, dir.path()).unwrap();
         assert_eq!(q.jobs()[0].state, State::Paused);
         assert_eq!(State::from_db(State::Queued.as_str()), State::Queued);
+    }
+
+    fn add_auto(db: &Db, q: &mut Queue, title: &str) -> Step {
+        let d = Download { path: PathBuf::new(), kind: "series".into(), meta_id: "s".into(), video_id: title.into(), title: title.into() };
+        q.add_auto(db, d, format!("https://x.example/{title}.mkv"), vec![], None)
+    }
+
+    #[test]
+    fn an_automatic_download_goes_on_after_a_restart() {
+        let (dir, db, mut q) = queue();
+        _ = add_auto(&db, &mut q, "A");
+        _ = add(&db, &mut q, "B");
+        let mut q = Queue::load(&db, dir.path()).unwrap();
+        assert_eq!(q.jobs().iter().map(|j| (j.is_auto(), j.state)).collect::<Vec<_>>(), [(true, State::Queued), (false, State::Paused)]);
+        assert_eq!(q.start_auto(&db).start.len(), 1);
+        // Paused by the user: it stays so.
+        _ = q.pause(&db, 0);
+        let mut q = Queue::load(&db, dir.path()).unwrap();
+        assert!(q.start_auto(&db).start.is_empty() && q.jobs()[0].state == State::Paused);
+    }
+
+    #[test]
+    fn a_failing_automatic_download_is_retried_a_few_times_only() {
+        let (dir, db, mut q) = queue();
+        let mut t = add_auto(&db, &mut q, "A").start;
+        for n in 1..=MAX_FAILURES {
+            assert_eq!(t.len(), 1, "transfer {n}");
+            assert!(done(&mut q, &db, &t[0], Err("404".into())).start.is_empty(), "not at once");
+            // The count outlives a restart.
+            q = Queue::load(&db, dir.path()).unwrap();
+            assert!(q.start_auto(&db).start.is_empty(), "only with a new lookup");
+            assert_eq!(q.jobs()[0].can_retry(), n < MAX_FAILURES);
+            if n < MAX_FAILURES {
+                t = q.retry(&db, 0, format!("https://x.example/{n}"), vec![]).start;
+                assert_eq!(t[0].source, format!("https://x.example/{n}"));
+            }
+        }
+        assert_eq!(q.resume(&db, 0).start.len(), 1, "the user still can");
+        // One the user asked for is never retried.
+        let (_d, db, mut q) = queue();
+        let t = add(&db, &mut q, "M").start;
+        _ = done(&mut q, &db, &t[0], Err("404".into()));
+        assert!(!q.jobs()[0].can_retry());
+    }
+
+    #[test]
+    fn the_users_downloads_go_before_automatic_ones() {
+        let (_d, db, mut q) = queue();
+        let a = add_auto(&db, &mut q, "A").start;
+        for t in ["B", "C"] {
+            _ = add_auto(&db, &mut q, t);
+        }
+        assert!(add(&db, &mut q, "M").start.is_empty(), "both slots taken");
+        let next = done(&mut q, &db, &a[0], Err("404".into())).start;
+        assert!(next.len() == 1 && next[0].source.ends_with("M.mkv"));
+    }
+
+    #[test]
+    fn a_download_removed_as_it_finishes_leaves_no_file() {
+        let (_d, db, mut q) = queue();
+        let t = add(&db, &mut q, "A").start;
+        std::fs::rename(part(&t[0].path), &t[0].path).unwrap();
+        _ = q.remove(&db, 0);
+        assert!(done(&mut q, &db, &t[0], Ok(())).finished.is_none());
+        assert!(!t[0].path.exists());
+    }
+
+    #[test]
+    fn a_full_disk_holds_automatic_downloads_until_the_user_acts() {
+        let (dir, db, mut q) = queue();
+        let mut run = add_auto(&db, &mut q, "A").start;
+        run.extend(add_auto(&db, &mut q, "B").start);
+        assert!(add_auto(&db, &mut q, "C").start.is_empty());
+        std::fs::write(part(&run[0].path), b"half").unwrap();
+        for t in &run {
+            let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+            let step = q.on_event(&db, Event::Done { path: t.path.clone(), run: t.run, res: Err(anyhow::Error::from(full).context("write").into()) });
+            assert!(step.disk_full && step.start.is_empty(), "C doesn't run into it too");
+        }
+        assert_eq!(part_len(&run[0].path), 0, "its part file gives the space back");
+        // Also after a restart, and through the regular retries. A download the user asks for still runs.
+        let mut q = Queue::load(&db, dir.path()).unwrap();
+        assert_eq!(q.jobs().iter().map(|j| j.state).collect::<Vec<_>>(), [State::DiskFull, State::DiskFull, State::Queued]);
+        assert!(q.start_auto(&db).start.is_empty());
+        assert_eq!(add(&db, &mut q, "M").start.len(), 1);
+        _ = q.remove(&db, 3);
+        assert_eq!(q.resume(&db, 0).start.len(), 2, "A and the waiting C");
+        assert_eq!(q.jobs()[1].state, State::Failed);
     }
 
     #[test]

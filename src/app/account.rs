@@ -151,7 +151,7 @@ impl App {
             return;
         }
         match stremio_account::merge_episodes(&self.db, series, videos) {
-            Ok(()) => self.watched_keys = self.db.watched_keys().unwrap_or_default(),
+            Ok(()) => self.reload_watched_keys(),
             Err(e) => report(&mut self.error, format!("saving watched episodes: {e:#}")),
         }
     }

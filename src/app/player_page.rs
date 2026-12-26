@@ -266,9 +266,13 @@ impl App {
             return;
         };
         let found = preload.filter(|(id, _)| o.episode.as_ref().is_some_and(|v| v.id == *id)).and_then(|(_, found)| found);
-        let key = o.key().0;
+        let (key, title) = o.key();
         self.handover = Some(Handover { key: key.clone(), on_page: !self.detached(ctx), sleep, lookup: None });
+        let local = self.local_file(&key);
         if self.detached(ctx) {
+            if let Some(source) = local {
+                return self.start_play(ctx, Request { key, title, source, subs: vec![], sleep, origin: Some(o), nav: None });
+            }
             let fetch = self.fetch_streams(&o.meta.kind, o.episode.as_ref().map_or("", |v| &v.id));
             return self.spawn_or(ctx, |e| Msg::NextFailed(key, e), async move {
                 let (streams, subs) = match found {
@@ -285,7 +289,7 @@ impl App {
             self.open_series_of(&o);
         }
         let autoplay = Autoplay::Next(binge, sleep);
-        match found {
+        match found.filter(|_| local.is_none()) {
             Some((streams, subs)) => {
                 let nav = self.begin_nav();
                 self.handle(ctx, Msg::Streams(o.meta, o.episode, streams, subs, autoplay, nav));
@@ -332,6 +336,8 @@ impl App {
             Some(What::Title { meta, episode }) => (&meta.kind, episode.as_ref().map_or(&meta.id, |v| &v.id)),
             None if !self.autoplay_next => return,
             None => match self.playing_episode().and_then(|o| Some((&o.meta.kind, &o.next_episode()?.id))) {
+                // Downloaded: it plays from its file.
+                Some((kind, id)) if self.local_file(&key::item(kind, id)).is_some() => return,
                 Some(next) => next,
                 None => return,
             },

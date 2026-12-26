@@ -144,6 +144,15 @@ pub struct Download {
     pub title: String,
 }
 
+/// What automatic downloads keep about a file of theirs.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AutoDownload {
+    /// Transfers that failed so far.
+    pub failures: u32,
+    /// When the user finished the episode or marked it by itself (unix seconds).
+    pub watched_at: Option<i64>,
+}
+
 impl Download {
     /// Progress key, the same as when streaming, so the title resumes either way.
     pub fn key(&self) -> String {
@@ -197,7 +206,9 @@ impl Db {
              CREATE TABLE IF NOT EXISTS lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
                  created INTEGER NOT NULL DEFAULT (unixepoch()));
              CREATE TABLE IF NOT EXISTS list_items (list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
-                 title_key TEXT NOT NULL, added INTEGER NOT NULL DEFAULT (unixepoch()), PRIMARY KEY (list_id, title_key));",
+                 title_key TEXT NOT NULL, added INTEGER NOT NULL DEFAULT (unixepoch()), PRIMARY KEY (list_id, title_key));
+             -- Rows of `downloads` that automatic downloads made. Apart from them, so replacing a row there can't lose or set this.
+             CREATE TABLE IF NOT EXISTS auto_downloads (path TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, watched_at INTEGER);",
         )?;
         // Columns added after a table first shipped; older rows take the default.
         let added: [(&str, &str); 9] = [
@@ -584,10 +595,47 @@ impl Db {
 
     /// A download waiting, running or stopped: `source` (URL or magnet) and request `headers` let it resume after a restart.
     pub fn queue_download(&self, d: &Download, source: &str, headers: &[(String, String)], status: &str) -> Result<()> {
+        // The path is free again, so what is left about an earlier file there must not make this one automatic.
+        self.conn.execute("DELETE FROM auto_downloads WHERE path = ?1", [d.path.to_string_lossy()])?;
         self.conn.execute(
             "INSERT OR REPLACE INTO downloads (path, kind, meta_id, video_id, title, status, source, headers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![d.path.to_string_lossy(), d.kind, d.meta_id, d.video_id, d.title, status, source, serde_json::to_string(headers)?],
         )?;
+        Ok(())
+    }
+
+    /// Mark a queued download as made by automatic downloads.
+    pub fn mark_auto(&self, d: &Download) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO auto_downloads (path) VALUES (?1)", [d.path.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// The files automatic downloads made or are making.
+    pub fn auto_downloads(&self) -> Result<HashMap<PathBuf, AutoDownload>> {
+        let mut st = self.conn.prepare("SELECT path, failures, watched_at FROM auto_downloads")?;
+        let rows = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), AutoDownload { failures: r.get(1)?, watched_at: r.get(2)? })))?;
+        Ok(rows.filter_map(logged).collect())
+    }
+
+    /// Give a failed download another source, so what was fetched from the old one is no longer continued.
+    pub fn set_download_source(&self, d: &Download, source: &str, headers: &[(String, String)]) -> Result<()> {
+        self.conn.execute("UPDATE downloads SET source = ?1, headers = ?2, validator = '', total = 0 WHERE path = ?3", params![source, serde_json::to_string(headers)?, d.path.to_string_lossy()])?;
+        Ok(())
+    }
+
+    pub fn set_auto_failures(&self, d: &Download, failures: u32) -> Result<()> {
+        self.conn.execute("UPDATE auto_downloads SET failures = ?1 WHERE path = ?2", params![failures, d.path.to_string_lossy()])?;
+        Ok(())
+    }
+
+    pub fn set_auto_watched(&self, path: &Path, at: Option<i64>) -> Result<()> {
+        self.conn.execute("UPDATE auto_downloads SET watched_at = ?1 WHERE path = ?2", params![at, path.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// Count every watched file as watched at `at`.
+    pub fn restart_auto_watched(&self, at: i64) -> Result<()> {
+        self.conn.execute("UPDATE auto_downloads SET watched_at = ?1 WHERE watched_at IS NOT NULL", [at])?;
         Ok(())
     }
 
@@ -618,6 +666,7 @@ impl Db {
         let path = d.path.to_string_lossy();
         self.transaction(|| {
             self.conn.execute("DELETE FROM downloads WHERE path = ?1", [&path])?;
+            self.conn.execute("DELETE FROM auto_downloads WHERE path = ?1", [&path])?;
             self.conn.execute("DELETE FROM progress WHERE key = ?1 AND source = ?2", [d.key().as_str(), &path])?;
             Ok(())
         })

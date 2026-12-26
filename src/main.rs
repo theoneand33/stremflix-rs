@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
-use stremflix_rs::addon::{AddonClient, Skip, SkipKind, AddonEntry, CatalogDef, DeepLink, Manifest, Meta, MetaPreview, PlayTarget, Stream, Video, flags_to_codes, parse_magnet_hash, sanitize_text};
+use stremflix_rs::addon::{AddonClient, Skip, SkipKind, AddonEntry, CatalogDef, DeepLink, Manifest, Meta, MetaPreview, Stream, Video, flags_to_codes, parse_magnet_hash, sanitize_text};
 use stremflix_rs::{api, image_cache::ImageCache, instance, key, memory, trf};
 use stremflix_rs::i18n::{LANGUAGES, mark, tr, tr_choices};
 use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE, clamp_scale};
@@ -27,7 +27,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
+use app::{account::*, auto_download::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -148,6 +148,8 @@ enum Msg {
     Link(String),
     /// A running download's progress or end.
     Download(download::Event),
+    /// Streams looked up for an automatic download.
+    AutoDownload(Box<Answer>),
     /// A tray menu item or icon click.
     Tray(tray::Action),
     /// Progress key and the subtitles every addon offered for it.
@@ -486,6 +488,7 @@ struct App {
     /// What the user lined up to watch; `queue` is the downloads'.
     play_queue: PlayQueue,
     queue_files: QueueFiles,
+    auto: AutoDownloads,
     lib_sort: LibSort,
     lib_kind: LibKind,
     /// Title filter of the Library tab.
@@ -714,6 +717,7 @@ impl App {
             queue,
             play_queue: settings::PLAY_QUEUE.get(&db)?,
             queue_files: QueueFiles::default(),
+            auto: AutoDownloads::load(&db)?,
             lib_sort: LibSort::Added,
             lib_kind: LibKind::All,
             lib_query: String::new(),
@@ -917,12 +921,13 @@ impl App {
             // A resume still plays its saved stream, only without the next episode to autoplay.
             Msg::NoEpisodes(id, why, nav) => {
                 let resume = nav == self.nav && matches!(&self.pending, Some((p, OnEpisodes::Resume(_))) if *p == id);
-                match self.pending.take_if(|_| resume) {
-                    Some((_, OnEpisodes::Resume(p))) if !p.source.is_empty() => {
+                let play = self.pending.take_if(|_| resume).and_then(|(_, p)| if let OnEpisodes::Resume(p) = p { Some((self.resume_source(&p)?, p)) } else { None });
+                match play {
+                    Some((source, p)) => {
                         self.opening = None;
-                        self.play(ctx, p.key, p.title, p.source, vec![]);
+                        self.play(ctx, p.key, p.title, source, vec![]);
                     }
-                    _ => self.handle(ctx, Msg::Error(why)),
+                    None => self.handle(ctx, Msg::Error(why)),
                 }
             }
             // Only while still locked: nothing can have been removed since the fetch began.
@@ -1108,6 +1113,7 @@ impl App {
                 self.details = Some(m);
                 sort_episodes(&mut videos);
                 self.apply_imported_watched(&meta, &videos);
+                self.auto_episodes(&meta, &videos);
                 let key = |v: &Video| key::item(&meta.kind, &v.id);
                 // Open on the season of the episode in progress, else of the next unwatched one.
                 let resume = self.recent.iter().find_map(|p| videos.iter().find(|v| key(v) == p.key));
@@ -1127,10 +1133,10 @@ impl App {
                         };
                         if let Some(p) = resume {
                             let episode = self.episodes.iter().find(|v| key(v) == p.key);
-                            if !p.source.is_empty() {
+                            if let Some(source) = self.resume_source(&p) {
                                 self.episode = episode.cloned();
                                 self.season = self.episode.as_ref().and_then(|v| v.season);
-                                return self.play(ctx, p.key, p.title, p.source, vec![]);
+                                return self.play(ctx, p.key, p.title, source, vec![]);
                             }
                             // An unstarted episode needs its own stream.
                             episode
@@ -1177,6 +1183,7 @@ impl App {
                 if epoch == self.new_eps_gen {
                     sort_episodes(&mut videos);
                     self.apply_imported_watched(&meta, &videos);
+                    self.auto_episodes(&meta, &videos);
                     let today = unix_days();
                     self.upcoming.retain(|(m, _)| m.id != meta.id);
                     let ahead = recent_episodes(videos.clone(), &date_string(today), &date_string(today + CALENDAR_DAYS));
@@ -1304,6 +1311,7 @@ impl App {
             Msg::Tv(d) => self.cast.found(d),
             Msg::TvSearched => self.cast.searching = false,
             Msg::Api(call, reply) => self.api_call(ctx, call, reply),
+            Msg::AutoDownload(a) => self.auto_answer(ctx, *a),
             Msg::Download(e) => {
                 let step = self.queue.on_event(&self.db, e);
                 self.apply_downloads(ctx, step);
@@ -1423,6 +1431,7 @@ impl App {
                 let demuxer = own_stream(streams, &source, &url).and_then(|s| s.hints.demuxer);
                 if let Some(o) = &origin {
                     self.remember_episode_stream(o);
+                    self.auto.changed = true;
                 }
                 let (alang, slang) = (lang(&settings::ALANG), lang(&settings::SLANG));
                 let delays = settings::DELAYS.get_at(&self.db, &key).unwrap_or_default();
@@ -1486,7 +1495,8 @@ impl App {
 
     fn apply_imported_watched(&mut self, series: &MetaPreview, videos: &[Video]) {
         match stremio_import::apply_watched(&self.db, &series.kind, &series.id, videos) {
-            Ok(marked) => self.watched_keys.extend(marked),
+            Ok(marked) if marked.is_empty() => {}
+            Ok(_) => self.reload_watched_keys(),
             Err(e) => report(&mut self.error, format!("saving watched episodes: {e:#}")),
         }
         self.merge_watched(series, videos);
@@ -1496,7 +1506,7 @@ impl App {
     fn reload_history(&mut self) {
         self.recent = self.db.recent_progress(RECENT_SHOWN).unwrap_or_default();
         self.watched = self.db.watched(WATCHED_SHOWN).unwrap_or_default();
-        self.watched_keys = self.db.watched_keys().unwrap_or_default();
+        self.reload_watched_keys();
     }
 
     /// Re-read installed addons, hiding what a child-safe profile must not see.
@@ -1539,6 +1549,7 @@ impl App {
                     self.set_watched(&p.key, true);
                 }
             }
+            self.watched_here(&p.key);
         } else if p.position > 0.0 {
             if let Err(e) = self.db.save_progress(&p) {
                 report(&mut self.error, format!("saving progress: {e:#}"));
@@ -1547,8 +1558,10 @@ impl App {
         }
     }
 
+    /// One title the user finished or marked. A season or an account's marks come through other ways: see [`App::watched_here`].
     fn set_watched(&mut self, key: &str, on: bool) {
         self.set_watched_many(&[key.to_string()], on);
+        self.watched_here(key);
     }
 
     fn set_watched_many(&mut self, keys: &[String], on: bool) {
@@ -1674,6 +1687,7 @@ impl App {
         // Also while hidden to the tray: `logic` runs on this wake-up.
         if self.notify_check.elapsed() >= NOTIFY_EVERY {
             self.notify_check = Instant::now();
+            self.auto.recheck = true;
             self.fetch_new_episodes(ctx);
         }
         // Wake for the next check; with a player (or sleep timer) running, the 500 ms tick below is sooner.
@@ -1703,6 +1717,7 @@ impl App {
             ctx.request_repaint_of(w.view.id());
         }
         self.auto_sync(ctx);
+        self.auto_downloads(ctx);
         self.publish_media();
         let out = self.window_out.as_ref().map(|w| w.view.id());
         // Hidden, `ui` doesn't run and mpv's frames aren't rendered, which stalls its core: play audio only meanwhile.
@@ -3037,7 +3052,7 @@ mod tests {
         for (section, control) in [
             ("Appearance", "UI scale"), ("Profile", "Email"), ("Customize Home", "Cancel"),
             ("Player", "External player"), ("Subtitles", "Subtitle size"), ("Languages", "Audio"),
-            ("Torrents", "Cache size"), ("Network", "Address"), ("Data", "Import file"),
+            ("Torrents", "Cache size"), ("Downloads", "Delete watched episodes"), ("Network", "Address"), ("Data", "Import file"),
         ] {
             let shown = click_on(&mut app, &ctx, App::ui_settings, section);
             assert!(shown.contains_key(control), "{section} should show {control}");

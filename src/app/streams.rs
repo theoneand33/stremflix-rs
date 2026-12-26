@@ -94,6 +94,26 @@ pub(crate) fn untried_stream<'a>(streams: &'a [Stream], group: Option<&str>, fai
     group.and_then(|g| untried().find(|s| s.hints.binge_group.as_deref() == Some(g))).or_else(|| untried().next())
 }
 
+/// Source, request headers and file name hint (for the extension) to download `s` with; `None` for what is no file.
+pub(crate) fn download_request(s: &Stream) -> Option<(String, Vec<(String, String)>, Option<String>)> {
+    // YouTube needs yt-dlp, which only mpv runs; a playlist GET would save only the manifest.
+    let source = s.source().filter(|src| !stremflix_rs::addon::is_youtube(src) && !is_playlist(src))?;
+    let url = match s.target() { Some(PlayTarget::Http(u)) => Some(u), _ => None };
+    let hint = s.hints.filename.clone().or_else(|| url.as_ref().map(|u| u.path().to_string()));
+    let headers = if url.is_some() { s.hints.request_headers.clone() } else { vec![] };
+    Some((source, headers, hint))
+}
+
+/// Subtitles of a title from `addons`, for a file played from disk. Playback waits on this, so not for long.
+pub(crate) async fn file_subs(client: AddonClient, addons: Vec<String>, kind: String, id: String) -> Subs {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let ask = |u: String| {
+        let (c, k, i) = (client.clone(), kind.clone(), id.clone());
+        async move { tokio::time::timeout_at(deadline, c.subtitles(&u, &k, &i, &[])).await? }
+    };
+    concurrently(addons, ask).await.into_iter().flatten().flatten().map(|s| (s.url, s.lang)).collect()
+}
+
 /// Inputs of [`hashed_subs`].
 pub(crate) struct SubLookup {
     pub(crate) addons: Vec<String>,

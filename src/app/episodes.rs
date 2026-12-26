@@ -143,6 +143,17 @@ pub(crate) fn next_episode_matching<'a>(episodes: &'a [Video], current: &str, ac
     episodes[i + 1..].iter().take_while(|n| regular(n) || !regular(&episodes[i])).find(|v| accept(v))
 }
 
+/// The next `n` episodes to have ready: aired by `today` (`YYYY-MM-DD`), after the last watched one, without the ones to `skip`.
+/// Specials don't count, watched or not. An episode without a date counts as aired only where no episode has one.
+pub(crate) fn episodes_ahead<'a>(episodes: &'a [Video], n: usize, today: &str, watched: impl Fn(&Video) -> bool, skip: impl Fn(&Video) -> bool) -> Vec<&'a Video> {
+    let numbered = episodes.iter().any(|v| v.season.is_some_and(|s| s > 0));
+    let regular: Vec<&Video> = episodes.iter().filter(|v| if numbered { v.season.is_some_and(|s| s > 0) } else { v.season.is_none() }).collect();
+    let dated = regular.iter().any(|v| v.released.is_some());
+    let aired = |v: &Video| v.released.as_deref().map_or(!dated, |d| d.get(..10).is_some_and(|d| d <= today));
+    let from = regular.iter().rposition(|v| watched(v)).map_or(0, |i| i + 1);
+    regular[from..].iter().copied().filter(|v| aired(v) && !skip(v)).take(n).collect()
+}
+
 /// Series id of a local episode progress key's video id, for history saved before the series id was stored:
 /// `tt1:<season>:<episode>` → `tt1`, `kitsu:1:<episode>` → `kitsu:1` (no season). Other ids are returned unchanged.
 pub(crate) fn series_id(video: &str) -> &str {
@@ -304,6 +315,22 @@ mod tests {
         assert_eq!(start(&[]), Some("Some(1):1"), "first regular episode");
         assert_eq!(start(&["Some(1):1", "Some(1):2"]), Some("Some(2):1"), "after the last watched");
         assert_eq!(start(&["Some(2):1"]), Some("Some(1):1"), "finale watched: start over");
+    }
+
+    #[test]
+    fn episodes_ahead_are_the_next_aired_ones() {
+        let v = |season, episode, released: Option<&str>| Video { id: format!("{season}:{episode}"), title: None, season: Some(season), episode: Some(episode), released: released.map(Into::into), thumbnail: None };
+        let day = Some("2024-03-01T00:00:00.000Z");
+        let mut eps = vec![v(0, 1, day), v(1, 1, day), v(1, 2, day), v(1, 3, day), v(2, 1, Some("2024-03-06")), v(2, 2, Some("2024-03-07")), v(2, 3, None)];
+        sort_episodes(&mut eps);
+        let ahead = |n, seen: &[&str], skip: &[&str]| episodes_ahead(&eps, n, "2024-03-06", |v| seen.contains(&v.id.as_str()), |v| skip.contains(&v.id.as_str())).iter().map(|v| v.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ahead(2, &[], &[]), ["1:1", "1:2"], "a new series starts at the first episode");
+        assert_eq!(ahead(3, &["1:2"], &[]), ["1:3", "2:1"], "after the last watched one, over seasons, up to today");
+        assert_eq!(ahead(2, &["1:1"], &["1:2"]), ["1:3", "2:1"], "a skipped one makes room");
+        assert_eq!(ahead(5, &["1:1", "0:1"], &[]), ["1:2", "1:3", "2:1"], "a watched special changes nothing");
+        assert!(ahead(5, &["2:1"], &[]).is_empty(), "caught up: it doesn't start over");
+        let undated: Vec<Video> = (1..=3).map(|e| v(1, e, None)).collect();
+        assert_eq!(episodes_ahead(&undated, 2, "2024-03-06", |_| false, |_| false).len(), 2, "an addon that gives no dates");
     }
 
     #[test]

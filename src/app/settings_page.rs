@@ -71,6 +71,11 @@ impl App {
             });
         }
         self.reload_addons();
+        // Unfinished automatic downloads may come from one: they are looked up again among the addons left.
+        if self.locked() {
+            self.drop_auto_jobs(ctx, |_| true);
+            self.auto.recheck = true;
+        }
         // Nothing loaded from a now hidden addon stays open, and replies still on their way are dropped (`nav`).
         self.close_details();
         (self.pending, self.opening, self.browse, self.search_page, self.discover) = (None, None, None, None, Discover::default());
@@ -110,6 +115,7 @@ impl App {
                 Section::Subtitles => self.settings_subtitles(ui, &mut save),
                 Section::Languages => self.settings_languages(ui, &mut save),
                 Section::Torrents => self.settings_torrents(ui, &mut save),
+                Section::Downloads => self.settings_downloads(ui),
                 Section::Network => self.settings_network(ui, &mut save),
                 Section::Data => self.settings_data(ui),
             }
@@ -602,6 +608,14 @@ impl App {
         }
     }
 
+    fn settings_downloads(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.auto.delete_watched;
+        if switch_row(ui, tr("Delete watched episodes"), &mut on).changed() {
+            self.set_delete_watched(on);
+        }
+        caption(ui, tr("Only episodes downloaded automatically, 24 hours after you finish one here or mark it watched by itself. Marking a whole season or series, or syncing an account, deletes nothing."));
+    }
+
     fn settings_network(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
         field_row(ui, "User-Agent", |ui, l| {
             let width = field_width(ui, 0.0);
@@ -740,11 +754,11 @@ impl App {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Section {
-    Appearance, Profile, Home, Player, Subtitles, Languages, Torrents, Network, Data,
+    Appearance, Profile, Home, Player, Subtitles, Languages, Torrents, Downloads, Network, Data,
 }
 
 impl Section {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Appearance,
         Self::Profile,
         Self::Home,
@@ -752,6 +766,7 @@ impl Section {
         Self::Subtitles,
         Self::Languages,
         Self::Torrents,
+        Self::Downloads,
         Self::Network,
         Self::Data,
     ];
@@ -765,6 +780,7 @@ impl Section {
             Self::Subtitles => tr("Subtitles"),
             Self::Languages => tr("Languages"),
             Self::Torrents => tr("Torrents"),
+            Self::Downloads => tr("Downloads"),
             Self::Network => tr("Network"),
             Self::Data => tr("Data"),
         }
@@ -779,6 +795,7 @@ impl Section {
             Self::Subtitles => icons::SUBTITLES,
             Self::Languages => "\u{e4a2}",
             Self::Torrents => "\u{e20c}",
+            Self::Downloads => "\u{e232}",
             Self::Network => "\u{e288}",
             Self::Data => "\u{e1de}",
         }

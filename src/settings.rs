@@ -211,6 +211,22 @@ pub const HISTORY_TITLE: Setting<Option<(String, Option<String>)>> = Setting::ne
 /// At `bitfield:<series key>`: episodes imported as watched from a local Stremio, until applied as local marks.
 pub const WATCHED_BITFIELD: Setting<Option<String>> = Setting::new("bitfield", || None, |s| Some(Some(s.into())), |v| v.clone().unwrap_or_default());
 
+/// At `auto_download:<series key>`: a series whose next episodes are downloaded; `None` when it is not turned on.
+pub const AUTO_DOWNLOAD: Setting<Option<AutoSeries>> = Setting::new("auto_download", || None, |s| serde_json::from_str(s).ok(), |v| serde_json::to_string(v).unwrap_or_default());
+/// Delete the files automatic downloads made once their episode was watched.
+pub const DELETE_WATCHED: Setting<bool> = flag("delete_watched_downloads", || false);
+
+/// How a series is downloaded automatically.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AutoSeries {
+    pub name: String,
+    /// Unwatched episodes to keep on disk.
+    pub keep: usize,
+    /// Ids of episodes whose download the user removed.
+    #[serde(default)]
+    pub skip: Vec<String>,
+}
+
 /// Settings an export carries. Not secrets (`stremio_auth`), local paths, or `external_player` (a command to run).
 pub const EXPORTED: [&str; 11] = [AUTOPLAY_NEXT.key, HWDEC.key, SUB_STYLE.key, SUB_FONT.key, SUB_OFF.key, SUB_SMART.key, TORRENT_CACHE.key, TORRENT_PROFILE.key, DEFAULT_SPEED.key, ALANG.key, SLANG.key];
 
