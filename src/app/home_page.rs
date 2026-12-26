@@ -230,6 +230,7 @@ impl App {
         let mut toggle: Option<(String, bool)> = None;
         let mut bulk: Option<(Vec<String>, bool)> = None;
         let mut save = None;
+        let mut queue = None;
         // Movies show their streams; a series shows them once an episode is picked.
         if let Some((_, streams, subs)) = &self.selected
             && let Some(key) = self.play_key()
@@ -313,7 +314,7 @@ impl App {
             for v in self.episodes.iter().filter(|v| v.season == self.season) {
                 let k = key::item(&meta.kind, &v.id);
                 let seen = self.watched_keys.contains(&k);
-                let r = episode_row(ui, v, seen, &today);
+                let r = episode_row(ui, v, seen, &today, EPISODE_BUTTON.x + SMALL_ROUND + 24.0);
                 if self.episode.as_ref() == Some(v) {
                     // Same inset and radius as the row's hover fill.
                     ui.painter().rect_stroke(r.rect.shrink(4.0), 8, (2.0, accent(ui.ctx())), egui::StrokeKind::Inside);
@@ -322,6 +323,9 @@ impl App {
                 let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
                 let label = if seen { tr("Mark unwatched") } else { tr("Mark watched") };
                 let mark = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, label)).inner;
+                let q = egui::Rect::from_min_size(b.min - vec2(SMALL_ROUND + 8.0, 0.0), vec2(SMALL_ROUND, b.height()));
+                let button = small_round_pill(ui, icons::QUEUE);
+                queue = ui.scope_builder(UiBuilder::new().max_rect(q), |ui| queue_menu(ui, button, &self.play_queue, || queued_title(meta, Some(v)))).inner.or(queue);
                 // The overlay moved the cursor to the button's bottom; put it back under the row.
                 ui.advance_cursor_after_rect(r.rect);
                 if mark.clicked() {
@@ -490,6 +494,9 @@ impl App {
                 Ok(()) => self.reload_history(),
                 Err(e) => report(&mut self.error, format!("removing from Continue Watching: {e:#}")),
             }
+        }
+        if let Some(change) = queue {
+            self.apply_queue_change(change);
         }
         if let Some((d, src, headers, hint)) = save {
             self.download_stream(&ctx, d, src, headers, hint);
@@ -666,6 +673,7 @@ impl App {
                         })),
                     }
                     self.list_menu(ui, meta);
+                    self.title_queue_menu(ui, meta);
                 });
                 ui.add_space(22.0);
                 ui.horizontal(|ui| {
@@ -706,7 +714,7 @@ impl App {
                     ui.add(egui::Label::new(ui.painter().layout_job(job)));
                 }
                 ui.add_space(18.0);
-                let row_w = split_button_width(ui, tr("Play")) + 2.0 * (10.0 + 47.0);
+                let row_w = split_button_width(ui, tr("Play")) + if meta.kind == "series" { 2.0 } else { 3.0 } * (10.0 + 47.0);
                 ui.allocate_ui_with_layout(vec2(row_w, 47.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
@@ -716,6 +724,7 @@ impl App {
                         self.toggle_saved(meta);
                     }
                     self.list_menu(ui, meta);
+                    self.title_queue_menu(ui, meta);
                 });
                 ui.add_space(18.0);
                 let line: Vec<&str> = std::iter::once(kind).chain(genres.iter().take(2).map(String::as_str)).collect();
@@ -744,6 +753,15 @@ impl App {
             if !detail {
                 *open = Some((meta.clone(), false));
             }
+        }
+    }
+
+    /// The banner's queue button. A series has none: its episodes are queued one by one.
+    fn title_queue_menu(&mut self, ui: &mut egui::Ui, meta: &MetaPreview) {
+        if meta.kind != "series"
+            && let Some(change) = queue_menu(ui, round_pill(icons::QUEUE), &self.play_queue, || queued_title(meta, None))
+        {
+            self.apply_queue_change(change);
         }
     }
 

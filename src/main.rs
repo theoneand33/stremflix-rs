@@ -17,6 +17,7 @@ use stremflix_rs::db::{Db, Download, List, Progress, SavedTitle, Watched};
 use stremflix_rs::download::{self, State};
 use stremflix_rs::library::{LibraryItem, is_media, scan};
 use eframe::glow;
+use stremflix_rs::play_queue::PlayQueue;
 use stremflix_rs::profile;
 use stremflix_rs::player::{self, AUTO_DEVICE, Asked, BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, ROTATIONS, SUB_FONTS, Tuning, chapter_skips, shader_path, GlProc, Player, ASPECTS, SPEEDS, VOLUME_MAX, SUB_COLORS, SUB_OUTLINES, ZOOM_RANGE, SubStyle, hwdec_value, valid_langs, zoom_value};
 use stremflix_rs::stremio_account::{Account, Synced};
@@ -26,7 +27,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
+use app::{account::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -118,6 +119,12 @@ enum Msg {
     PickFile(Request, Vec<MediaFile>),
     /// The episode the player's window goes on to, its streams and subtitles, the series' binge group, the sleep timer.
     NextStreams(Box<Origin>, Vec<Stream>, Subs, Option<String>, Option<Sleep>),
+    /// What was looked up for a queued title.
+    QueuedStreams(Box<QueuedStreams>),
+    /// The `nav` a queued title was asked at, through the main window, and why it can't play.
+    QueuedFailed(u64, String),
+    /// Keys of the queued files that are missing.
+    QueueFiles(std::collections::HashSet<String>),
     /// The episode with this key, which the player was going on to while the user browses, can't be opened.
     NextFailed(String, String),
     /// What to save, its magnet, the media files to choose from (none: save it as it is), and a file name for the extension.
@@ -173,6 +180,8 @@ enum Menu {
     Audio,
     Subtitles,
     Playback,
+    /// In the top bar, unlike the others.
+    Queue,
 }
 
 /// An update must keep the installed addon's id, or it would replace a different addon.
@@ -222,12 +231,12 @@ fn fmt_size(b: u64) -> String {
     if b >= 1_000_000_000 { format!("{:.2} GB", b as f64 / 1e9) } else { format!("{:.0} MB", b as f64 / 1e6) }
 }
 
-/// Episode row: number, title, release date.
-fn episode_row(ui: &mut egui::Ui, v: &Video, watched: bool, today: &str) -> egui::Response {
+/// Episode row: number, title, release date. `reserve`: as in `list_row`.
+fn episode_row(ui: &mut egui::Ui, v: &Video, watched: bool, today: &str, reserve: f32) -> egui::Response {
     let n = v.episode.unwrap_or(0) as usize;
     let head = v.title.clone().unwrap_or_else(|| trf!("Episode {n}", n));
     let date = episode_date(v.released.as_deref(), today);
-    list_row(ui, n, if watched { format!("{head}  {}", icons::CHECK) } else { head }, date, EPISODE_BUTTON.x + 12.0)
+    list_row(ui, n, if watched { format!("{head}  {}", icons::CHECK) } else { head }, date, reserve)
 }
 
 /// Size of the "Mark watched" pill overlaid on episode rows, left of the play circle.
@@ -351,6 +360,10 @@ struct Playing {
     zoom: i32,
     /// Screen/idle inhibit, attempted once per unpaused stretch (inner `None`: unavailable); embedded mpv can't do it itself.
     awake: Option<Option<keepawake::KeepAwake>>,
+    /// Leaves the queue once its file is open.
+    from_queue: bool,
+    /// The end of the file was already acted on; see `poll_player`.
+    ended: bool,
     /// Video track to restore once the window is shown again; video is off while hidden.
     hidden_vid: Option<String>,
     /// Paused by the pause-on-minimize setting, so only then resume on restore.
@@ -470,6 +483,9 @@ struct App {
     /// Finished downloads, newest first.
     downloads: Vec<Download>,
     queue: download::Queue,
+    /// What the user lined up to watch; `queue` is the downloads'.
+    play_queue: PlayQueue,
+    queue_files: QueueFiles,
     lib_sort: LibSort,
     lib_kind: LibKind,
     /// Title filter of the Library tab.
@@ -696,6 +712,8 @@ impl App {
             notice: None,
             downloads: db.downloads()?,
             queue,
+            play_queue: settings::PLAY_QUEUE.get(&db)?,
+            queue_files: QueueFiles::default(),
             lib_sort: LibSort::Added,
             lib_kind: LibKind::All,
             lib_query: String::new(),
@@ -886,7 +904,7 @@ impl App {
             Msg::Error(e) => {
                 self.opening = None;
                 report(&mut self.error, e);
-                self.end_page_handover();
+                self.drop_page_handover();
             }
             Msg::NextFailed(key, e) => {
                 if self.awaits(&key) {
@@ -1021,7 +1039,7 @@ impl App {
             Msg::Streams(meta, episode, streams, subs, autoplay, nav) => {
                 // Stale reply for a title the user has since left.
                 if nav != self.nav {
-                    self.end_page_handover();
+                    self.drop_page_handover();
                     return;
                 }
                 self.opening = None;
@@ -1062,6 +1080,13 @@ impl App {
             Msg::PlayFailed(r, e) => self.play_failed(ctx, r, e),
             Msg::OtherStreams(r, e, found) => self.other_streams(ctx, r, e, found),
             Msg::NextStreams(o, streams, subs, binge, sleep) => self.play_next_from(ctx, *o, streams, subs, binge, sleep),
+            Msg::QueuedStreams(q) => self.play_queued_from(ctx, *q),
+            Msg::QueuedFailed(nav, e) if nav == self.nav => {
+                self.end_lookup(nav);
+                self.handle(ctx, Msg::Error(e));
+            }
+            Msg::QueuedFailed(nav, _) => self.end_lookup(nav),
+            Msg::QueueFiles(missing) => self.queue_files.found(missing),
             // A failure stays `None`, so it isn't retried and play_next fetches as before.
             Msg::Preloaded(id, found) => {
                 if let (Some((want, slot)), Some(found)) = (&mut self.preload, found)
@@ -1347,7 +1372,7 @@ impl App {
             }
             Msg::Play(r, url, torrent) => {
                 if !self.wanted(&r) {
-                    self.end_page_handover();
+                    self.drop_page_handover();
                     // A torrent resolved after the user moved on, or left running by a failed stream: keep only what is playing.
                     if torrent.is_some() || !r.attempt.failed.is_empty() {
                         self.release_unused();
@@ -1417,9 +1442,10 @@ impl App {
                         } else {
                             (!stremflix_rs::addon::is_youtube(&url)).then(|| player::Thumbs::new(&url, &headers, demuxer, wake))
                         };
+                        let from_queue = self.play_queue.contains(&key);
                         let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
                         let flash = (!attempt.failed.is_empty()).then(|| (tr("Playing another stream").into(), ctx.input(|i| i.time) + 4.0));
-                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
@@ -2006,6 +2032,7 @@ mod mac_links {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stremflix_rs::play_queue::{Place, QueueItem, What};
 
     #[test]
     fn sizes_read_like_addon_labels() {
@@ -2561,7 +2588,7 @@ mod tests {
         let second = Origin { meta: MetaPreview { id: "s".into(), kind: "series".into(), name: "S".into(), ..Default::default() }, episode: Some(series[1].clone()), episodes: series, ..Default::default() };
         let one = Stream { url: Some("https://x.example/2".into()), ..Default::default() };
         let played = |app: &mut App| app.rx.try_iter().find_map(|m| if let Msg::Play(r, ..) = m { Some(r) } else { None });
-        app.handover = Some(Handover { key: second.key().0, on_page: false });
+        app.handover = Some(Handover { key: second.key().0, on_page: false, sleep: None, lookup: None });
         app.begin_nav();
         // Whatever goes wrong or needs a choice in the main window is about the browsed title.
         let movie = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
@@ -2584,6 +2611,196 @@ mod tests {
         assert!(!app.wanted(&r));
         app.play_next_from(&ctx, second, vec![one], vec![], None, None);
         assert!(played(&mut app).is_none());
+    }
+
+    /// Two episodes, a movie and a file in the queue, in that order.
+    fn queue_of_all_kinds(app: &mut App, dir: &std::path::Path) -> Vec<QueueItem> {
+        let file = dir.join("clip.mkv");
+        std::fs::write(&file, b"x").unwrap();
+        let series = MetaPreview { id: "s".into(), kind: "series".into(), name: "S".into(), ..Default::default() };
+        let v = |n: u32| Video { id: format!("s:1:{n}"), title: None, season: Some(1), episode: Some(n), released: None, thumbnail: None };
+        let movie = MetaPreview { id: "m".into(), kind: "movie".into(), name: "M".into(), ..Default::default() };
+        let items = vec![queued_title(&series, Some(&v(1))), queued_title(&series, Some(&v(2))), queued_title(&movie, None), queued_file(key::file(&file.to_string_lossy()), "clip", &file)];
+        for i in &items {
+            app.apply_queue_change(QueueChange::Add(i.clone(), Place::Last));
+        }
+        items
+    }
+
+    fn asked(app: &mut App) -> Option<Request> {
+        app.rx.try_iter().find_map(|m| if let Msg::Play(r, ..) = m { Some(r) } else { None })
+    }
+
+    /// The next message a queued title's lookup answers with.
+    fn looked_up(app: &mut App) -> Msg {
+        loop {
+            let m = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if matches!(m, Msg::QueuedStreams(_) | Msg::QueuedFailed(..) | Msg::NextFailed(..)) {
+                return m;
+            }
+        }
+    }
+
+    #[test]
+    fn the_queue_survives_a_restart_and_belongs_to_its_profile() {
+        let (dir, mut app) = test_app();
+        let items = queue_of_all_kinds(&mut app, dir.path());
+        app.queue_act(&Default::default(), QueueAct::Swap(items[1].key.clone(), items[2].key.clone()));
+        let want = [&items[0], &items[2], &items[1], &items[3]].map(|i| i.clone());
+        drop(app);
+        let app = App::new(dir.path().into(), vec![]).unwrap();
+        assert_eq!(app.play_queue.items(), want);
+        drop(app);
+        profile::switch(dir.path(), "Other").unwrap();
+        assert!(App::new(dir.path().into(), vec![]).unwrap().play_queue.items().is_empty());
+    }
+
+    #[test]
+    fn a_queued_item_stays_until_it_plays_and_a_missing_file_is_passed_over() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let items = queue_of_all_kinds(&mut app, dir.path());
+        app.queue_act(&ctx, QueueAct::Remove(items[0].key.clone()));
+        app.queue_act(&ctx, QueueAct::Remove(items[1].key.clone()));
+        // No addon has streams for the movie: its page opens, and it stays queued.
+        assert!(app.play_next_queued(&ctx));
+        let found = looked_up(&mut app);
+        app.handle(&ctx, found);
+        assert!(app.show_streams && asked(&mut app).is_none());
+        assert_eq!(app.selected.as_ref().map(|(m, ..)| m.id.as_str()), Some("m"));
+        assert!(app.play_queue.contains("movie:m"));
+        app.queue_act(&ctx, QueueAct::Remove("movie:m".into()));
+        assert!(app.play_next_queued(&ctx));
+        assert_eq!(asked(&mut app).map(|r| (r.key, r.source)), Some((items[3].key.clone(), dir.path().join("clip.mkv").to_string_lossy().into_owned())));
+        // A file that is gone is passed over, but stays listed: its drive may come back.
+        std::fs::remove_file(dir.path().join("clip.mkv")).unwrap();
+        app.queue_files = Default::default();
+        app.check_queue_files(&ctx);
+        let missing = loop {
+            if let m @ Msg::QueueFiles(_) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                break m;
+            }
+        };
+        app.handle(&ctx, missing);
+        assert!(!app.play_next_queued(&ctx) && app.play_queue.contains(&items[3].key));
+        app.queue_act(&ctx, QueueAct::Clear);
+        assert!(app.play_queue.items().is_empty() && settings::PLAY_QUEUE.get(&app.db).unwrap().items().is_empty());
+        assert!(!app.play_next_queued(&ctx), "nothing queued: the caller goes on as without a queue");
+    }
+
+    #[test]
+    fn a_queued_title_plays_its_saved_stream_then_the_binge_group_then_the_only_one() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let base = test_addon::spawn(test_addon::Config::default()).unwrap();
+        let url = format!("{base}/manifest.json");
+        let m = app.rt.block_on(app.client.fetch_manifest(&url)).unwrap();
+        app.addons = vec![(url, m)];
+        let meta = MetaPreview { id: test_addon::META_ID.into(), kind: "movie".into(), name: "Test Pattern".into(), ..Default::default() };
+        app.sleep = Some((Instant::now() + Duration::from_secs(600), 30));
+        let sleep = app.sleep;
+        app.queue_act(&ctx, QueueAct::Play(queued_title(&meta, None)));
+        let found = looked_up(&mut app);
+        app.handle(&ctx, found);
+        // hashed_subs asks the subtitle addon first.
+        let r = loop {
+            if let Msg::Play(r, ..) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                break r;
+            }
+        };
+        assert_eq!((r.source, r.sleep), (format!("{base}/media/{}", test_addon::VIDEO_FILE), sleep), "the only stream, and the sleep timer runs on");
+        // Browsing on drops the lookup.
+        app.queue_act(&ctx, QueueAct::Play(queued_title(&meta, None)));
+        let found = looked_up(&mut app);
+        app.close_details();
+        app.handle(&ctx, found);
+        assert!(app.selected.is_none() && app.handover.is_none());
+
+        let ep = queue_of_all_kinds(&mut app, dir.path()).remove(0);
+        let stream = |u: &str, g: Option<&str>| Stream { url: Some(u.into()), hints: stremflix_rs::addon::BehaviorHints { binge_group: g.map(String::from), ..Default::default() }, ..Default::default() };
+        let two = vec![stream("https://x.example/sd", Some("sd")), stream("https://x.example/hd", Some("hd"))];
+        settings::BINGE_GROUP.set_at(&app.db, "series:s", &Some("hd".into())).unwrap();
+        let mut play = |saved: Option<&str>, locked: &str| {
+            app.child_pin = locked.into();
+            let What::Title { meta, episode } = ep.what.clone() else { unreachable!() };
+            let nav = Some(app.begin_nav());
+            let origin = Origin { meta, episode, ..Default::default() };
+            app.play_queued_from(&ctx, QueuedStreams { origin, meta: None, streams: two.clone(), subs: vec![], saved: saved.map(String::from), sleep: None, nav });
+            asked(&mut app).map(|r| r.source)
+        };
+        assert_eq!(play(None, "").as_deref(), Some("https://x.example/hd"));
+        assert_eq!(play(Some("https://x.example/sd"), "").as_deref(), Some("https://x.example/sd"), "the one it was last played from");
+        assert_eq!(play(Some("https://x.example/old"), "").as_deref(), Some("https://x.example/hd"), "no longer offered, so perhaps expired");
+        settings::BINGE_GROUP.set_at(&app.db, "series:s", &None).unwrap();
+        let mut play = |locked: &str| {
+            app.child_pin = locked.into();
+            let What::Title { meta, episode } = ep.what.clone() else { unreachable!() };
+            let nav = Some(app.begin_nav());
+            let origin = Origin { meta, episode, ..Default::default() };
+            app.play_queued_from(&ctx, QueuedStreams { origin, meta: None, streams: two.clone(), subs: vec![], saved: Some("https://x.example/old".into()), sleep: None, nav });
+            asked(&mut app).map(|r| r.source)
+        };
+        assert_eq!(play("").as_deref(), Some("https://x.example/old"), "rather than ask");
+        assert_eq!(play("1234"), None, "a child-safe profile takes only what its addons offer");
+    }
+
+    #[test]
+    fn picking_another_queued_item_during_a_lookup_keeps_the_timer_and_outlives_the_first_reply() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let items = queue_of_all_kinds(&mut app, dir.path());
+        let sleep = Some((Instant::now() + Duration::from_secs(600), 30));
+        // As after a video ended.
+        app.handover = Some(Handover { key: "movie:before".into(), on_page: true, sleep, lookup: None });
+        app.queue_act(&ctx, QueueAct::Play(items[2].clone()));
+        let first = looked_up(&mut app);
+        // The same one again, then another.
+        for next in [&items[2], &items[3]] {
+            app.queue_act(&ctx, QueueAct::Play(next.clone()));
+            app.handle(&ctx, Msg::QueuedFailed(app.nav - 1, "boom".into()));
+            assert!(app.handover.as_ref().is_some_and(|h| h.key == next.key) && app.error.is_none());
+        }
+        // The first one's reply, and a stream of it that was already being opened.
+        let late = request(&items[2].key, "https://x.example/m", app.nav - 1);
+        for stale in [first, Msg::Play(late, "https://x.example/m".into(), None)] {
+            app.handle(&ctx, stale);
+            assert!(app.handover.as_ref().is_some_and(|h| h.key == items[3].key));
+        }
+        assert_eq!(asked(&mut app).map(|r| (r.key, r.sleep)), Some((items[3].key.clone(), sleep)));
+    }
+
+    #[test]
+    fn a_child_safe_profile_neither_shows_nor_clears_items_of_hidden_addons() {
+        let (dir, mut app) = test_app();
+        let items = queue_of_all_kinds(&mut app, dir.path());
+        assert_eq!(app.shown_queue().count(), 4);
+        app.child_pin = "1234".into();
+        assert_eq!(app.shown_queue().map(|i| &i.key).collect::<Vec<_>>(), [&items[3].key], "no addon it sees has the titles");
+        assert_eq!(app.next_queued(), Some(&items[3]));
+        app.queue_act(&Default::default(), QueueAct::Clear);
+        app.child_pin.clear();
+        assert_eq!(app.shown_queue().count(), 3, "they are back after unlocking");
+    }
+
+    #[test]
+    fn the_queue_list_reorders_removes_and_clears() {
+        let (dir, mut app) = test_app();
+        let items = queue_of_all_kinds(&mut app, dir.path());
+        let ctx = egui::Context::default();
+        let page = |app: &mut App, ui: &mut egui::Ui| {
+            let shown: Vec<_> = app.shown_queue().cloned().collect();
+            if let Some(act) = queue_list(ui, &shown, &app.queue_files, 400.0) {
+                app.queue_act(ui.ctx(), act);
+            }
+        };
+        let order = |app: &App| app.play_queue.items().iter().map(|i| items.iter().position(|x| x == i).unwrap()).collect::<Vec<_>>();
+        click_on(&mut app, &ctx, page, "Move clip up");
+        click_on(&mut app, &ctx, page, "Move S S1E1 down");
+        assert_eq!(order(&app), [1, 0, 3, 2]);
+        click_on(&mut app, &ctx, page, "Remove M from the queue");
+        assert_eq!(order(&app), [1, 0, 3]);
+        let seen = click_on(&mut app, &ctx, page, "Clear queue");
+        assert!(order(&app).is_empty() && !seen.contains_key("Clear queue"), "{seen:?}");
     }
 
     #[test]
@@ -2635,12 +2852,19 @@ mod tests {
             rt.block_on(engine.release_except(Some(id)));
             !engine.list().is_empty()
         };
-        app.handover = Some(Handover { key: "series:s:1:2".into(), on_page: false });
+        app.handover = Some(Handover { key: "series:s:1:2".into(), on_page: false, sleep: None, lookup: None });
         app.handle(&ctx, Msg::PickFile(request("movie:b", "magnet:b", app.nav), vec![(0, "b.mkv".into(), 1)]));
         app.clear_file_pick();
         assert!(there(), "still wanted by the next episode");
         app.handle(&ctx, Msg::NextFailed("series:s:1:2".into(), "boom".into()));
         assert!(!there(), "nothing is left to play it");
+        // The same through the main window's page.
+        rt.block_on(engine.stream_url(dir.path().join("a.torrent").to_str().unwrap(), false)).unwrap();
+        let id = engine.list()[0].id;
+        app.handover = Some(Handover { key: "movie:c".into(), on_page: true, sleep: None, lookup: None });
+        app.handle(&ctx, Msg::Error("boom".into()));
+        rt.block_on(engine.release_except(Some(id)));
+        assert!(engine.list().is_empty());
     }
 
     #[test]
@@ -2837,10 +3061,10 @@ mod tests {
             });
             out.textures_delta.clear();
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-            let mut spans: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label().zip(n.bounds())).filter(|(l, _)| ["Back to browse", "Home", "Discover", "Library", "Search", "Profile menu"].contains(l)).map(|(l, b)| (b.x0, b.x1, l)).collect();
+            let mut spans: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label().zip(n.bounds())).filter(|(l, _)| ["Back to browse", "Home", "Discover", "Library", "Search", "Queue", "Profile menu"].contains(l)).map(|(l, b)| (b.x0, b.x1, l)).collect();
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            assert_eq!(spans.len(), 6, "{spans:?}");
-            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0) && spans[5].1 <= width as f64, "{width}: {spans:?}");
+            assert_eq!(spans.len(), 7, "{spans:?}");
+            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0) && spans[6].1 <= width as f64, "{width}: {spans:?}");
         }
     }
 

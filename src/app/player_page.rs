@@ -1,6 +1,7 @@
 //! The player page: video, controls and menus, and the playback lifecycle around it.
 
 use crate::*;
+use stremflix_rs::play_queue::What;
 
 impl Playing {
     /// Spans the Skip button is for: from the addon, chapter names, then TheIntroDB.
@@ -66,7 +67,7 @@ impl App {
             Some(MediaAction::Cmd(args)) => p.command(self.cast.session.as_ref(), args),
             Some(MediaAction::Seek(to, relative)) => p.seek(self.cast.session.as_ref(), to, relative),
             Some(MediaAction::Next) => {
-                if self.playing_episode().is_some() {
+                if self.next_queued().is_some() || self.playing_episode().is_some() {
                     self.play_next(ctx);
                 }
                 return;
@@ -113,6 +114,12 @@ impl App {
             self.stop_player();
             return;
         }
+        // Only now: a stream that fails to open leaves its item queued.
+        if p.from_queue && p.player.ready() {
+            p.from_queue = false;
+            let key = p.key.clone();
+            self.change_queue(|q| q.remove(&key));
+        }
         self.poll_tv();
         let Some(p) = &mut self.player else { return };
         let mut frame = false;
@@ -148,9 +155,18 @@ impl App {
         let st = &p.player.state;
         self.timer_paused = timer_pause_step(self.timer_paused, st.paused);
         let went_back = st.pos < st.dur * 0.9;
-        if autoplay_due(self.autoplay_next, self.timer_paused, p.auto_pause, at_end(st.pos, st.dur, st.paused, st.eof)) && !p.looping()
-            && let Some(o) = self.playing_episode()
-        {
+        let ended = at_end(st.pos, st.dur, st.paused, st.eof);
+        // The queue goes first, also with autoplay off: the user built it.
+        let due = autoplay_due(true, self.timer_paused, p.auto_pause, ended) && !p.looping();
+        let next_due = self.autoplay_next && due;
+        // Once per end, or while the question is up: an item added to a video that ended earlier doesn't start by itself.
+        let queue_due = due && (!p.ended || self.attendance.asking);
+        p.ended = ended && (p.ended || due);
+        if queue_due && self.next_queued().is_some() {
+            if self.attendance.may_play_next(self.switches.still_watching) && self.play_next_queued(ctx) {
+                return;
+            }
+        } else if next_due && let Some(o) = self.playing_episode() {
             // After the last episode there is nothing to ask about.
             let ask = self.switches.still_watching && o.next_episode().is_some();
             if self.attendance.may_play_next(ask) {
@@ -191,6 +207,7 @@ impl App {
             (p.pos, p.dur) = (pos, dur);
             self.save_progress();
         }
+        self.check_queue_files(ctx);
         self.preload_next(ctx);
         // Asked once the duration is known: it selects the release and closes open-ended credits.
         if self.introdb
@@ -206,20 +223,35 @@ impl App {
         }
     }
 
-    /// Stop the playing episode and open the next one, autoplaying a stream from the same `bingeGroup`
-    /// (else the only stream, else the picker). Without a next episode, just stop.
-    pub(crate) fn play_next(&mut self, ctx: &egui::Context) {
+    /// Before the player is left for what comes next: note how far it got, and quiet the TV.
+    pub(crate) fn settle_for_next(&mut self) {
         let Some(p) = &mut self.player else { return };
         if let Some((pos, dur)) = p.player.position() {
             (p.pos, p.dur) = (pos, dur);
         }
-        // The TV would play on while the next episode's streams load.
+        // The TV would play on while the next streams load.
         if p.on_tv
             && !p.player.state.paused
             && let Err(e) = p.command(self.cast.session.as_ref(), &["set", "pause", "yes"])
         {
             report(&mut self.error, e);
         }
+    }
+
+    /// Go on to the next queued item; without one, stop the playing episode and open the next one, autoplaying a stream
+    /// from the same `bingeGroup` (else the only stream, else the picker). Without a next episode, just stop.
+    pub(crate) fn play_next(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.player else { return };
+        // Skipped while it was still opening, perhaps for good: it must not come back after the next one.
+        let skipped = p.from_queue.then(|| p.key.clone());
+        let queued = self.play_next_queued(ctx);
+        if let Some(key) = skipped {
+            self.change_queue(|q| q.remove(&key));
+        }
+        if queued {
+            return;
+        }
+        self.settle_for_next();
         let on_page = self.play_key().is_some_and(|(k, _)| self.player.as_ref().is_some_and(|p| p.key == k));
         let next = self.playing_episode().and_then(|o| Some(Origin { episode: Some(o.next_episode()?.clone()), stream: None, found: None, ..o.clone() }));
         let binge = next.as_ref().and_then(|o| self.saved_binge(&o.meta));
@@ -235,7 +267,7 @@ impl App {
         };
         let found = preload.filter(|(id, _)| o.episode.as_ref().is_some_and(|v| v.id == *id)).and_then(|(_, found)| found);
         let key = o.key().0;
-        self.handover = Some(Handover { key: key.clone(), on_page: !self.detached(ctx) });
+        self.handover = Some(Handover { key: key.clone(), on_page: !self.detached(ctx), sleep, lookup: None });
         if self.detached(ctx) {
             let fetch = self.fetch_streams(&o.meta.kind, o.episode.as_ref().map_or("", |v| &v.id));
             return self.spawn_or(ctx, |e| Msg::NextFailed(key, e), async move {
@@ -263,7 +295,7 @@ impl App {
     }
 
     /// Show the series of `o` in the main window, whatever it showed.
-    fn open_series_of(&mut self, o: &Origin) {
+    pub(crate) fn open_series_of(&mut self, o: &Origin) {
         (self.tab, self.search_page) = (Tab::Home, None);
         self.season = o.episode.as_ref().and_then(|v| v.season);
         self.episodes = o.episodes.clone();
@@ -283,20 +315,28 @@ impl App {
             return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None, attempt: Attempt::default() });
         }
         let nav = self.begin_nav();
-        self.handover = Some(Handover { key, on_page: true });
+        self.handover = Some(Handover { key, on_page: true, sleep, lookup: None });
         self.open_series_of(&o);
         self.show_main_for_player(ctx);
         self.handle(ctx, Msg::Streams(o.meta, o.episode, streams, subs, Autoplay::Next(binge, sleep), nav));
     }
 
-    /// Near the end of a series episode, fetch the next episode's streams so `play_next` needn't wait on addons.
+    /// Near the end, fetch the streams of the queued title or episode that comes next, so `play_next` needn't wait on addons.
     pub(crate) fn preload_next(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.player else { return };
-        if self.preload.is_some() || !self.autoplay_next || p.looping() || !preload_due(p.pos, p.dur) {
+        if self.preload.is_some() || p.looping() || !preload_due(p.pos, p.dur) {
             return;
         }
-        let Some((m, next)) = self.playing_episode().and_then(|o| Some((&o.meta, o.next_episode()?))) else { return };
-        let (fetch, id) = (self.fetch_streams(&m.kind, &next.id), next.id.clone());
+        let (kind, id) = match self.next_queued().map(|i| &i.what) {
+            Some(What::File { .. }) => return,
+            Some(What::Title { meta, episode }) => (&meta.kind, episode.as_ref().map_or(&meta.id, |v| &v.id)),
+            None if !self.autoplay_next => return,
+            None => match self.playing_episode().and_then(|o| Some((&o.meta.kind, &o.next_episode()?.id))) {
+                Some(next) => next,
+                None => return,
+            },
+        };
+        let (fetch, id) = (self.fetch_streams(kind, id), id.clone());
         self.preload = Some((id.clone(), None));
         self.spawn(ctx, async move { Ok(Msg::Preloaded(id, fetch.await.ok())) });
     }
@@ -308,27 +348,43 @@ impl App {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
         let mut next = false;
-        // Up-next card: series name, episode label, and its still (else the series background, else poster).
+        // Up-next card: heading, series name, episode label, and its still (else the series background, else poster).
+        // A queued item has its title for a label.
         let mut want = Vec::new();
-        let up_next = self.playing_episode()
-            .and_then(|o| Some((o, o.next_episode()?)))
-            .map(|(o, v)| {
+        let still = |v: &Video, key: &str| v.thumbnail.clone().filter(|_| !self.switches.hide_spoilers || self.watched_keys.contains(key));
+        let queued = self.next_queued().map(|i| {
+            let art = match &i.what {
+                What::Title { meta, episode } => [episode.as_ref().and_then(|v| still(v, &i.key)), meta.background.clone(), meta.poster.clone()],
+                What::File { .. } => [None, None, None],
+            };
+            (tr("Next in queue"), String::new(), i.title.clone(), art)
+        });
+        let next_label = if queued.is_some() { tr("Next in queue") } else { tr("Next episode") };
+        let up_next = queued
+            .or_else(|| {
+                let o = self.playing_episode()?;
+                let v = o.next_episode()?;
                 let m = &o.meta;
                 let title = v.title.clone().unwrap_or_else(|| trf!("Episode {n}", n = v.episode.unwrap_or(0)));
                 let label = match (v.season, v.episode) {
                     (Some(s), Some(e)) => format!("{title} (S{s}E{e})"),
                     _ => title,
                 };
+                Some((tr("Next on "), m.name.clone(), label, [still(v, &key::item(&m.kind, &v.id)), o.background.clone(), m.poster.clone()]))
+            })
+            .map(|(heading, series, label, art)| {
                 // First source whose fetch hasn't failed.
                 let failed = |u: &String| self.posters.get(u).is_some_and(|p| p.failed);
-                let still = v.thumbnail.clone().filter(|_| !self.switches.hide_spoilers || self.watched_keys.contains(&key::item(&m.kind, &v.id)));
-                let url = [still, o.background.clone(), m.poster.clone()].into_iter().flatten().find(|u| !failed(u));
-                (m.name.clone(), label, self.image(&url, &mut want))
+                let url = art.into_iter().flatten().find(|u| !failed(u));
+                (heading, series, label, self.image(&url, &mut want))
             });
         for u in want {
             self.fetch_poster(&ctx, u);
         }
         let has_next = up_next.is_some();
+        let (queue_len, queue_open) = (self.shown_queue().count(), self.player.as_ref().is_some_and(|p| p.menu == Some(Menu::Queue)));
+        let queue: Vec<_> = if queue_open { self.shown_queue().cloned().collect() } else { vec![] };
+        let mut queue_act = None;
         let Some(p) = &mut self.player else { return };
         let tv = self.cast.session.as_ref();
         let now = ctx.input(|i| i.time);
@@ -525,7 +581,7 @@ impl App {
             back |= icon(ui, "back", rect.min + vec2(44.0, 46.0), icons::CARET_LEFT, tr("Back to browse"), false).clicked();
             // Truncated with an ellipsis so a long title stops short of the buttons.
             let mut job = egui::text::LayoutJob::simple_singleline(p.title.clone(), egui::FontId::proportional(17.0), white);
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 224.0).max(0.0));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 82.0 - 288.0).max(0.0));
             let title = paint.layout_job(job);
             paint.galley(rect.min + vec2(82.0, 46.0 - title.size().y / 2.0), title, white);
             if icon(ui, "shortcuts", pos2(rect.right() - 180.0, rect.top() + 46.0), icons::QUESTION, tr("Keyboard shortcuts"), false).on_hover_text(tr("Keyboard shortcuts")).clicked() {
@@ -533,6 +589,23 @@ impl App {
             }
             // Without windows of its own (egui's tests) there is no mini player.
             mini = !ctx.embed_viewports() && icon(ui, "mini", pos2(rect.right() - 116.0, rect.top() + 46.0), icons::PICTURE_IN_PICTURE, tr("Mini player"), false).clicked();
+            let queue_at = pos2(rect.right() - 244.0, rect.top() + 46.0);
+            if icon(ui, "queue", queue_at, icons::QUEUE, tr("Queue"), queue_open).clicked() {
+                p.menu = if queue_open { None } else { Some(Menu::Queue) };
+            }
+            count_badge(ui, queue_at + vec2(15.0, -13.0), queue_len, a);
+            if queue_open {
+                egui::Area::new(ui.scope_id().with("queue menu")).order(egui::Order::Foreground).pivot(egui::Align2::RIGHT_TOP).fixed_pos(pos2(rect.right() - 24.0, rect.top() + 84.0)).show(&ctx, |ui| {
+                    egui::Frame::new().fill(surface(245)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(12).inner_margin(egui::Margin::symmetric(12, 14)).show(ui, |ui| {
+                        ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
+                        ui.set_width((rect.width() - 72.0).min(400.0));
+                        ui.label(RichText::new(tr("Queue")).size(18.0).family(bold()).color(Color32::WHITE));
+                        ui.add_space(6.0);
+                        // Clear of the seek bar, and of the up-next card in a tall window.
+                        queue_act = queue_list(ui, &queue, &self.queue_files, (rect.height() - 330.0).clamp(80.0, 400.0));
+                    });
+                });
+            }
             toggle_fs |= icon(ui, "full screen", pos2(rect.right() - 52.0, rect.top() + 46.0), if fs { icons::ARROWS_IN } else { icons::ARROWS_OUT }, if fs { tr("Exit full screen") } else { tr("Full screen") }, false).clicked();
 
             // Seek bar between elapsed and total time: thin track, purple progress and knob; drag or click to seek.
@@ -636,7 +709,7 @@ impl App {
             if icon(ui, "pause", pos2(x(0.0), y), if st.paused { icons::PLAY } else { icons::PAUSE }, if st.paused { tr("Play") } else { tr("Pause") }, false).clicked() {
                 cmd(&["cycle", "pause"]);
             }
-            next = has_next && icon(ui, "next", pos2(x(1.0), y), icons::SKIP_FORWARD, tr("Next episode"), false).clicked();
+            next = has_next && icon(ui, "next", pos2(x(1.0), y), icons::SKIP_FORWARD, next_label, false).clicked();
             let mut slot = if has_next { 2.0 } else { 1.0 };
             if !st.chapters.is_empty() && chapter_room(slot, rect.width()) {
                 for (id, glyph, label, dir) in [("previous chapter", icons::CARET_LINE_LEFT, tr("Previous chapter"), -1), ("next chapter", icons::CARET_LINE_RIGHT, tr("Next chapter"), 1)] {
@@ -1066,7 +1139,7 @@ impl App {
         }
         let mut card_shown = false;
         // Up next: in an episode's last 30 s, a card slides in from the right to play the next one.
-        if let Some((series, label, img)) = up_next {
+        if let Some((heading, series, label, img)) = up_next {
             // Needs a duration over 60 s so a short or still-loading stream doesn't show the card at once.
             let open = !p.next_dismissed && !self.attendance.asking && !p.looping() && rect.width() >= 362.0 && st.dur > 60.0 && st.dur - st.pos <= 30.0;
             let t = ctx.animate_bool_with_time(ui.scope_id().with("up_next"), open, 0.4);
@@ -1096,7 +1169,7 @@ impl App {
                     job.wrap = egui::text::TextWrapping::truncate_at_width(w);
                     paint.galley(pos2(x, y), paint.layout_job(job), Color32::WHITE);
                 };
-                line(&[(tr("Next on "), bold(), Color32::WHITE), (&series, bold(), Color32::from_gray(170))], 17.0, card.top() + 24.0);
+                line(&[(heading, bold(), Color32::WHITE), (&series, bold(), Color32::from_gray(170))], 17.0, card.top() + 24.0);
                 line(&[(&label, egui::FontFamily::Proportional, Color32::from_gray(225))], 16.0, card.top() + 58.0);
                 // Buttons: Dismiss (text) and Watch now (outlined pill), bottom-right.
                 let by = card.bottom() - 42.0;
@@ -1123,7 +1196,7 @@ impl App {
             }
         }
         // Skip button while the playhead is in an addon-marked, chapter-named or TheIntroDB intro/recap/credits span.
-        // Credits of a series episode with a next one get a Next episode button instead, hidden while the up-next card shows, after it's dismissed, or while looping.
+        // Credits with something queued, or of an episode with a next one, get a button for that instead, hidden while the up-next card shows, after it's dismissed, or while looping.
         if p.skip_done.is_some_and(|e| st.pos >= e) {
             p.skip_done = None;
         }
@@ -1132,7 +1205,7 @@ impl App {
             && rect.width() >= 250.0
         {
             let to_next = has_next && sk.kind == SkipKind::Credits;
-            let label = if to_next { tr("Next episode") } else { tr(sk.kind.label()) };
+            let label = if to_next { next_label } else { tr(sk.kind.label()) };
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - 50.0), vec2(200.0, 50.0));
             let paint = ui.painter().clone();
             let (resp, highlight) = player_button(ui, r, "skip", label);
@@ -1288,6 +1361,9 @@ impl App {
         } else {
             if let Some(q) = quick {
                 self.quick(&ctx, q);
+            }
+            if let Some(act) = queue_act {
+                self.queue_act(&ctx, act);
             }
             self.ask_still_watching(ui, rect);
         }

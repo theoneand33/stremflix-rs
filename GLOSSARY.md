@@ -11,6 +11,7 @@ Terms the code and its modules are named after.
 - **Catalog row**: one horizontal row of a catalog on Home or the search page.
 - **Paging**: loading a catalog's items a page at a time through the `skip` extra (`catalog::Paged`).
 - **Download queue**: unfinished downloads, oldest first, at most two transferring (`download::Queue`). A *transfer* is one run of a job; a stopped run's late events are dropped.
+- **Play queue**: the movies, episodes and files the user lined up to watch (`play_queue::PlayQueue`), not to be confused with the download queue.
 - **Release (torrents)**: stopping every torrent but the playing one, so none keeps downloading or seeding. It runs in the background, and the engine runs it before any stream asked after it.
 - **Child-safe profile**: a profile locked with a PIN. It hides the Addons page, most settings and addons flagged adult.
 - **Video surface**: the framebuffer libmpv renders into, shown as an egui texture.

@@ -379,7 +379,7 @@ impl App {
             None => download::Step::default(),
         };
         self.apply_downloads(&ctx, step);
-        let (mut play, mut delete) = (None, None);
+        let (mut play, mut delete, mut queue) = (None, None, None);
         for d in &self.downloads {
             ui.horizontal(|ui| {
                 // Stale if the file was removed outside the app; Delete still clears the row.
@@ -387,6 +387,10 @@ impl App {
                 let btn = ui.add_enabled_ui(on_disk, |ui| primary_button(ui, &trf!("Play {title}", title = d.title))).inner;
                 if btn.on_disabled_hover_text(tr("File is missing")).clicked() {
                     play = Some(d.clone());
+                }
+                if on_disk {
+                    let button = small_round_pill(ui, icons::QUEUE);
+                    queue = queue_menu(ui, button, &self.play_queue, || queued_file(d.key(), &d.title, &d.path)).or(queue.take());
                 }
                 if self.confirm_delete_dl.as_ref() == Some(&d.path) {
                     field_label(ui, tr("Delete file?"));
@@ -454,8 +458,13 @@ impl App {
                 if primary_button(ui, &trf!("Play {title}", title = it.title)).clicked() {
                     play = Some(it.clone());
                 }
+                let button = small_round_pill(ui, icons::QUEUE);
+                queue = queue_menu(ui, button, &self.play_queue, || queued_file(key::file(&it.path.to_string_lossy()), &it.title, &it.path)).or(queue.take());
                 ui.add(egui::Label::new(it.path.display().to_string()).truncate());
             });
+        }
+        if let Some(change) = queue {
+            self.apply_queue_change(change);
         }
         if let Some(it) = play {
             let p = it.path.to_string_lossy().into_owned();

@@ -175,8 +175,18 @@ impl App {
 
     /// The main window's page failed or was left: that ends a handover through it, not one the user browses beside.
     pub(crate) fn end_page_handover(&mut self) {
-        if self.handover.as_ref().is_none_or(|h| h.on_page) {
+        // Nor one whose own lookup still runs: what failed is something asked before it.
+        if self.handover.as_ref().is_none_or(|h| h.on_page && h.lookup != Some(self.nav)) {
             self.end_handover();
+        }
+    }
+
+    /// [`end_page_handover`](Self::end_page_handover) when nothing plays instead: the torrent kept for what was next stops too.
+    pub(crate) fn drop_page_handover(&mut self) {
+        let waiting = self.handover.is_some();
+        self.end_page_handover();
+        if waiting {
+            self.release_unused();
         }
     }
 

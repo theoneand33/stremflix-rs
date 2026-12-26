@@ -113,6 +113,7 @@ pub mod icons {
     pub const CARET_LEFT: &str = "\u{E138}";
     pub const CARET_LINE_LEFT: &str = "\u{E132}";
     pub const CARET_LINE_RIGHT: &str = "\u{E130}";
+    pub const CARET_UP: &str = "\u{E13C}";
     pub const CHECK: &str = "\u{E182}";
     pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
     pub const PAUSE: &str = "\u{E39E}";
@@ -122,6 +123,7 @@ pub mod icons {
     pub const LIST_PLUS: &str = "\u{E2F8}";
     pub const PUZZLE_PIECE: &str = "\u{E596}";
     pub const QUESTION: &str = "\u{E3E8}";
+    pub const QUEUE: &str = "\u{E6AC}";
     pub const SHUFFLE: &str = "\u{E422}";
     pub const STAR: &str = "\u{E46A}";
     pub const SKIP_FORWARD: &str = "\u{E5A6}";
@@ -696,6 +698,38 @@ pub fn island_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Respon
     focus_ring(ui, &r, 21);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::new(17.0, phosphor()), Color32::from_rgb(250, 250, 249));
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
+}
+
+/// Frameless square icon button of a compact row.
+pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
+    let r = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(vec2(30.0, 30.0), Sense::click())).inner;
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if r.hovered() {
+        ui.painter().rect_filled(r.rect, 6, tint(ui, 20));
+    }
+    focus_ring(ui, &r, 6);
+    let color = ui.visuals().text_color().gamma_multiply(if enabled { 1.0 } else { 0.3 });
+    ui.painter().text(r.rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::new(16.0, phosphor()), color);
+    if enabled { r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label) } else { r }
+}
+
+/// Small icon pill in a row of `small_button`s, to build a menu button from.
+pub fn small_round_pill<'a>(ui: &egui::Ui, icon: &str) -> egui::Button<'a> {
+    let (fill, fg) = if ui.visuals().dark_mode { (DARK_BUTTON[0], WARM_WHITE) } else { (tint(ui, 34), ui.visuals().strong_text_color()) };
+    egui::Button::new(RichText::new(icon).size(16.0).family(phosphor()).color(fg)).min_size(vec2(SMALL_ROUND, 32.0)).corner_radius(16).fill(fill)
+}
+/// Width of a [`small_round_pill`]: the icon in egui's button padding.
+pub const SMALL_ROUND: f32 = 44.0;
+
+/// Accent-colored count over the corner of an icon button, at opacity `a`; nothing at 0.
+pub fn count_badge(ui: &egui::Ui, center: egui::Pos2, n: usize, a: f32) {
+    if n > 0 {
+        let text = if n > 99 { "99+".into() } else { n.to_string() };
+        let g = ui.painter().layout_no_wrap(text, egui::FontId::new(10.5, bold()), Color32::WHITE.gamma_multiply(a));
+        let r = egui::Rect::from_center_size(center, vec2((g.size().x + 9.0).max(17.0), 17.0));
+        ui.painter().rect_filled(r, 9, accent(ui.ctx()).gamma_multiply(a));
+        ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+    }
 }
 
 /// Round avatar with the profile's initial, ringed like the header's profile button.

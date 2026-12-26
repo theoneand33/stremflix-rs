@@ -17,6 +17,7 @@ pub(crate) mod playback;
 pub(crate) mod player_page;
 pub(crate) mod player_window;
 pub(crate) mod posters;
+pub(crate) mod queue_page;
 pub(crate) mod request;
 pub(crate) mod saved;
 pub(crate) mod settings_page;

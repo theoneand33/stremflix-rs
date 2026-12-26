@@ -50,7 +50,7 @@ impl App {
         let attempt = Attempt { reached: Some(p.pos), duration: p.dur, skipped: p.auto_skipped.clone(), ..p.attempt.clone() };
         let mut r = Request { key: p.key.clone(), title: p.title.clone(), source: p.source.clone(), subs: vec![], sleep: self.sleep, origin: p.origin.clone(), nav: None, attempt };
         // Like on the way to the next episode, the TV and the player's window wait for what plays next.
-        self.handover = Some(Handover { key: r.key.clone(), on_page });
+        self.handover = Some(Handover { key: r.key.clone(), on_page, sleep: r.sleep, lookup: None });
         self.end_playback();
         r.nav = on_page.then(|| self.begin_nav());
         self.stream_failed(ctx, r, error);
@@ -158,7 +158,7 @@ impl App {
         r.sleep = r.sleep.filter(|(t, _)| Instant::now() < *t);
         if let Some(tv) = f.tv.filter(|_| self.player.is_none()) {
             self.cast_to(ctx, tv);
-            self.handover = Some(Handover { key: r.key.clone(), on_page: true });
+            self.handover = Some(Handover { key: r.key.clone(), on_page: true, sleep: r.sleep, lookup: None });
         }
         self.next_stream(ctx, r, f.error);
     }
@@ -356,7 +356,7 @@ mod tests {
         let ctx = egui::Context::default();
         let tv = cast::Device { id: "x".into(), name: "x".into(), addr: ([127, 0, 0, 1], 9).into(), kind: cast::Kind::Chromecast };
         app.cast_to(&ctx, tv.clone());
-        app.handover = Some(Handover { key: KEY.into(), on_page: true });
+        app.handover = Some(Handover { key: KEY.into(), on_page: true, sleep: None, lookup: None });
         let r = request(&app, KEY, &url(1), Some(vec![stream(1, None), stream(2, None)]));
         app.play_failed(&ctx, r, "boom".into());
         assert!(app.cast.session.is_some());

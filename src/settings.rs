@@ -3,6 +3,7 @@
 
 use crate::db::Db;
 use crate::i18n::LANGUAGES;
+use crate::play_queue::PlayQueue;
 use crate::player::{BOOSTS, BUFFER_SIZES, PASSTHROUGHS, Delays, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX, valid_font};
 use crate::torrent::Profile;
 use anyhow::Result;
@@ -137,6 +138,8 @@ pub const CHAPTER_MARKS: Setting<bool> = flag("chapter_marks", || false);
 pub const HIDE_SPOILERS: Setting<bool> = flag("hide_spoilers", || false);
 /// Go on to the title's next stream when one fails.
 pub const AUTO_NEXT_STREAM: Setting<bool> = flag("auto_next_stream", || false);
+/// Not in [`EXPORTED`]: it can hold local paths.
+pub const PLAY_QUEUE: Setting<PlayQueue> = Setting::new("play_queue", PlayQueue::default, PlayQueue::decode, PlayQueue::encode);
 pub const INTRODB: Setting<bool> = flag("introdb", || true);
 pub const NOTIFY_EPS: Setting<bool> = flag("notify_eps", || true);
 pub const TRAY_ON_CLOSE: Setting<bool> = flag("tray_on_close", || false);
