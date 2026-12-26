@@ -274,8 +274,8 @@ struct Playing {
     player: Player,
     delays: player::Delays,
     panel: PanelState,
-    /// Ends of the spans skipped without the button.
-    auto_skipped: Vec<f64>,
+    /// Spans skipped without the button.
+    auto_skipped: Vec<Skip>,
     /// Captured at launch so browsing another title cannot change what comes next.
     next: Option<(String, Progress)>,
     /// `None` for what has no page: files, magnets, trailers.

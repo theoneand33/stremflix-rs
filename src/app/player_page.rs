@@ -159,7 +159,7 @@ impl App {
             && let Some((pos, dur)) = p.player.position()
             && let Some(sk) = auto_skip(p.skip_spans(), pos, dur, &p.auto_skipped)
         {
-            p.auto_skipped.push(sk.end);
+            p.auto_skipped.push(sk);
             p.skip_done = Some(sk.end);
             p.flash = Some((if sk.kind == SkipKind::Recap { tr("Recap skipped") } else { tr("Intro skipped") }.into(), ctx.input(|i| i.time) + 2.0));
             if let Err(e) = p.seek(self.cast.session.as_ref(), sk.end, false) {

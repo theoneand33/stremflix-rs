@@ -240,10 +240,15 @@ pub(crate) fn chapter_room(slots: f32, width: f32) -> bool {
     left + 60.0 <= width - 244.0 - 28.0 - 12.0
 }
 
-/// The intro or recap to skip by itself at `pos`. Each only once (`done` holds the ends): whoever goes back into one wants to see it.
+/// The intro or recap to skip by itself at `pos`. Nothing inside one already skipped (`done`): whoever goes back into it
+/// wants to see it. Two sources can give one intro with different times, so it is the position that counts, not the span.
 /// One that lasts to the end of the video is left alone, or it would count as watched.
-pub(crate) fn auto_skip(mut spans: impl Iterator<Item = Skip>, pos: f64, dur: f64, done: &[f64]) -> Option<Skip> {
-    spans.find(|s| matches!(s.kind, SkipKind::Intro | SkipKind::Recap) && s.start <= pos && pos < s.end && s.end < dur - 1.0 && !done.contains(&s.end))
+pub(crate) fn auto_skip(mut spans: impl Iterator<Item = Skip>, pos: f64, dur: f64, done: &[Skip]) -> Option<Skip> {
+    let inside = |s: &Skip| s.start <= pos && pos < s.end;
+    if done.iter().any(inside) {
+        return None;
+    }
+    spans.find(|s| matches!(s.kind, SkipKind::Intro | SkipKind::Recap) && inside(s) && s.end < dur - 1.0)
 }
 
 /// A subtitle file's path as typed (or pasted with quotes), checked. Absolute: a relative one would depend on the working directory.
@@ -345,9 +350,13 @@ mod tests {
     fn intros_and_recaps_skip_once() {
         let s = |kind, start, end| Skip { kind, start, end };
         let spans = [s(SkipKind::Recap, 0.0, 30.0), s(SkipKind::Intro, 30.0, 90.0), s(SkipKind::Credits, 900.0, 990.0)];
-        let at = |pos, done: &[f64]| auto_skip(spans.iter().copied(), pos, 1000.0, done).map(|s| s.end);
-        assert_eq!((at(5.0, &[]), at(30.0, &[30.0])), (Some(30.0), Some(90.0)));
-        assert_eq!(at(40.0, &[30.0, 90.0]), None, "gone back into it");
+        let [recap, intro, _] = spans;
+        let at = |pos, done: &[Skip]| auto_skip(spans.iter().copied(), pos, 1000.0, done).map(|s| s.end);
+        assert_eq!((at(5.0, &[]), at(30.0, &[recap])), (Some(30.0), Some(90.0)));
+        assert_eq!(at(40.0, &[recap, intro]), None, "gone back into it");
+        let other = |pos, done: &[Skip]| auto_skip([intro, s(SkipKind::Intro, 32.0, 95.0)].into_iter(), pos, 1000.0, done).map(|s| s.end);
+        assert_eq!(other(40.0, &[intro]), None, "nor by another source's times for it");
+        assert_eq!(other(90.0, &[intro]), Some(95.0), "the rest of a longer one still goes");
         assert_eq!((at(100.0, &[]), at(950.0, &[])), (None, None), "credits keep their button");
         assert_eq!(auto_skip([s(SkipKind::Intro, 0.0, 1000.0)].into_iter(), 5.0, 1000.0, &[]), None, "the whole video");
     }
