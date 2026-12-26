@@ -55,7 +55,7 @@ cargo test
 
 Addons lists installed addons in priority order; Up/Down reorder them, and the stream list and Home rows follow. The All/Movies/Shows switch orders metadata, streams, and subtitles per type; catalog rows and search keep the global order. Each addon shows whether it is reachable, timed out, or unreachable. Details shows an addon's id, types, resources, and catalogs. Streams are grouped by addon. `externalUrl` streams open in the browser; `ytId` streams play through yt-dlp, as do the trailer buttons on a title's detail page (from `trailerStreams` or legacy `trailers`).
 
-The header holds the Home, Discover and Library tabs; Addons and Settings are in the profile menu (the round avatar at the right). Settings → Customize navigation hides Discover, Library, or the Library page's Calendar. The search button, `/` or Ctrl+F opens the search palette, which lists recent searches; press Enter there to open a results page with one row for each catalog that supports the `search` extra. Rows fill in as addons reply. Esc closes the palette; Esc or the mouse's back button leaves a title or results page. Errors and notices show as cards in the bottom-right corner (top right, under the top bar, during playback).
+The header holds the Home, Discover and Library tabs; Addons and Settings are in the profile menu (the round avatar at the right). Settings → Appearance → Customize navigation hides Discover, Library, or the Library page's Calendar. The search button, `/` or Ctrl+F opens the search palette, which lists recent searches; press Enter there to open a results page with one row for each catalog that supports the `search` extra. Rows fill in as addons reply. Esc closes the palette; Esc or the mouse's back button leaves a title or results page. Errors and notices show as cards in the bottom-right corner (top right, under the top bar, during playback).
 
 ### Library and Home rows
 
@@ -135,11 +135,13 @@ Scheme registration: the Linux AppImage declares it (installed by AppImageLaunch
 
 ### Settings and recovery
 
+Choose a section in the Settings sidebar. In narrow windows, the sections appear across the top. Appearance includes theme previews, accent colors, and UI scale. Subtitles has its own section for styling and defaults.
+
 Settings → Profile creates and picks household profiles; the choice takes effect at the next launch. Each profile has its own addons, library, progress, settings, and downloads, in `<data>/profiles/<name>` (the Default profile is the data folder itself). A child-safe PIN locks the current profile: the Addons page, every other setting, and addons whose manifest flags them `adult` are hidden (addons installed by an older version are checked again on locking and stay hidden if that fetch fails), no addon can be added, and the profile can't be switched until the PIN is entered in Settings. The lock doesn't rate titles (addons don't supply ratings), reads the `adult` flag from the manifest as last installed or updated (an addon that adds the flag later stays visible until it is updated), doesn't hide titles already in that profile's library or history (lock a profile made for the child, not one you watched in), doesn't block magnets or local files, doesn't limit PIN guesses (pick a long PIN), and doesn't stop someone who can edit the data folder.
 
 Settings → Appearance → Language sets the language of the app: English, Deutsch, Español, Français or Português (Brasil). By default it follows the system. Technical error messages stay English.
 
-The app reopens on the tab you last used. Settings sets the HTTP User-Agent. If the last run did not exit cleanly, the next launch shows a notice. Startup also checks the database and reports corruption; neither blocks startup.
+The app reopens on the tab you last used. Settings → Network lets you set the HTTP User-Agent and proxy. If the last run did not exit cleanly, the next launch shows a notice. Startup also checks the database and reports corruption; neither blocks startup.
 
 ### Import from Stremio
 
@@ -155,7 +157,7 @@ Only the Linux Flatpak (Stremio 5) is tested against a real install; fixtures co
 
 ### Stremio account
 
-Settings → Stremio account signs in to api.strem.io and keeps addons, library (saved titles), watched marks and resume points in sync with it, like Stremio's own apps. A sync uploads what changed here, then downloads the rest. It runs at startup, a few seconds after a change, every 5 minutes while playing and when playback ends, before quitting, and with Sync now.
+Settings → Profile → Stremio account signs in to api.strem.io and keeps addons, library (saved titles), watched marks and resume points in sync with it, like Stremio's own apps. A sync uploads what changed here, then downloads the rest. It runs at startup, a few seconds after a change, every 5 minutes while playing and when playback ends, before quitting, and with Sync now.
 
 Where both sides changed the same title, the newer change wins, including removals. Addons added or removed on either side are added or removed on the other, in the order changed last; Stremio's protected addons can be removed here but stay on the account. Signing in merges both sides: what you removed here before that stays hidden here and is not removed from the account.
 

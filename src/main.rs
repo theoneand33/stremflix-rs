@@ -2702,15 +2702,28 @@ mod tests {
         install_fonts(&ctx);
         // The smallest window less the page margins.
         let width = 560.0 - 2.0 * f32::from(PAGE_X);
-        let pages: [(&str, fn(&mut App, &mut egui::Ui)); 3] = [("settings", |a, ui| a.ui_settings(ui)), ("library", |a, ui| a.ui_library(ui)), ("addons", |a, ui| a.ui_addons(ui))];
-        for (name, page) in pages {
+        let check = |app: &mut App, name: &str, page: fn(&mut App, &mut egui::Ui), width: f32| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 4000.0))), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| page(&mut app, ui));
+            let mut out = ctx.run_ui(input, |ui| page(app, ui));
             out.textures_delta.clear();
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
             use egui::accesskit::Role;
             let cut: Vec<_> = nodes.iter().filter(|(_, n)| !matches!(n.role(), Role::Label | Role::Window | Role::GenericContainer | Role::TextRun)).filter_map(|(_, n)| Some((n.role(), n.label().map(str::to_owned), n.bounds()?.x1))).filter(|(.., x1)| *x1 > width as f64 + 0.5).collect();
-            assert!(cut.is_empty(), "{name}: {cut:?}");
+            assert!(cut.is_empty(), "{name} at {width}: {cut:?}");
+        };
+        check(&mut app, "library", App::ui_library, width);
+        check(&mut app, "addons", App::ui_addons, width);
+        // Exercise both the compact navigation and the minimum sidebar width.
+        for (section, control) in [
+            ("Appearance", "UI scale"), ("Profile", "Email"), ("Customize Home", "Cancel"),
+            ("Player", "External player"), ("Subtitles", "Subtitle size"), ("Languages", "Audio"),
+            ("Torrents", "Cache size"), ("Network", "Address"), ("Data", "Import file"),
+        ] {
+            let shown = click_on(&mut app, &ctx, App::ui_settings, section);
+            assert!(shown.contains_key(control), "{section} should show {control}");
+            for w in [width, 800.0] {
+                check(&mut app, section, App::ui_settings, w);
+            }
         }
     }
 
