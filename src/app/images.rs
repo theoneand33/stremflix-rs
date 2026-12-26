@@ -15,7 +15,7 @@ impl App {
         self.posters.insert(key.clone(), Poster { tex, failed: false, bytes, loading: true, asked: ppp, used: Cell::new(self.poster_frame) });
         let (client, slots, disk) = (self.client.clone(), self.poster_slots.clone(), self.images.clone());
         let px = |side: f32| (side * GROW * ppp).ceil() as u32;
-        let target = key.starts_with(CARD_KEY).then(|| [px(CARD.x), px(CARD.y)]);
+        let target = key.starts_with(CARD_KEY).then(|| [px(MAX_CARD_WIDTH), px(MAX_CARD_WIDTH * CARD.y / CARD.x)]);
         self.spawn(ctx, async move {
             let image = async {
                 let url = key.strip_prefix(CARD_KEY).unwrap_or(&key).to_owned();

@@ -218,6 +218,9 @@ pub struct MetaPreview {
     /// Year or year range shown under the card, e.g. "2022–".
     #[serde(default, rename = "releaseInfo", deserialize_with = "lenient_text")]
     pub release_info: Option<String>,
+    /// Duration from the catalog, available before the details are fetched.
+    #[serde(default, deserialize_with = "lenient_text")]
+    pub runtime: Option<String>,
     /// Shown as the card's rating badge.
     #[serde(default, rename = "imdbRating", deserialize_with = "lenient_text")]
     pub imdb_rating: Option<String>,
@@ -771,6 +774,7 @@ fn clean_preview(mut p: MetaPreview) -> Option<MetaPreview> {
     opt_url(&mut p.background);
     opt_text(&mut p.description, MAX_LONG_TEXT);
     opt_text(&mut p.release_info, 64);
+    opt_text(&mut p.runtime, 64);
     opt_text(&mut p.imdb_rating, 16);
     opt_url(&mut p.logo);
     p.genres = p.genres.iter().map(|s| sanitize_text(s, MAX_TEXT)).filter(|s| !s.is_empty()).take(MAX_TAGS).collect();

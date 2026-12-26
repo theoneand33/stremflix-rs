@@ -3,15 +3,33 @@
 use crate::*;
 
 impl App {
+    fn browse_catalogs(addons: &[(String, Manifest)]) -> impl Iterator<Item = (&String, &String, &CatalogDef)> {
+        addons.iter().filter(|(_, m)| m.has_resource("catalog")).flat_map(|(u, m)| {
+            m.catalogs.iter().filter(|c| c.discoverable()).map(move |c| (u, &m.name, c))
+        })
+    }
+
+    /// Keep Discover's type picker for small windows and addons with other kinds of media.
+    pub(crate) fn split_discover(&self, width: f32) -> bool {
+        if width < 768.0 {
+            return false;
+        }
+        let (mut movie, mut series) = (false, false);
+        for (_, _, c) in Self::browse_catalogs(&self.addons) {
+            match c.kind.as_str() {
+                "movie" => movie = true,
+                "series" => series = true,
+                _ => return false,
+            }
+        }
+        movie && series
+    }
+
     /// Pick a type, catalog and its extras (genre, year, sort, ...); the catalog shows as a poster grid that loads further pages as it scrolls.
     pub(crate) fn ui_discover(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let cats: Vec<(&String, &String, &CatalogDef)> = self
-            .addons
-            .iter()
-            .filter(|(_, m)| m.has_resource("catalog"))
-            .flat_map(|(u, m)| m.catalogs.iter().filter(|c| c.discoverable()).map(move |c| (u, &m.name, c)))
-            .collect();
+        let split = self.split_discover(ctx.content_rect().width());
+        let cats: Vec<_> = Self::browse_catalogs(&self.addons).collect();
         if cats.is_empty() {
             ui.add_space(40.0);
             muted(ui, tr("Install an addon with a catalog in Addons to start browsing."));
@@ -51,40 +69,70 @@ impl App {
         }
         // Picker changes apply on the next frame, after the checks above.
         let d = &mut self.discover;
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
+        let title = if !split { tr("Discover") } else if d.kind == "series" { tr("TV Shows") } else { tr("Movies") };
+        browse_heading(ui, title);
+        if !split {
             dropdown(ui, "discover_kind", tr("Type"), kind_label(&d.kind).to_owned(), |ui| {
                 for k in &kinds {
                     ui.selectable_value(&mut d.kind, k.to_string(), kind_label(k));
                 }
             });
-            let cat_label = |addon: &str, c: &CatalogDef| format!("{addon} - {}", c.name.as_deref().unwrap_or(&c.id));
-            dropdown(ui, "discover_cat", tr("Catalog"), cat_label(cur.1, cur.2), |ui| {
+            ui.add_space(12.0);
+        }
+        // Multiple sources need room for the addon's name beside each catalog.
+        if in_kind.iter().any(|(u, ..)| **u != d.cat.0) {
+            let label = |addon: &str, c: &CatalogDef| format!("{addon} - {}", c.name.as_deref().unwrap_or(&c.id));
+            dropdown(ui, "discover_cat", tr("Catalog"), label(cur.1, cur.2), |ui| {
                 for (u, addon, c) in &in_kind {
-                    ui.selectable_value(&mut d.cat, ((*u).clone(), c.id.clone()), cat_label(addon, c));
+                    ui.selectable_value(&mut d.cat, ((*u).clone(), c.id.clone()), label(addon, c));
                 }
             });
-            for e in cur.2.pickers() {
-                let at = d.extras.iter().position(|(n, _)| *n == e.name);
-                let text = at.map_or_else(|| trf!("Any {filter}", filter = e.name), |i| d.extras[i].1.clone());
-                dropdown(ui, ("discover_extra", &e.name), &e.name, text, |ui| {
-                    let mut pick = None;
-                    if !cur.2.is_required(&e.name) && ui.selectable_label(at.is_none(), trf!("Any {filter}", filter = e.name)).clicked() {
+        } else {
+            filter_strip(ui, "catalogs", |ui| {
+                for (_, _, c) in &in_kind {
+                    let name = c.name.as_deref().unwrap_or(&c.id);
+                    if filter_chip(ui, name, c.id == d.cat.1, 38.0).clicked() {
+                        d.cat.1.clone_from(&c.id);
+                    }
+                }
+            });
+        }
+        for e in cur.2.pickers() {
+            ui.add_space(16.0);
+            let at = d.extras.iter().find(|(n, _)| *n == e.name).map(|(_, value)| value);
+            let optional = !cur.2.is_required(&e.name);
+            let mut pick = None;
+            // Genres are a browsing row. Other filters retain their names and dropdowns.
+            if e.name == "genre" {
+                filter_strip(ui, (&d.cat, &e.name), |ui| {
+                    if optional && filter_chip(ui, tr("All"), at.is_none(), 30.0).clicked() {
                         pick = Some(None);
                     }
                     for o in &e.options {
-                        if ui.selectable_label(at.is_some_and(|i| d.extras[i].1 == *o), o).clicked() {
+                        if filter_chip(ui, o, at == Some(o), 30.0).clicked() {
                             pick = Some(Some(o.clone()));
                         }
                     }
-                    if let Some(p) = pick {
-                        d.extras.retain(|(n, _)| *n != e.name);
-                        d.extras.extend(p.map(|o| (e.name.clone(), o)));
+                });
+            } else {
+                let any = trf!("Any {filter}", filter = e.name);
+                dropdown(ui, ("discover_extra", &e.name), &e.name, at.unwrap_or(&any), |ui| {
+                    if optional && ui.selectable_label(at.is_none(), &any).clicked() {
+                        pick = Some(None);
+                    }
+                    for o in &e.options {
+                        if ui.selectable_label(at == Some(o), o).clicked() {
+                            pick = Some(Some(o.clone()));
+                        }
                     }
                 });
             }
-        });
-        ui.add_space(12.0);
+            if let Some(p) = pick {
+                d.extras.retain(|(n, _)| *n != e.name);
+                d.extras.extend(p.map(|o| (e.name.clone(), o)));
+            }
+        }
+        ui.add_space(16.0);
         let (mut want, mut open, mut quick, mut more, mut retry) = (Vec::new(), None, None, false, false);
         match &self.discover.page.items {
             None => {
@@ -98,11 +146,13 @@ impl App {
             }
             Some(items) => {
                 let mut near_end = false;
+                let (columns, size) = grid_card_size(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                     for (i, m) in items.iter().enumerate() {
-                        let (r, rect) = card(ui, CARD, &m.name);
+                        let (r, rect) = card(ui, size, &m.name);
                         // About a row of cards before the end, so the next page is on its way when the grid runs out.
-                        near_end |= i + 6 >= items.len() && ui.is_rect_visible(r.rect);
+                        near_end |= i + columns >= items.len() && ui.is_rect_visible(r.rect);
                         self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
                         meta_caption(ui, &r, rect, m);
                         if card_play(ui, &r, rect, &m.name) {

@@ -52,8 +52,17 @@ impl Tab {
 
 /// Tab shown at the last exit; missing or unknown is Home.
 const TAB: Setting<Tab> = Setting::new("tab", || Tab::Home, Tab::from_name, |t| t.name().into());
-/// Side margin of every page; a banner bleeds out through it to the window edges.
-const PAGE_X: i8 = 40;
+/// Catalog grids have wider gutters than scrolling rows.
+fn page_margin(tab: Tab, width: f32) -> i8 {
+    if width < 768.0 {
+        return 24;
+    }
+    match tab {
+        Tab::Home => 44,
+        Tab::Discover | Tab::Library => 64,
+        Tab::Settings | Tab::Addons => 40,
+    }
+}
 
 /// Speed limit choices in bytes/s; 0 is unlimited.
 const SPEED_LIMITS: [(&str, u32); 6] = [(mark("Unlimited"), 0), ("500 KB/s", 500_000), ("1 MB/s", 1_000_000), ("2 MB/s", 2_000_000), ("5 MB/s", 5_000_000), ("10 MB/s", 10_000_000)];
@@ -619,7 +628,7 @@ struct App {
     /// A self-update is downloading and installing.
     installing: bool,
     /// Nav pill animation: tab it's heading to, start rect, target rect, start time.
-    pill: Option<(Tab, egui::Rect, egui::Rect, f64)>,
+    pill: Option<(egui::Id, egui::Rect, egui::Rect, f64)>,
     player: Option<Playing>,
     cast: Casting,
     last_poll: Instant,
@@ -862,9 +871,6 @@ impl App {
         };
         app.reload_addons();
         app.reload_history();
-        if app.addons.is_empty() && !app.locked() {
-            app.tab = Tab::Addons;
-        }
         // Neither check may block startup: a failure here only skips the notice.
         match app.db.quick_check() {
             Ok(Some(e)) => report(&mut app.error, format!("database check failed: {e}")),
@@ -1830,8 +1836,10 @@ impl App {
             self.ui_file_pick(&ctx);
             // No shrinking: a page of narrow rows would pull the scroll bar in from the window edge.
             // Own offset per tab and for the detail and search pages, so one page's scroll never carries into another.
-            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(egui::Margin { left: PAGE_X, right: PAGE_X, top: 0, bottom: 32 }).show(ui, |ui| {
+            let margin = page_margin(self.tab, full.width());
+            let kind = (self.tab == Tab::Discover).then_some(self.discover.kind.as_str());
+            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), kind, self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(egui::Margin { left: margin, right: margin, top: 0, bottom: 32 }).show(ui, |ui| {
                     if !banner {
                         ui.add_space(HEADER_H + 8.0);
                     }
@@ -2248,8 +2256,44 @@ mod tests {
     }
 
     #[test]
+    fn fresh_profile_opens_home_and_can_reach_addons() {
+        let (_dir, mut app) = test_app();
+        assert!(app.tab == Tab::Home);
+        click_on(&mut app, &egui::Context::default(), App::ui_home, "Addons");
+        assert!(app.tab == Tab::Addons);
+        app.child_pin = "1234".into();
+        app.leave_hidden_tab();
+        assert!(!labels(&mut app, App::ui_home).iter().any(|l| l == "Addons"));
+    }
+
+    #[test]
+    fn header_shortcuts_switch_catalogs_and_preserve_compatible_filters() {
+        let (_dir, mut app) = test_app();
+        add_dead_addon(&mut app, false);
+        let catalog = |kind: &str| serde_json::from_value(serde_json::json!({
+            "type": kind, "id": "top", "name": "Popular", "extra": [{"name":"genre", "options":["Drama","Comedy"]}]
+        })).unwrap();
+        app.addons[0].1.catalogs = vec![catalog("movie"), catalog("series")];
+        let header = |app: &mut App, ui: &mut egui::Ui| app.ui_header(ui, ui.max_rect(), 0.0);
+        let ctx = egui::Context::default();
+        click_on(&mut app, &ctx, header, "Movies");
+        assert!(app.tab == Tab::Discover && app.discover.kind == "movie");
+        click_on(&mut app, &ctx, App::ui_discover, "Drama");
+        click_on(&mut app, &ctx, header, "TV Shows");
+        page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
+        let (_, kind, _, extras) = app.discover.src.as_ref().unwrap();
+        assert_eq!(kind, "series");
+        assert_eq!(extras, &[("genre".into(), "Drama".into())]);
+        click_on(&mut app, &ctx, App::ui_discover, "All");
+        assert!(app.discover.extras.is_empty());
+        app.addons[0].1.catalogs.push(catalog("channel"));
+        assert!(labels(&mut app, header).iter().any(|l| l == "Discover"));
+    }
+
+    #[test]
     fn selected_library_titles_are_listed_and_removed_together() {
         let (_dir, mut app) = test_app();
+        app.go_tab(Tab::Library);
         for name in ["Alpha", "Beta", "Gamma"] {
             app.toggle_saved(&MetaPreview { id: name.to_lowercase(), kind: "movie".into(), name: name.into(), ..Default::default() });
         }
@@ -3105,7 +3149,7 @@ mod tests {
         ctx.enable_accesskit();
         install_fonts(&ctx);
         // The smallest window less the page margins.
-        let width = 560.0 - 2.0 * f32::from(PAGE_X);
+        let width = 560.0 - 2.0 * f32::from(page_margin(Tab::Home, 560.0));
         let check = |app: &mut App, name: &str, page: fn(&mut App, &mut egui::Ui), width: f32| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 4000.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| page(app, ui));
@@ -3134,10 +3178,15 @@ mod tests {
     #[test]
     fn narrow_header_controls_do_not_overlap() {
         let (_dir, mut app) = test_app();
+        add_dead_addon(&mut app, false);
+        let mut series = app.addons[0].1.catalogs[0].clone();
+        series.kind = "series".into();
+        app.addons[0].1.catalogs.push(series);
         (app.tab, app.selected) = (Tab::Home, Some((MetaPreview::default(), vec![], vec![]))); // shows Back
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        for width in [560.0, 700.0, 800.0, 1000.0] {
+        install_fonts(&ctx);
+        for width in [560.0, 767.0, 768.0, 800.0, 1000.0] {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 420.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let full = ui.max_rect();
@@ -3145,10 +3194,10 @@ mod tests {
             });
             out.textures_delta.clear();
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-            let mut spans: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label().zip(n.bounds())).filter(|(l, _)| ["Back to browse", "Home", "Discover", "Library", "Search", "Queue", "Profile menu"].contains(l)).map(|(l, b)| (b.x0, b.x1, l)).collect();
+            let mut spans: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label().zip(n.bounds())).filter(|(l, _)| ["Back to browse", "Home", "Discover", "Movies", "TV Shows", "Library", "Search", "Queue", "Profile menu"].contains(l)).map(|(l, b)| (b.x0, b.x1, l)).collect();
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            assert_eq!(spans.len(), 7, "{spans:?}");
-            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0) && spans[6].1 <= width as f64, "{width}: {spans:?}");
+            assert_eq!(spans.len(), if width < 768.0 { 7 } else { 8 }, "{spans:?}");
+            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0) && spans.last().unwrap().1 <= width as f64, "{width}: {spans:?}");
         }
     }
 

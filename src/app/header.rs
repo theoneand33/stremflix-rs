@@ -28,16 +28,19 @@ impl App {
         let bg = ui.visuals().panel_fill;
         // Registered before the header's buttons and after the page: clicks between the buttons stop here, not on what scrolled under it.
         ui.interact(bar, ui.make_persistent_id("header"), Sense::click());
-        // Scrim: a soft fade over a banner, solid once the page scrolls under the header.
-        ui.painter().rect_filled(bar, 0, bg.gamma_multiply((scrolled / 60.0).clamp(0.0, 1.0)));
-        fade(ui.painter(), bar.with_max_y(bar.bottom() + 24.0), bg.gamma_multiply(0.92), Color32::TRANSPARENT);
-        let inner = bar.shrink2(vec2(f32::from(PAGE_X), 0.0));
+        // Hold contrast above the controls, then let the backdrop show through.
+        let edge = bg.gamma_multiply(0.8);
+        fade(ui.painter(), bar.with_max_y(bar.top() + 30.0), bg, edge);
+        fade(ui.painter(), bar.with_min_y(bar.top() + 30.0).with_max_y(bar.top() + 120.0), edge, Color32::TRANSPARENT);
+        ui.painter().rect_filled(bar, 0, bg.gamma_multiply((scrolled / 100.0).clamp(0.0, 0.92)));
+        let inset = ((full.width() - 1216.0) * 0.5).max(if full.width() < 768.0 { 24.0 } else { 32.0 });
+        let inner = bar.shrink2(vec2(inset, 0.0));
         let left_end = ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::Image::new((logo(ui.ctx()).id(), vec2(28.0, 28.0))).alt_text("Stremflix-rs"));
+            ui.add(egui::Image::new((logo(ui.ctx()).id(), vec2(22.0, 22.0))).alt_text("Stremflix-rs"));
             // A narrow window has room for the logo only.
             if inner.width() >= 720.0 {
                 ui.add_space(2.0);
-                ui.label(RichText::new("Stremflix").size(17.0).family(bold()).color(ui.visuals().strong_text_color()));
+                ui.label(RichText::new("Stremflix").size(16.0).family(bold()).color(ui.visuals().strong_text_color()));
             }
             if self.selected.is_some() && self.tab == Tab::Home {
                 ui.add_space(14.0);
@@ -53,34 +56,48 @@ impl App {
             ui.min_rect().right()
         }).inner;
         let locked = self.locked();
-        // Nav island and search button, centered on the window as one group; a narrow window shifts it clear of its neighbors.
-        let tabs = [(Tab::Home, tr("Home"), true), (Tab::Discover, tr("Discover"), self.show_discover), (Tab::Library, tr("Library"), self.show_library)];
-        let tabs: Vec<(Tab, &str)> = tabs.into_iter().filter(|t| t.2).map(|(tab, name, _)| (tab, name)).collect();
-        let tab_w: f32 = tabs.iter().map(|(_, n)| ui.painter().layout_no_wrap((*n).into(), egui::FontId::proportional(14.0), Color32::WHITE).size().x + 30.0).sum();
-        let nav_w = tab_w + 2.0 * (tabs.len() - 1) as f32 + 10.0;
-        let group_w = nav_w + 2.0 * (HEADER_GAP + 42.0);
-        let left = (bar.center().x - group_w / 2.0).max(left_end + 10.0).min(inner.right() - 32.0 - 10.0 - group_w);
+        let mut tabs = vec![(Tab::Home, tr("Home"), None)];
+        if self.show_discover {
+            if self.split_discover(full.width()) {
+                tabs.push((Tab::Discover, tr("Movies"), Some("movie")));
+                tabs.push((Tab::Discover, tr("TV Shows"), Some("series")));
+            } else {
+                tabs.push((Tab::Discover, tr("Discover"), None));
+            }
+        }
+        if self.show_library {
+            tabs.push((Tab::Library, tr("Library"), None));
+        }
+        // Keep the tabs centered when Back or the loading spinner appears.
+        let nav_w = tabs.iter().map(|(_, name, _)| nav_width(ui, name)).sum::<f32>() + 2.0 * (tabs.len() - 1) as f32 + 10.0;
+        let right_controls = 32.0 + 10.0 + 2.0 * (HEADER_GAP + 42.0);
+        let left = (bar.center().x - nav_w * 0.5).max(left_end + 10.0).min(inner.right() - right_controls - nav_w);
         let nav = egui::Rect::from_min_size(pos2(left, bar.center().y - 22.0), vec2(nav_w, 44.0));
         island(ui.painter(), nav);
         let pill_slot = ui.painter().add(egui::Shape::Noop);
         let mut sel_rect = None;
         ui.scope_builder(UiBuilder::new().max_rect(nav.shrink(5.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (tab, name) in tabs {
-                // The search page is not a tab, so nothing is current while it is up.
-                let current = self.tab == tab && (self.search_page.is_none() || self.selected.is_some());
+            for (tab, name, kind) in tabs {
+                let current = self.tab == tab && kind.is_none_or(|k| k == self.discover.kind)
+                    && (tab != Tab::Home || (self.selected.is_none() && self.search_page.is_none()));
                 let r = nav_tab(ui, name, current);
                 if current {
-                    sel_rect = Some(r.rect);
+                    sel_rect = Some((r.id, r.rect));
                 }
                 if r.clicked() {
+                    if let Some(k) = kind {
+                        self.discover.kind = k.into();
+                    }
                     self.go_tab(tab);
                 }
             }
         });
-        if let Some(target) = sel_rect {
-            let rect = self.pill_rect(&ctx, target);
+        if let Some((id, target)) = sel_rect {
+            let rect = self.pill_rect(&ctx, id, target);
             ui.painter().set(pill_slot, nav_pill(rect));
+        } else {
+            self.pill = None;
         }
         let search = egui::Rect::from_min_size(pos2(nav.right() + HEADER_GAP, bar.center().y - 21.0), vec2(42.0, 42.0));
         let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, tr("Search")));
@@ -110,13 +127,16 @@ impl App {
             return;
         }
         let id = egui::Id::unique("search_palette");
-        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0));
-        let frame = egui::Frame::popup(&ctx.global_style()).corner_radius(14).inner_margin(0);
+        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, ctx.content_rect().height() * 0.15));
+        let style = ctx.global_style();
+        let fill = if style.visuals.dark_mode { Color32::from_rgb(20, 18, 17) } else { style.visuals.window_fill };
+        let frame = egui::Frame::popup(&style).fill(fill).corner_radius(16).inner_margin(0)
+            .shadow(egui::epaint::Shadow { offset: [0, 15], blur: 52, spread: 0, color: Color32::from_black_alpha(140) });
         let (mut run, mut del, mut clear) = (None, None, false);
         let resp = egui::Modal::new(id).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 32.0).min(576.0));
             let weak = ui.visuals().weak_text_color();
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 14)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Tall enough for the ESC tag, so the icon and the field center on it.
                     ui.set_min_height(28.0);
@@ -236,17 +256,17 @@ impl App {
     }
 
     /// Nav pill position: eases (cubic out) from where it is to the selected tab.
-    pub(crate) fn pill_rect(&mut self, ctx: &egui::Context, target: egui::Rect) -> egui::Rect {
+    fn pill_rect(&mut self, ctx: &egui::Context, id: egui::Id, target: egui::Rect) -> egui::Rect {
         const DURATION: f64 = 0.35;
         let now = ctx.input(|i| i.time);
-        let (tab, from, to, start) = self.pill.get_or_insert((self.tab, target, target, now));
-        if *tab != self.tab {
+        let (tab, from, to, start) = self.pill.get_or_insert((id, target, target, now));
+        if *tab != id {
             // Restart from the pill's current spot, so a mid-slide click doesn't jump.
             let t = ((now - *start) / DURATION).clamp(0.0, 1.0) as f32;
             *from = from.lerp_towards(to, egui::emath::easing::cubic_out(t));
-            (*tab, *start) = (self.tab, now);
+            (*tab, *start) = (id, now);
         }
-        *to = target; // follows small layout shifts (bold text) without restarting
+        *to = target; // Follow window resizes without restarting.
         let t = ((now - *start) / DURATION).clamp(0.0, 1.0) as f32;
         if t < 1.0 {
             ctx.request_repaint();
