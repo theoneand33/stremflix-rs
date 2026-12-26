@@ -113,6 +113,7 @@ impl App {
                 Section::Profile => self.settings_profile(ui),
                 Section::Home => self.settings_home(ui, &mut save),
                 Section::Player => self.settings_player(ui, &mut save),
+                Section::Shortcuts => self.settings_shortcuts(ui),
                 Section::Subtitles => self.settings_subtitles(ui, &mut save),
                 Section::Languages => self.settings_languages(ui, &mut save),
                 Section::Torrents => self.settings_torrents(ui, &mut save),
@@ -403,7 +404,7 @@ impl App {
                 });
             });
         });
-        for (i, setting, label) in [(0, &settings::SEEK_STEP, tr("Arrow-key seek")), (1, &settings::SEEK_STEP_SHIFT, tr("Shift + arrow seek"))] {
+        for (i, setting, label) in [(0, &settings::SEEK_STEP, tr("Short seek")), (1, &settings::SEEK_STEP_SHIFT, tr("Long seek"))] {
             field_row(ui, label, |ui, l| {
                 field_style(ui);
                 if ui.add(egui::DragValue::new(&mut self.seek_steps[i]).range(SEEK_STEP_RANGE).suffix(" s")).labelled_by(l).changed() {
@@ -755,15 +756,16 @@ impl App {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Section {
-    Appearance, Profile, Home, Player, Subtitles, Languages, Torrents, Downloads, Network, Data,
+    Appearance, Profile, Home, Player, Shortcuts, Subtitles, Languages, Torrents, Downloads, Network, Data,
 }
 
 impl Section {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Profile,
         Self::Home,
         Self::Player,
+        Self::Shortcuts,
         Self::Subtitles,
         Self::Languages,
         Self::Torrents,
@@ -778,6 +780,7 @@ impl Section {
             Self::Profile => tr("Profile"),
             Self::Home => tr("Customize Home"),
             Self::Player => tr("Player"),
+            Self::Shortcuts => tr("Keyboard shortcuts"),
             Self::Subtitles => tr("Subtitles"),
             Self::Languages => tr("Languages"),
             Self::Torrents => tr("Torrents"),
@@ -793,6 +796,7 @@ impl Section {
             Self::Profile => "\u{e4c4}",
             Self::Home => "\u{e2c2}",
             Self::Player => icons::PLAY,
+            Self::Shortcuts => "\u{e2d8}",
             Self::Subtitles => icons::SUBTITLES,
             Self::Languages => "\u{e4a2}",
             Self::Torrents => "\u{e20c}",

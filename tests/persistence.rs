@@ -1,3 +1,4 @@
+use stremflix_rs::shortcuts::{Action, Chord, Shortcuts};
 use stremflix_rs::addon::parse_manifest;
 use stremflix_rs::db::{Db, Download, QueuedDownload, Progress, SavedTitle, Watched};
 use stremflix_rs::library::LibraryItem;
@@ -410,6 +411,22 @@ fn import_rejects_local_and_bad_magnet_progress() {
     assert_eq!(db.progress("movie:tt5").unwrap(), None);
     assert!(db.progress("movie:tt6").unwrap().is_some());
     assert!(db.progress("movie:tt7").unwrap().is_some());
+}
+
+#[test]
+fn changed_and_cleared_shortcuts_are_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Db::open(&dir.path().join("a.db")).unwrap();
+    let ctrl_j = Some(Chord::new(egui::Key::J, egui::Modifiers::COMMAND));
+    Shortcuts::default().change(&a, &[(Action::Mute, ctrl_j), (Action::Stats, None)]).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&a.export_json().unwrap()).unwrap();
+    doc["settings"]["shortcut:no_such_action"] = "K".into();
+    let b = Db::open(&dir.path().join("b.db")).unwrap();
+    b.import_json(&doc.to_string()).unwrap();
+    let keys = Shortcuts::load(&b).unwrap();
+    assert_eq!((keys.key(Action::Mute), keys.key(Action::Stats)), (ctrl_j, None));
+    assert!(!keys.is_custom(Action::Pause));
+    assert_eq!(b.setting("shortcut:no_such_action").unwrap(), None);
 }
 
 #[test]

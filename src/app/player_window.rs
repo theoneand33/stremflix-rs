@@ -263,18 +263,23 @@ impl App {
         let focused = ctx.memory(|m| m.focused());
         ctx.input(|i| {
             use egui::Key::*;
-            if i.key_pressed(K) || (i.key_pressed(Space) && focused.is_none()) {
+            let pressed = self.shortcuts.pressed(Scope::Player, &i.events);
+            // A focused button takes Space for itself, and the arrows move the focus.
+            let free = |key| focused.is_none() || !matches!(key, Space | ArrowLeft | ArrowRight | ArrowUp | ArrowDown);
+            let hit = |action| pressed.iter().any(|p| p.action == action && free(p.key));
+            // No holding for 2x speed here, so it pauses at once.
+            if hit(Action::Pause) || hit(Action::PauseHold) {
                 cmds.push(&["cycle", "pause"]);
             }
-            for (key, dir) in [(ArrowLeft, -1.0), (ArrowRight, 1.0)] {
-                if i.key_pressed(key) && focused.is_none() {
-                    seek = Some((dir * f64::from(self.seek_steps[shift_held(&i.events, key) as usize]), true));
+            for (action, dir, long) in SEEKS {
+                if hit(action) {
+                    seek = Some((dir * f64::from(self.seek_steps[long as usize]), true));
                 }
             }
-            if i.key_pressed(M) {
+            if hit(Action::Mute) {
                 cmds.push(&["cycle", "mute"]);
             }
-            expand |= i.key_pressed(F) || (i.key_pressed(Escape) && p.control_focus.is_none());
+            expand |= hit(Action::FullScreen) || (i.key_pressed(Escape) && p.control_focus.is_none());
         });
         p.control_focus = focused;
         // Windowing systems can report a pointer outside the window when it gets the focus.

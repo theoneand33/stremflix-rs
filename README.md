@@ -55,7 +55,7 @@ cargo test
 
 Addons lists installed addons in priority order; Up/Down reorder them, and the stream list and Home rows follow. The All/Movies/Shows switch orders metadata, streams, and subtitles per type; catalog rows and search keep the global order. Each addon shows whether it is reachable, timed out, or unreachable. Details shows an addon's id, types, resources, and catalogs. Streams are grouped by addon. `externalUrl` streams open in the browser; `ytId` streams play through yt-dlp, as do the trailer buttons on a title's detail page (from `trailerStreams` or legacy `trailers`).
 
-The header holds the Home, Discover and Library tabs; Addons and Settings are in the profile menu (the round avatar at the right). Settings → Appearance → Customize navigation hides Discover, Library, or the Library page's Calendar. The search button, `/` or Ctrl+F opens the search palette, which lists recent searches; press Enter there to open a results page with one row for each catalog that supports the `search` extra. Rows fill in as addons reply. Esc closes the palette; Esc or the mouse's back button leaves a title or results page. Errors and notices show as cards in the bottom-right corner (top right, under the top bar, during playback).
+The header holds the Home, Discover and Library tabs; Addons and Settings are in the profile menu (the round avatar at the right). Settings → Appearance → Customize navigation hides Discover, Library, or the Library page's Calendar. The search button, `/` or Ctrl+F (both can be changed in Settings) opens the search palette, which lists recent searches; press Enter there to open a results page with one row for each catalog that supports the `search` extra. Rows fill in as addons reply. Esc closes the palette; Esc or the mouse's back button leaves a title or results page. Errors and notices show as cards in the bottom-right corner (top right, under the top bar, during playback).
 
 ### Library and Home rows
 
@@ -111,9 +111,11 @@ Your own downloads go before automatic ones in the queue.
 
 ### Player controls
 
+These are the default keys; Settings → Keyboard shortcuts changes them.
+
 | Key | Action |
 |---|---|
-| Space, K, click | Pause |
+| Space, K, click | Pause (hold Space or the mouse button for 2x speed) |
 | ←/→, Shift+←/→ | Skip 10 s / 30 s (Settings) |
 | 0–9 | Jump to 0–90% |
 | G | Jump to a typed time (field in the Playback panel) |
@@ -131,6 +133,8 @@ Your own downloads go before automatic ones in the queue.
 | Tab, Shift+Tab | Go through the controls; Enter presses the focused one, ←/→/↑/↓ turn a focused slider |
 | Esc | Leave the focused control / leave full screen / back |
 
+Settings → Keyboard shortcuts lists every action with its key, for the current profile. Change records the next key you press, with Ctrl, Alt or Shift if you hold them; Clear leaves the action without a key; Reset and Reset all bring back the defaults. If the key already belongs to another action, the app asks before moving it. The player and the other pages have separate keys, so one key can do something in each. Esc, Tab and Enter can't be changed, so there is always a way back and to every button. Copy, paste, select all, undo, zoom and quit with Ctrl can't be used either.
+
 Hovering or dragging the seek bar shows a preview frame of that moment (not for YouTube). For a torrent, parts not downloaded yet show a placeholder; rest the pointer there and the frame is fetched when playback has at least 10 s buffered. A Skip button appears over intros, recaps, and credits; over a series episode's credits it plays the next episode instead. Spans come from the addon, chapter names, or TheIntroDB (looked up by IMDb id; a Settings switch turns it off, since it sends what you watch). The player menu has a sleep timer (15, 30, 60, or 90 min) that pauses playback, and Settings can pause playback while the window is minimized. Settings can also hide subtitles while the audio is in the same language (off by default): they return when you switch to audio in another language, picking the track in the Subtitles panel shows them anyway, and subtitles marked as forced always show. The bottom-right buttons open the Audio, Subtitles, Playback, and Cast panels. Playback sets speed, repeat file, an A-B loop (set A and B at the current position), rotation and deinterlacing (for this video), brightness and contrast (kept for later videos), hardware decoding, and can hand the stream to an external player (command set in Settings; quote paths with spaces). For torrents, stay on the player screen while the external player streams: going back stops the torrent.
 
 When a file has chapters, the previous and next chapter buttons are beside Next episode (in a window at least about 650 px wide).
@@ -145,7 +149,7 @@ These switches in Settings → Player are off by default:
 - **Show chapter marks on the seek bar**.
 - **Hide pictures of unwatched episodes**: the up-next card shows the series' artwork instead of the episode's still.
 
-The mini player button (top right) moves the video to a small window that stays on top while you browse. Drag it to move it and its bottom-right corner to resize it; double-click, F or Esc goes back to the full player. A tiling Wayland compositor decides where it goes, and Wayland has no way to ask for a window on top.
+The mini player button (top right) moves the video to a small window that stays on top while you browse. Drag it to move it and its bottom-right corner to resize it; double-click, F (or your full screen key) or Esc goes back to the full player. A tiling Wayland compositor decides where it goes, and Wayland has no way to ask for a window on top.
 
 Settings → Player → Play in a separate window opens every video in its own window, so the main one stays free. It moves on to the next episode by itself, whatever the main window shows. Closing it stops playback.
 

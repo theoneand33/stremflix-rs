@@ -84,8 +84,8 @@ impl App {
         }
         let search = egui::Rect::from_min_size(pos2(nav.right() + HEADER_GAP, bar.center().y - 21.0), vec2(42.0, 42.0));
         let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, tr("Search")));
-        // "/" (when not typing) or Ctrl+F opens search too.
-        if r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F) || (!self.had_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))) {
+        let ran = ui.input_mut(|i| self.shortcuts.take(Scope::Pages, &mut i.events, self.had_focus));
+        if r.clicked() || ran.contains(&Action::Search) || ran.contains(&Action::SearchAlt) {
             // Opens empty, so recent searches show.
             (self.search_open, self.search) = (true, String::new());
         }

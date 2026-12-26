@@ -22,6 +22,7 @@ pub(crate) mod queue_page;
 pub(crate) mod request;
 pub(crate) mod saved;
 pub(crate) mod settings_page;
+pub(crate) mod shortcut_settings;
 pub(crate) mod shortcuts;
 pub(crate) mod still_watching;
 pub(crate) mod streams;

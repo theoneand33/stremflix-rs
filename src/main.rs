@@ -12,6 +12,7 @@ use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
 use stremflix_rs::addon::{AddonClient, Skip, SkipKind, AddonEntry, CatalogDef, DeepLink, Manifest, Meta, MetaPreview, Stream, Video, flags_to_codes, parse_magnet_hash, sanitize_text};
 use stremflix_rs::{api, image_cache::ImageCache, instance, key, memory, trf};
 use stremflix_rs::i18n::{LANGUAGES, mark, tr, tr_choices};
+use stremflix_rs::shortcuts::{Action, Chord, Scope, Shortcuts, is_modifier};
 use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE, clamp_scale};
 use stremflix_rs::db::{Db, Download, List, Progress, SavedTitle, Watched};
 use stremflix_rs::download::{self, State};
@@ -27,7 +28,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, auto_download::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcuts::*, still_watching::*, streams::*, video::*};
+use app::{account::*, auto_download::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcut_settings::*, shortcuts::*, still_watching::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -331,6 +332,8 @@ struct Playing {
     fast: bool,
     /// Press start (egui clock) of a press that began on the video, while the button stays down.
     hold: Option<f64>,
+    /// The key that pauses, or plays at 2x while held.
+    hold_key: HeldKey,
     /// The last click on the video was a hold release, so the next one must not pair with it into a double-click.
     after_hold: bool,
     /// Short message over the video, and when it goes away (egui clock).
@@ -595,8 +598,11 @@ struct App {
     default_speed: f64,
     /// Player volume (0-130) every video starts at; saved when the user changes it.
     volume: f64,
-    /// Arrow-key seek in seconds: plain and with Shift.
+    /// Short and long seek, in seconds.
     seek_steps: [u32; 2],
+    shortcuts: Shortcuts,
+    /// The shortcut being changed in Settings.
+    shortcut_edit: Option<ShortcutEdit>,
     /// Last error, shown in a dismissible red line until cleared.
     error: Option<String>,
     handover: Option<Handover>,
@@ -785,6 +791,8 @@ impl App {
             ui_scale: settings::UI_SCALE.get(&db)?,
             default_speed: settings::DEFAULT_SPEED.get(&db)?,
             seek_steps: [settings::SEEK_STEP.get(&db)?, settings::SEEK_STEP_SHIFT.get(&db)?],
+            shortcuts: Shortcuts::load(&db)?,
+            shortcut_edit: None,
             error: None,
             handover: None,
             failed: None,
@@ -1454,7 +1462,7 @@ impl App {
                         let from_queue = self.play_queue.contains(&key);
                         let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
                         let flash = (!attempt.failed.is_empty()).then(|| (tr("Playing another stream").into(), ctx.input(|i| i.time) + 4.0));
-                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, hold_key: HeldKey::default(), after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
@@ -2121,6 +2129,17 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_search_key_replaces_the_old_one() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        app.shortcuts.change(&app.db, &[(Action::SearchAlt, Some(Chord::new(egui::Key::J, egui::Modifiers::NONE)))]).unwrap();
+        header_frame(&mut app, &ctx, vec![key(egui::Key::Slash)]);
+        assert!(!app.search_open);
+        header_frame(&mut app, &ctx, vec![key(egui::Key::J)]);
+        assert!(app.search_open);
+    }
+
+    #[test]
     fn enter_in_the_search_palette_runs_only_a_real_query() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
@@ -2311,6 +2330,56 @@ mod tests {
         click_on(&mut app, &ctx, App::ui_settings, "Reset");
         assert_eq!(app.rows[0].title, "A - Picks (Movies)");
         assert!(settings::HOME_TITLES.get(&app.db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn shortcuts_are_recorded_and_a_taken_key_moves_only_when_confirmed() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let click = |app: &mut App, label: &str| {
+            click_on(app, &ctx, App::ui_settings, label);
+            // The recorder keeps Tab and the arrows from its second frame on, which it asks for.
+            page_frame(&ctx, vec![], |ui| app.ui_settings(ui));
+        };
+        let press = |app: &mut App, k, modifiers| {
+            let event = |pressed| egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers };
+            page_frame(&ctx, vec![event(true)], |ui| app.ui_settings(ui));
+            page_frame(&ctx, vec![event(false)], |ui| app.ui_settings(ui))
+        };
+        let shown = |app: &App, a| app.shortcuts.key(a).map(|c| c.to_string());
+        let none = egui::Modifiers::NONE;
+        install_fonts(&ctx);
+        click(&mut app, "Keyboard shortcuts");
+        click(&mut app, "Change the key for Mute");
+        // Keys that egui itself uses to move or drop the focus reach the recorder too.
+        let seen = press(&mut app, egui::Key::Tab, none);
+        assert!(seen.keys().any(|l| l.starts_with("Tab can't be a shortcut")), "{seen:?}");
+        press(&mut app, egui::Key::ArrowUp, egui::Modifiers::COMMAND);
+        assert_eq!(shown(&app, Action::Mute).as_deref(), Some("Ctrl+Up"));
+        click(&mut app, "Change the key for Mute");
+        press(&mut app, egui::Key::Escape, none);
+        assert!(app.shortcut_edit.is_none(), "Escape cancels");
+        // K belongs to Pause: nothing changes until the user says so.
+        for confirm in [false, true] {
+            click(&mut app, "Change the key for Mute");
+            let seen = press(&mut app, egui::Key::K, none);
+            assert!(seen.keys().any(|l| l.starts_with("K is already the key for \"Pause\"")), "{seen:?}");
+            assert_eq!((shown(&app, Action::Mute).as_deref(), shown(&app, Action::Pause).as_deref()), (Some("Ctrl+Up"), Some("K")));
+            click(&mut app, if confirm { "Use it here" } else { "Cancel" });
+        }
+        assert_eq!((shown(&app, Action::Mute).as_deref(), shown(&app, Action::Pause)), (Some("K"), None));
+        // So does a reset to a key that is in use.
+        click(&mut app, "Reset the key for Pause");
+        assert_eq!(shown(&app, Action::Pause), None);
+        press(&mut app, egui::Key::Escape, none);
+        assert!(app.shortcut_edit.is_none(), "Escape answers no");
+        click(&mut app, "Clear the key for Playback stats");
+        drop(app);
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
+        assert_eq!((shown(&app, Action::Mute).as_deref(), shown(&app, Action::Pause), shown(&app, Action::Stats)), (Some("K"), None, None), "kept across a restart");
+        click(&mut app, "Reset all");
+        assert!(Action::ALL.iter().all(|a| !app.shortcuts.is_custom(*a)));
+        assert!(app.error.is_none());
     }
 
     #[test]
@@ -3051,7 +3120,7 @@ mod tests {
         // Exercise both the compact navigation and the minimum sidebar width.
         for (section, control) in [
             ("Appearance", "UI scale"), ("Profile", "Email"), ("Customize Home", "Cancel"),
-            ("Player", "External player"), ("Subtitles", "Subtitle size"), ("Languages", "Audio"),
+            ("Player", "External player"), ("Keyboard shortcuts", "Reset all"), ("Subtitles", "Subtitle size"), ("Languages", "Audio"),
             ("Torrents", "Cache size"), ("Downloads", "Delete watched episodes"), ("Network", "Address"), ("Data", "Import file"),
         ] {
             let shown = click_on(&mut app, &ctx, App::ui_settings, section);
