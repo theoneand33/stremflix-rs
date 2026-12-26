@@ -439,11 +439,13 @@ impl App {
         // Press and hold the video for 2x speed; the release halves it back and is not a click.
         let was_fast = p.fast;
         // Primary button only; losing focus or the pointer ends the hold in case the release went elsewhere.
-        // Space holds the same way; a focused popover control keeps Space for itself.
-        let space = ctx.memory(|m| m.focused()).is_none() && ctx.input(|i| i.focused && i.key_down(egui::Key::Space));
-        let down = ctx.input(|i| i.pointer.primary_down() && i.focused && i.pointer.has_pointer()) || space;
+        // Its key (Space) holds the same way; a focused popover control keeps the key for itself.
+        let starts = |key, held| self.shortcuts.action(Scope::Player, key, held) == Some(Action::PauseHold);
+        let released = ctx.input(|i| p.hold_key.update(&i.events, starts, |key| i.focused && i.key_down(key)));
+        let key_held = ctx.memory(|m| m.focused()).is_none() && p.hold_key.is_down();
+        let down = ctx.input(|i| i.pointer.primary_down() && i.focused && i.pointer.has_pointer()) || key_held;
         // Record the start on the press frame: egui drops the press from `bg` after 0.8 s or 6 px.
-        let hold = p.hold.or_else(|| bg.is_pointer_button_down_on().then(|| ctx.input(|i| i.pointer.press_start_time())).flatten()).or(space.then_some(now));
+        let hold = p.hold.or_else(|| bg.is_pointer_button_down_on().then(|| ctx.input(|i| i.pointer.press_start_time())).flatten()).or(key_held.then_some(now));
         let long = tv.is_none() && hold.is_some_and(|t| now - t >= 0.5);
         p.hold = hold.filter(|_| down);
         p.fast = down && long;
@@ -490,38 +492,50 @@ impl App {
         let (old_vol, mut vol_held) = (p.volume, false);
         ctx.input(|i| {
             use egui::Key::*;
+            let pressed = self.shortcuts.pressed(Scope::Player, &i.events);
             // Not while typing: "k" or "," in a popover's text field must not pause or step.
-            let k = |key| !typing && i.key_pressed(key);
-            // Space activates a focused popover control, so it must not also toggle pause.
-            // A short Space press pauses on release; a hold is 2x speed, like the mouse.
-            if (i.key_released(Space) && (focused.is_none() || on_seek || on_vol) && !long) || k(K) { cmd(&["cycle", "pause"]) }
-            let step = |key| self.seek_steps[shift_held(&i.events, key) as usize] as f64;
-            for (key, dir, across) in [(ArrowLeft, -1.0, true), (ArrowRight, 1.0, true), (ArrowDown, -1.0, false), (ArrowUp, 1.0, false)] {
-                if !arrows || !k(key) {
+            let free = |key| !typing && match key {
+                // Activates a focused popover control, so it must not also run a shortcut.
+                Space => focused.is_none() || on_seek || on_vol,
+                // A focused slider takes them, below.
+                ArrowLeft | ArrowRight | ArrowDown | ArrowUp => arrows && !on_seek && !on_vol,
+                _ => true,
+            };
+            let hit = |action| pressed.iter().any(|p| p.action == action && free(p.key));
+            // A short press of the hold key pauses on release; a hold is 2x speed, like the mouse.
+            if (released.is_some_and(&free) && !long) || hit(Action::Pause) { cmd(&["cycle", "pause"]) }
+            // Both pairs of arrows turn the focused slider, whatever the shortcuts are.
+            for (key, dir) in [(ArrowLeft, -1.0), (ArrowRight, 1.0), (ArrowDown, -1.0), (ArrowUp, 1.0)] {
+                if !arrows || !i.key_pressed(key) {
                     continue;
                 }
-                // Both pairs turn the focused slider.
-                if on_seek || across && !on_vol { seek = Some((dir * step(key), true)) } else { p.volume += dir * 5.0 }
+                if on_seek { seek = Some((dir * self.seek_steps[shift_held(&i.events, key) as usize] as f64, true)) } else if on_vol { p.volume += dir * 5.0 }
             }
-            if k(M) { cmd(&["cycle", "mute"]) }
-            if k(S) && focused.is_none() && tv.is_none() {
+            for (action, dir, long) in SEEKS {
+                if hit(action) { seek = Some((dir * self.seek_steps[long as usize] as f64, true)) }
+            }
+            for (action, dir) in [(Action::VolumeDown, -1.0), (Action::VolumeUp, 1.0)] {
+                if hit(action) { p.volume += dir * 5.0 }
+            }
+            if hit(Action::Mute) { cmd(&["cycle", "mute"]) }
+            if hit(Action::Screenshot) && focused.is_none() && tv.is_none() {
                 let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 let path = screenshot_path(&self.data_dir, &p.title, secs);
                 let _ = path.parent().map(std::fs::create_dir_all);
                 shot = Some(path);
             }
-            if k(I) && focused.is_none() { p.stats = !p.stats }
-            if !typing { quick = quick_key(&i.events) }
+            if hit(Action::Stats) && focused.is_none() { p.stats = !p.stats }
+            quick = pressed.iter().filter(|p| free(p.key)).find_map(Quick::of);
             // mpv pauses on its own after a frame step.
-            if k(Period) { cmd(&["frame-step"]) }
-            if k(Comma) { cmd(&["frame-back-step"]) }
+            if hit(Action::FrameForward) { cmd(&["frame-step"]) }
+            if hit(Action::FrameBack) { cmd(&["frame-back-step"]) }
             // Wheel over the bare video or the volume slider: `hovered` is false under a popover or another control.
             if (bg.hovered() || over_vol) && p.menu.is_none() {
                 p.volume += f64::from(wheel_steps(&mut p.wheel, i.smooth_scroll_delta.y, line) * 5);
             } else {
                 p.wheel = 0.0;
             }
-            toggle_fs |= k(F);
+            toggle_fs |= hit(Action::FullScreen);
             // egui drops the focus on Escape before this runs, so an open popover (the only place to type) closes first.
             if i.key_pressed(Escape) {
                 if p.panel.help { p.panel.help = false } else if p.menu.is_some() { p.menu = None } else if had_focus {} else if fs { toggle_fs = true } else { back = true }
@@ -1101,7 +1115,8 @@ impl App {
                                         report(&mut self.error, format!("saving hwdec: {e:#}"));
                                     }
                                 }
-                                switch_row(ui, tr("Playback stats (I)"), &mut p.stats);
+                                let stats = self.shortcuts.key(Action::Stats).map_or(tr("Playback stats").into(), |c| trf!("Playback stats ({key})", key = c.label()));
+                                switch_row(ui, &stats, &mut p.stats);
                                 ui.add_space(8.0);
                                 external = block_button(ui, tr("Open in external player")).on_hover_text(trf!("Pause here and open in: {player}", player = self.external_player)).clicked();
                             }
@@ -1254,7 +1269,7 @@ impl App {
                 Err(e) => report(&mut self.error, e),
             }
         }
-        if p.panel.help && ui_shortcuts(ui, rect) {
+        if p.panel.help && ui_shortcuts(ui, rect, &self.shortcuts) {
             p.panel.help = false;
         }
         p.volume = p.volume.clamp(0.0, if p.on_tv { TV_VOLUME_MAX } else { VOLUME_MAX });

@@ -7,6 +7,7 @@ use stremflix_rs::i18n::tr;
 use stremflix_rs::player::{Delays, SPEEDS, Track, is_subtitle, prefer_lang};
 use stremflix_rs::settings;
 use stremflix_rs::db::{Db, Progress};
+use stremflix_rs::shortcuts::Action;
 
 /// Our own pause from minimizing: `Sent` until mpv reports it, `Held` while it stays paused,
 /// `Yielded` once the user or the sleep timer changes the pause while minimized (left alone until restore).
@@ -129,6 +130,38 @@ pub(crate) fn release_awake(awake: Option<Option<keepawake::KeepAwake>>) {
 pub(crate) fn volume_width(left: f32, right: f32) -> f32 {
     (right - 244.0 - 28.0 - 12.0 - left).clamp(24.0, 150.0)
 }
+
+/// A shortcut's key while it is held down, and the physical key it is on. Not only `InputState::key_down`: when Shift goes up
+/// before `?`, the release comes as `/`, and egui keeps `?` down.
+#[derive(Default)]
+pub(crate) struct HeldKey(Option<(egui::Key, Option<egui::Key>)>);
+
+impl HeldKey {
+    /// Follow this frame's `events`; `starts` tells whether a press is the shortcut's,
+    /// and `down` whether egui still has a key down: the release may have gone to another window. Returns the key if it was released.
+    pub(crate) fn update(&mut self, events: &[egui::Event], starts: impl Fn(egui::Key, egui::Modifiers) -> bool, down: impl Fn(egui::Key) -> bool) -> Option<egui::Key> {
+        let mut released = None;
+        for e in events {
+            let egui::Event::Key { key, physical_key, pressed, modifiers, .. } = e else { continue };
+            match self.0 {
+                None if *pressed && starts(*key, *modifiers) => self.0 = Some((*key, *physical_key)),
+                Some((k, physical)) if !pressed && (k == *key || physical.is_some() && physical == *physical_key) => {
+                    (self.0, released) = (None, Some(k));
+                }
+                _ => {}
+            }
+        }
+        self.0 = self.0.filter(|(k, _)| down(*k));
+        released
+    }
+
+    pub(crate) fn is_down(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// The seek shortcuts: direction, and whether it is the long one.
+pub(crate) const SEEKS: [(Action, f64, bool); 4] = [(Action::SeekBack, -1.0, false), (Action::SeekBackLong, -1.0, true), (Action::SeekForward, 1.0, false), (Action::SeekForwardLong, 1.0, true)];
 
 /// Whether Shift was down when `key` was pressed. Not `InputState::modifiers`: that is the state at the end of
 /// the frame, so a quick Shift+arrow within one slow frame would lose its Shift.
@@ -552,5 +585,27 @@ mod tests {
         assert_eq!(preview_time(1001.0, 2000.0), 1000.0);
         assert_eq!(preview_time(1999.0, 2000.0), 2000.0);
         assert_eq!(preview_time(-5.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn a_held_key_ends_with_its_physical_key() {
+        use egui::{Event, Key, Modifiers};
+        let event = |key, physical, pressed, modifiers| Event::Key { key, physical_key: Some(physical), pressed, repeat: false, modifiers };
+        let starts = |key, _| key == Key::Questionmark;
+        let mut held = HeldKey::default();
+        assert_eq!(held.update(&[event(Key::Questionmark, Key::Slash, true, Modifiers::SHIFT)], starts, |_| true), None);
+        assert!(held.is_down());
+        assert_eq!(held.update(&[event(Key::K, Key::K, true, Modifiers::NONE), event(Key::K, Key::K, false, Modifiers::NONE)], starts, |_| true), None);
+        assert!(held.is_down(), "another key changes nothing");
+        // Shift went up first.
+        assert_eq!(held.update(&[event(Key::Slash, Key::Slash, false, Modifiers::NONE)], starts, |_| true), Some(Key::Questionmark));
+        assert!(!held.is_down());
+        // Released where the player didn't see it, as in the mini player.
+        held.update(&[event(Key::Questionmark, Key::Slash, true, Modifiers::SHIFT)], starts, |_| true);
+        assert!(held.is_down());
+        assert_eq!(held.update(&[], starts, |_| false), None);
+        assert!(!held.is_down());
+        // Pressed as another shortcut, its release is not ours.
+        assert_eq!(held.update(&[event(Key::Slash, Key::Slash, true, Modifiers::NONE), event(Key::Slash, Key::Slash, false, Modifiers::NONE)], starts, |_| true), None);
     }
 }

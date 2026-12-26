@@ -706,9 +706,9 @@ impl Db {
         let mut marks = rows("SELECT substr(key, 9) FROM settings WHERE key LIKE 'watched:%' ORDER BY key", |r| Ok(Value::String(r.get(0)?)))?;
         marks.retain(|k| key::id_of(k.as_str().unwrap_or_default(), key::FILE).is_none());
         let mut settings = serde_json::Map::new();
-        for k in crate::settings::EXPORTED {
-            if let Some(v) = self.setting(k)? {
-                settings.insert(k.into(), v.into());
+        for k in crate::settings::exported() {
+            if let Some(v) = self.setting(&k)? {
+                settings.insert(k, v.into());
             }
         }
         Ok(serde_json::to_string_pretty(&json!({"format": EXPORT_FORMAT, "version": 1, "addons": addons, "saved": saved, "progress": progress,
@@ -777,9 +777,9 @@ impl Db {
                 self.set_setting(&format!("watched:{k}"), "1")?;
                 watched += 1;
             }
-            for k in crate::settings::EXPORTED {
-                if let Some(v) = doc["settings"][k].as_str().filter(|v| v.len() <= 256) {
-                    self.set_setting(k, v)?;
+            for k in crate::settings::exported() {
+                if let Some(v) = doc["settings"][&k].as_str().filter(|v| v.len() <= 256) {
+                    self.set_setting(&k, v)?;
                     settings += 1;
                 }
             }

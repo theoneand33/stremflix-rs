@@ -4,6 +4,7 @@
 use crate::db::Db;
 use crate::i18n::LANGUAGES;
 use crate::play_queue::PlayQueue;
+use crate::shortcuts::{Action, Chord};
 use crate::player::{BOOSTS, BUFFER_SIZES, PASSTHROUGHS, Delays, PICTURE_RANGE, READ_AHEADS, SPEEDS, SubStyle, Tuning, VOLUME_MAX, valid_font};
 use crate::torrent::Profile;
 use anyhow::Result;
@@ -110,7 +111,7 @@ pub const SLANG: Setting<String> = text("slang");
 pub const DEFAULT_SPEED: Setting<f64> = Setting::new("default_speed", || 1.0, |s| s.parse().ok().filter(|v| SPEEDS.contains(v)), |v| v.to_string());
 pub const VOLUME: Setting<f64> = Setting::new("volume", || 100.0, |s| s.parse().ok().filter(|v| (0.0..=VOLUME_MAX).contains(v)), |v| v.to_string());
 pub const SEEK_STEP_RANGE: std::ops::RangeInclusive<u32> = 1..=600;
-/// Arrow-key seek in seconds, plain and with Shift.
+/// Short and long seek in seconds (by default the arrow keys, plain and with Shift).
 pub const SEEK_STEP: Setting<u32> = Setting::new("seek_step", || 10, |s| s.parse().ok().filter(|v| SEEK_STEP_RANGE.contains(v)), |v| v.to_string());
 pub const SEEK_STEP_SHIFT: Setting<u32> = Setting::new("seek_step_shift", || 30, |s| s.parse().ok().filter(|v| SEEK_STEP_RANGE.contains(v)), |v| v.to_string());
 pub const HWDEC: Setting<bool> = flag("hwdec", || true);
@@ -153,6 +154,8 @@ pub const SHOW_DISCOVER: Setting<bool> = flag("show_discover", || true);
 pub const SHOW_LIBRARY: Setting<bool> = flag("show_library", || true);
 /// The Calendar section of the Library page.
 pub const SHOW_CALENDAR: Setting<bool> = flag("show_calendar", || true);
+/// At `shortcut:<action id>`: the key the user gave an action, `None` for none (see [`crate::shortcuts`]).
+pub const SHORTCUT: Setting<Option<Chord>> = Setting::new("shortcut", || None, |s| if s.is_empty() { Some(None) } else { Chord::parse(s).map(Some) }, |c| c.map(|c| c.to_string()).unwrap_or_default());
 /// External player command, e.g. `vlc` or `mpv --fs`.
 pub const EXTERNAL_PLAYER: Setting<String> = Setting::new("external_player", || "vlc".into(), |s| Some(s.into()), String::clone);
 pub const USER_AGENT: Setting<String> = text("user_agent");
@@ -227,8 +230,13 @@ pub struct AutoSeries {
     pub skip: Vec<String>,
 }
 
-/// Settings an export carries. Not secrets (`stremio_auth`), local paths, or `external_player` (a command to run).
-pub const EXPORTED: [&str; 11] = [AUTOPLAY_NEXT.key, HWDEC.key, SUB_STYLE.key, SUB_FONT.key, SUB_OFF.key, SUB_SMART.key, TORRENT_CACHE.key, TORRENT_PROFILE.key, DEFAULT_SPEED.key, ALANG.key, SLANG.key];
+/// Settings an export carries, besides the shortcuts. Not secrets (`stremio_auth`), local paths, or `external_player` (a command to run).
+const EXPORTED: [&str; 11] = [AUTOPLAY_NEXT.key, HWDEC.key, SUB_STYLE.key, SUB_FONT.key, SUB_OFF.key, SUB_SMART.key, TORRENT_CACHE.key, TORRENT_PROFILE.key, DEFAULT_SPEED.key, ALANG.key, SLANG.key];
+
+/// The keys of every setting an export carries.
+pub fn exported() -> impl Iterator<Item = String> {
+    EXPORTED.into_iter().map(String::from).chain(Action::ALL.iter().map(|a| SHORTCUT.key_at(a.id())))
+}
 
 /// Whether videos start with subtitles off: as last chosen, else off on a fresh install and on with a legacy `slang`.
 pub fn subs_off(db: &Db) -> Result<bool> {
