@@ -207,7 +207,7 @@ impl App {
     pub(crate) fn ui_library(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let (mut want, mut open, mut quick) = (Vec::new(), None, None);
-        ui.add_space(8.0);
+        browse_heading(ui, tr("Library"));
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
             section_heading(ui, tr("Saved titles"));

@@ -2,6 +2,12 @@
 
 use crate::*;
 
+/// Inset shelf titles from the poster edge on wide screens.
+fn poster_heading(ui: &mut egui::Ui, title: &str) {
+    let inset = if ui.ctx().content_rect().width() >= 768.0 { 20 } else { 0 };
+    egui::Frame::NONE.inner_margin(egui::Margin { left: inset, ..Default::default() }).show(ui, |ui| row_title(ui, title));
+}
+
 impl App {
     /// The title the Home banner shows: the open one, else the first item of the first loaded row.
     pub(crate) fn featured(&self) -> Option<MetaPreview> {
@@ -26,10 +32,10 @@ impl App {
         // Cinemeta names its popular catalog "top".
         let matches = |c: &CatalogDef, word: &str| text(c).contains(word) || (word == "popular" && c.id == "top");
         let generic = [
-            (tr("Movies - Trending"), "movie", "trending"),
-            (tr("Shows - Trending"), "series", "trending"),
-            (tr("Movies - Popular"), "movie", "popular"),
-            (tr("Shows - Popular"), "series", "popular"),
+            (tr("Trending Movies"), "movie", "trending"),
+            (tr("Trending Series"), "series", "trending"),
+            (tr("Popular Movies"), "movie", "popular"),
+            (tr("Popular Series"), "series", "popular"),
         ];
         let (mut rows, mut used) = (Vec::new(), Vec::new());
         for (title, kind, word) in generic {
@@ -166,11 +172,11 @@ impl App {
             match &row.page.items {
                 Some(items) if items.is_empty() => continue,
                 Some(items) => {
-                    row_title(ui, &row.title);
+                    poster_heading(ui, &row.title);
                     self.ui_cards(ui, &row.title, items, &mut want, &mut open, &mut quick);
                 }
                 None => {
-                    row_title(ui, &row.title);
+                    poster_heading(ui, &row.title);
                     ui.spinner();
                 }
             }
@@ -204,9 +210,23 @@ impl App {
         let mut trailer = None;
         match self.featured() {
             Some(meta) => self.ui_hero(ui, &meta, &mut want, &mut open, &mut play, &mut over, &mut trailer),
+            // History can fill Home even without a catalog.
+            None if self.rows.is_empty() && (!self.recent.is_empty() || !self.watched.is_empty() || !self.new_episodes.is_empty()) => {}
             None if self.rows.is_empty() => {
-                ui.add_space(40.0);
-                muted(ui, tr("Install an addon with a catalog in Addons to start browsing."));
+                ui.add_space((ctx.content_rect().height() * 0.22).min(180.0));
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Image::new((logo(ui.ctx()).id(), vec2(48.0, 48.0))).alt_text("Stremflix"));
+                    ui.add_space(14.0);
+                    section_heading(ui, "Stremflix");
+                    ui.add_space(8.0);
+                    muted(ui, if self.locked() { tr("Drop a video here to play it.") } else { tr("Drop a video here to play it, or add a catalog to browse.") });
+                    if !self.locked() {
+                        ui.add_space(18.0);
+                        if primary_button(ui, tr("Addons")).clicked() {
+                            self.go_tab(Tab::Addons);
+                        }
+                    }
+                });
             }
             None => {
                 ui.add_space(40.0);
@@ -353,7 +373,7 @@ impl App {
             ui.advance_cursor_after_rect(used);
         }
         if !self.recent.is_empty() {
-            row_title(ui, tr("Continue Watching"));
+            poster_heading(ui, tr("Continue Watching"));
             egui::ScrollArea::horizontal().id_salt("recent").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for p in &self.recent {
@@ -409,7 +429,7 @@ impl App {
             .collect();
         fresh.sort_by(|a, b| b.1.released.cmp(&a.1.released));
         if !fresh.is_empty() {
-            row_title(ui, tr("New Episodes"));
+            poster_heading(ui, tr("New Episodes"));
             egui::ScrollArea::horizontal().id_salt("new_episodes").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (m, v) in fresh {
@@ -425,7 +445,7 @@ impl App {
             });
         }
         if !self.watched.is_empty() {
-            row_title(ui, tr("Watch It Again"));
+            poster_heading(ui, tr("Watch It Again"));
             egui::ScrollArea::horizontal().id_salt("watched").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for w in &self.watched {
@@ -456,14 +476,14 @@ impl App {
             match &row.page.items {
                 Some(items) if items.is_empty() => {
                     if let Some(e) = &row.error {
-                        row_title(ui, &row.title);
+                        poster_heading(ui, &row.title);
                         if load_error(ui, e) {
                             retry.push(row.src.clone());
                         }
                     }
                 }
                 Some(items) => {
-                    row_title(ui, &row.title);
+                    poster_heading(ui, &row.title);
                     // By key: the user can give two rows the same title.
                     let near_end = self.ui_cards(ui, &row_key(&row.src), items, &mut want, &mut open, &mut quick);
                     if near_end {
@@ -471,7 +491,7 @@ impl App {
                     }
                 }
                 None => {
-                    row_title(ui, &row.title);
+                    poster_heading(ui, &row.title);
                     ui.spinner();
                 }
             }
@@ -601,7 +621,7 @@ impl App {
     ) {
         let detail = self.selected.as_ref().is_some_and(|(m, ..)| m == meta);
         let screen = ui.ctx().content_rect();
-        let h = if detail { (screen.height() * 0.7).clamp(440.0, 640.0) } else { (screen.height() * 0.84).clamp(480.0, 800.0) };
+        let h = if detail { (screen.height() * 0.7).clamp(440.0, 640.0) } else { (screen.height() * 0.85).clamp(480.0, 900.0) };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         if std::mem::take(&mut self.scroll_top) {
             ui.scroll_to_rect(rect, Some(Align::TOP));
@@ -612,14 +632,14 @@ impl App {
                 meta.background.clone().or_else(|| d?.background.clone()),
                 d.and_then(|d| d.logo.clone()).or_else(|| meta.logo.clone()),
                 d.map(|d| d.genres.clone()).filter(|g| !g.is_empty()).unwrap_or_else(|| meta.genres.clone()),
-                d.and_then(|d| d.runtime.clone()),
+                d.and_then(|d| d.runtime.clone()).or_else(|| meta.runtime.clone()),
                 d.and_then(|d| d.release_info.clone()).or_else(|| meta.release_info.clone()),
                 d.and_then(|d| d.imdb_rating.clone()).or_else(|| meta.imdb_rating.clone()),
                 d.map(|d| d.trailers.clone()).unwrap_or_default(),
             )
         };
         // Out through the page margins to the window edges, and up under the header.
-        let bleed = rect.expand2(vec2(f32::from(PAGE_X), 0.0));
+        let bleed = rect.with_min_x(screen.left()).with_max_x(screen.right());
         let painter = ui.painter().with_clip_rect(bleed.intersect(screen));
         let (dark, bg) = (ui.visuals().dark_mode, ui.visuals().panel_fill);
         painter.rect_filled(bleed, 0, if dark { RAISED } else { Color32::from_gray(225) });
@@ -627,11 +647,11 @@ impl App {
         if let Some(t) = self.image(&background, want).or_else(|| self.image(&meta.poster, want)) {
             painter.image(t.id, bleed, cover_uv(bleed, t.size), Color32::WHITE);
         }
-        let wash = |a: u8| if dark { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) };
-        painter.rect_filled(bleed, 0, wash(if detail { 150 } else { 70 }));
-        fade(&painter, egui::Rect::from_min_max(pos2(bleed.left(), bleed.bottom() - bleed.height() * 0.5), bleed.max), Color32::TRANSPARENT, bg);
+        fade(&painter, bleed, Color32::TRANSPARENT, bg);
         if detail {
-            fade_x(&painter, bleed.with_max_x(bleed.left() + bleed.width() * 0.7), bg.gamma_multiply(0.85), Color32::TRANSPARENT);
+            fade_x(&painter, bleed.with_max_x(bleed.left() + bleed.width() * 0.72), bg.gamma_multiply(0.8), Color32::TRANSPARENT);
+        } else {
+            vignette(&painter, bleed, bg);
         }
         let (strong, soft, weak) = (ui.visuals().strong_text_color(), ui.visuals().text_color(), ui.visuals().weak_text_color());
         let kind = match meta.kind.as_str() {
@@ -649,9 +669,9 @@ impl App {
         };
         if detail {
             let col_w = rect.width().min(1024.0);
-            let col = egui::Rect::from_min_max(pos2(rect.center().x - col_w / 2.0, rect.top() + HEADER_H + 16.0), pos2(rect.center().x + col_w / 2.0, rect.bottom() - 36.0));
+            let col = egui::Rect::from_min_max(pos2(rect.center().x - col_w / 2.0, rect.top() + HEADER_H + 16.0), pos2(rect.center().x + col_w / 2.0, rect.bottom() - 40.0));
             ui.scope_builder(UiBuilder::new().max_rect(col).layout(Layout::bottom_up(Align::LEFT)), |ui| {
-                ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(col_w, 47.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
                     (do_play, choose) = (main.clicked(), arrow.clicked());
@@ -694,24 +714,24 @@ impl App {
                     self.list_menu(ui, meta);
                     self.title_queue_menu(ui, meta);
                 });
-                ui.add_space(22.0);
+                ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     if let Some(r) = &rating {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.label(RichText::new(icons::STAR).family(fill()).size(14.0).color(Color32::from_rgb(250, 204, 21)));
-                        ui.label(RichText::new(r).size(15.0).family(bold()).color(Color32::from_rgb(74, 222, 128)));
                         ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.label(RichText::new(r).size(14.0).family(bold()).color(if dark { Color32::from_rgb(54, 216, 122) } else { Color32::from_rgb(20, 107, 61) }));
                     }
                     for fact in [&year, &runtime].into_iter().flatten() {
-                        ui.label(RichText::new(fact).size(15.0).color(soft));
+                        ui.label(RichText::new(fact).size(14.0).color(soft));
                     }
                     tag(ui, kind);
                     if !genres.is_empty() {
                         ui.add(egui::Label::new(RichText::new(genres.join(", ")).size(15.0).color(weak)).truncate());
                     }
                 });
-                ui.add_space(26.0);
+                ui.add_space(18.0);
                 match self.image(&logo, want) {
                     Some(t) => ui.add(egui::Image::from_texture(t).alt_text(&meta.name).max_height(110.0).max_width(col_w.min(520.0))),
                     None => ui.add(capped(&meta.name, egui::FontId::new(48.0, bold()), strong, col_w * 0.8, 2)),
@@ -719,20 +739,23 @@ impl App {
             });
         } else {
             let col_w = (rect.width() - 32.0).min(640.0);
-            let col = egui::Rect::from_min_max(pos2(rect.center().x - col_w / 2.0, rect.top() + HEADER_H + 16.0), pos2(rect.center().x + col_w / 2.0, rect.bottom() - 48.0));
+            let col = egui::Rect::from_min_max(pos2(rect.center().x - col_w / 2.0, rect.top() + HEADER_H + 16.0), pos2(rect.center().x + col_w / 2.0, rect.bottom() - if screen.width() >= 768.0 { 80.0 } else { 56.0 }));
             ui.scope_builder(UiBuilder::new().max_rect(col).layout(Layout::bottom_up(Align::Center)), |ui| {
+                let muted = if dark { MUTED } else { weak };
+                let secondary = if dark { soft.gamma_multiply(0.7) } else { soft };
                 let facts: Vec<&String> = [&year, &runtime].into_iter().flatten().collect();
                 if !facts.is_empty() {
-                    ui.label(RichText::new(facts.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" · ")).size(13.0).color(weak));
+                    ui.label(RichText::new(facts.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" · ")).size(12.0).color(muted));
                 }
                 ui.add_space(14.0);
                 if let Some(d) = &meta.description {
                     // Laid out here: a Label given text would wrap it to the whole column.
-                    let mut job = egui::text::LayoutJob::simple(d.clone(), egui::FontId::proportional(15.0), soft, col_w.min(460.0));
+                    let mut job = egui::text::LayoutJob::simple(d.clone(), egui::FontId::proportional(14.0), secondary, col_w.min(448.0));
+                    job.sections[0].format.line_height = Some(22.0);
                     (job.wrap.max_rows, job.halign) = (2, Align::Center);
                     ui.add(egui::Label::new(ui.painter().layout_job(job)));
                 }
-                ui.add_space(18.0);
+                ui.add_space(14.0);
                 let row_w = split_button_width(ui, tr("Play")) + if meta.kind == "series" { 2.0 } else { 3.0 } * (10.0 + 47.0);
                 ui.allocate_ui_with_layout(vec2(row_w, 47.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
@@ -747,10 +770,10 @@ impl App {
                 });
                 ui.add_space(18.0);
                 let line: Vec<&str> = std::iter::once(kind).chain(genres.iter().take(2).map(String::as_str)).collect();
-                ui.label(RichText::new(line.join(" · ")).size(15.0).color(soft));
-                ui.add_space(10.0);
+                ui.add(egui::Label::new(RichText::new(line.join(" · ")).size(14.0).color(weak)).truncate());
+                ui.add_space(14.0);
                 let r = match self.image(&logo, want) {
-                    Some(t) => ui.add(egui::Image::from_texture(t).alt_text(&meta.name).max_height(150.0).max_width(col_w.min(460.0)).sense(Sense::click())),
+                    Some(t) => ui.add(egui::Image::from_texture(t).alt_text(&meta.name).max_height(if screen.width() >= 768.0 { 144.0 } else { 112.0 }).max_width(col_w.min(448.0)).sense(Sense::click())),
                     None => ui.add(capped(&meta.name, egui::FontId::new(52.0, bold()), strong, col_w, 2).sense(Sense::click())),
                 };
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("More info")).clicked() {
@@ -758,6 +781,8 @@ impl App {
                 }
             });
         }
+        // Bottom-up content ends above the bottom fade. Keep the next row below the full banner.
+        ui.advance_cursor_after_rect(rect);
         if do_play {
             match &self.selected {
                 Some((m, streams, subs)) if m == meta => match (self.episode.as_ref().and_then(|v| self.local_file(&title_key(m, Some(v)).0)).or_else(|| only_source(streams)), self.play_key()) {
@@ -789,7 +814,7 @@ impl App {
     pub(crate) fn ui_details(ui: &mut egui::Ui, d: &Meta, search: &mut Option<String>) {
         ui.add_space(32.0);
         let (soft, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-        let facts_w = if ui.available_width() > 720.0 { 300.0 } else { ui.available_width() };
+        let facts_w = if ui.available_width() > 720.0 { 280.0 } else { ui.available_width() };
         let mut facts = |ui: &mut egui::Ui| {
             let heading = |ui: &mut egui::Ui, t: &str| {
                 ui.label(RichText::new(t).size(12.5).color(weak));

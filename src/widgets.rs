@@ -161,6 +161,13 @@ pub fn heading_text(ui: &egui::Ui, text: impl Into<String>, size: f32) -> RichTe
     RichText::new(text).size(size).strong().family(bold()).color(ui.visuals().strong_text_color())
 }
 
+/// Top-level title on pages without a backdrop.
+pub fn browse_heading(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(24.0);
+    ui.label(heading_text(ui, title, 30.0));
+    ui.add_space(20.0);
+}
+
 /// Heading of a page or of a title's Streams/Episodes block.
 pub fn page_heading(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
     let t = heading_text(ui, text, 24.0);
@@ -305,6 +312,34 @@ pub fn pill(ui: &mut egui::Ui, label: &str, selected: bool, role: egui::Role) ->
     ui.painter().rect_filled(rect, 15, fill);
     focus_ring(ui, &r, 15);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Single-line filters scroll independently of the poster grid.
+pub fn filter_strip(ui: &mut egui::Ui, salt: impl egui::AsIdSalt, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            add(ui);
+        });
+    });
+}
+
+pub fn filter_chip(ui: &mut egui::Ui, label: &str, selected: bool, height: f32) -> egui::Response {
+    let font = egui::FontId::proportional(if height > 32.0 { 14.0 } else { 12.5 });
+    let g = ui.painter().layout_no_wrap(label.into(), font, Color32::PLACEHOLDER);
+    let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + height - 2.0, height), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
+    let radius = (height / 2.0) as u8;
+    let color = if selected || r.hovered() { ui.visuals().strong_text_color() } else if height > 32.0 { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+    if selected || r.hovered() {
+        ui.painter().rect(rect, radius, tint(ui, if selected { 26 } else { 13 }), (1.0, tint(ui, 22)), egui::StrokeKind::Inside);
+    }
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    focus_ring(ui, &r, radius);
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -662,23 +697,54 @@ pub fn fade_x(painter: &egui::Painter, rect: egui::Rect, left: Color32, right: C
     painter.add(m);
 }
 
+/// Shade the edges of a full-bleed backdrop, keeping its center clear.
+pub fn vignette(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    const STEPS: u32 = 16;
+    let mut mesh = egui::Mesh::default();
+    for y in 0..=STEPS {
+        for x in 0..=STEPS {
+            let uv = vec2(x as f32, y as f32) / STEPS as f32;
+            let radius = (uv - vec2(0.5, 0.5)).length() * std::f32::consts::SQRT_2;
+            let opacity = (radius - 0.5).max(0.0) * 1.2;
+            mesh.colored_vertex(rect.min + rect.size() * uv, color.gamma_multiply(opacity));
+            if x > 0 && y > 0 {
+                let i = y * (STEPS + 1) + x;
+                mesh.add_triangle(i - STEPS - 2, i - STEPS - 1, i);
+                mesh.add_triangle(i - STEPS - 2, i, i - 1);
+            }
+        }
+    }
+    painter.add(mesh);
+}
+
+fn shadow(painter: &egui::Painter, rect: egui::Rect, radius: u8) {
+    let shadow = egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(85) };
+    painter.add(shadow.as_shape(rect, radius));
+}
+
 /// Translucent, fully rounded backing of the header's nav group and search button.
 pub fn island(painter: &egui::Painter, rect: egui::Rect) {
     let radius = (rect.height() / 2.0) as u8;
-    painter.rect(rect, radius, Color32::from_rgba_unmultiplied(12, 10, 9, 153), egui::Stroke::new(1.0, HAIRLINE), egui::StrokeKind::Inside);
+    shadow(painter, rect, radius);
+    painter.rect(rect, radius, Color32::from_rgba_unmultiplied(12, 10, 9, 172), egui::Stroke::new(1.0, HAIRLINE), egui::StrokeKind::Inside);
 }
 
-/// Header nav tab: soft text, or a bright raised pill when `current`.
+/// Reserve the same width for each tab in either weight so its neighbors stay put.
+pub fn nav_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.into(), egui::FontId::new(13.0, bold()), Color32::WHITE).size().x + 28.0
+}
+
+/// Header nav tab: soft text, or a bright raised pill when current.
 pub fn nav_tab(ui: &mut egui::Ui, label: &str, current: bool) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(14.0), Color32::WHITE);
-    let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 34.0), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(nav_width(ui, label), 34.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, current, label));
     let fg = if current { Color32::from_rgb(250, 250, 249) } else if r.hovered() { Color32::from_rgb(245, 245, 244) } else { Color32::from_rgb(214, 211, 209) };
     if r.hovered() && !current {
         ui.painter().rect_filled(rect, 17, Color32::from_white_alpha(8));
     }
     focus_ring(ui, &r, 17);
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
+    let family = if current { bold() } else { egui::FontFamily::Proportional };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::new(13.0, family), fg);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -737,8 +803,8 @@ pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Profile menu")));
     let c = rect.center();
-    ui.painter().circle_filled(c, 17.5, Color32::from_rgba_unmultiplied(231, 229, 228, 40));
-    ui.painter().circle_filled(c, 16.5, Color32::from_black_alpha(160));
+    ui.painter().circle_filled(c, 19.0, Color32::from_rgba_unmultiplied(231, 229, 228, 40));
+    ui.painter().circle_filled(c, 17.5, Color32::from_black_alpha(160));
     ui.painter().circle_filled(c, 16.0, if r.hovered() { Color32::from_rgb(130, 133, 244) } else { Color32::from_rgb(99, 102, 241) });
     focus_ring(ui, &r, 16);
     let initial = name.chars().next().map_or("?".to_string(), |ch| ch.to_uppercase().collect());
@@ -766,6 +832,7 @@ pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::
     main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, arrow_label));
     let p = ui.painter();
+    shadow(p, rect, 23);
     p.rect_filled(rect, 23, white_fill()[0]);
     // Hover lightens only the half under the pointer.
     for (r, rr, cr) in [(&main, main_rect, egui::CornerRadius { nw: 23, sw: 23, ne: 0, se: 0 }), (&arrow, arrow_rect, egui::CornerRadius { nw: 0, sw: 0, ne: 23, se: 23 })] {
@@ -776,7 +843,7 @@ pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::
             p.rect_stroke(rr, cr, egui::Stroke::new(2.0, accent(ui.ctx())), egui::StrokeKind::Inside);
         }
     }
-    p.line_segment([pos2(main_rect.right(), rect.top() + 12.0), pos2(main_rect.right(), rect.bottom() - 12.0)], egui::Stroke::new(1.0, Color32::from_black_alpha(40)));
+    p.line_segment([pos2(main_rect.right(), rect.top() + 8.0), pos2(main_rect.right(), rect.bottom() - 8.0)], egui::Stroke::new(1.0, Color32::from_black_alpha(40)));
     // Play triangle, centroid on its slot's center.
     let c = pos2(main_rect.left() + 24.0 + icon_w / 2.0 - 2.0, rect.center().y);
     p.add(egui::Shape::convex_polygon(vec![c + vec2(-5.0, -7.5), c + vec2(9.0, 0.0), c + vec2(-5.0, 7.5)], INK, egui::Stroke::NONE));
@@ -793,7 +860,7 @@ pub fn round_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Respons
 
 /// The round dark button as a widget, to build other controls from, such as a menu button.
 pub fn round_pill<'a>(icon: &str) -> egui::Button<'a> {
-    egui::Button::new(RichText::new(icon).size(18.0).family(phosphor()).color(WARM_WHITE)).min_size(vec2(47.0, 47.0)).corner_radius(24).fill(DARK_BUTTON[0])
+    egui::Button::new(RichText::new(icon).size(18.0).family(phosphor()).color(WARM_WHITE)).min_size(vec2(47.0, 47.0)).corner_radius(24).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(27)))
 }
 
 /// Dark pill with an icon and label beside the Play pill (Library, Trailer).
@@ -811,8 +878,8 @@ pub fn dark_pill_widget<'a>(ui: &mut egui::Ui, text: &str) -> egui::Button<'a> {
 /// Small outlined chip, such as a genre or the title's type.
 pub fn tag(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let (fg, wash): (_, fn(u8) -> Color32) = if ui.visuals().dark_mode { (Color32::from_rgb(231, 229, 228), Color32::from_white_alpha) } else { (Color32::from_gray(50), Color32::from_black_alpha) };
-    let g = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.5), fg);
-    let (rect, r) = ui.allocate_exact_size(g.size() + vec2(20.0, 10.0), Sense::hover());
+    let g = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.0), fg);
+    let (rect, r) = ui.allocate_exact_size(g.size() + vec2(20.0, 7.0), Sense::hover());
     ui.painter().rect(rect, (rect.height() / 2.0) as u8, wash(8), egui::Stroke::new(1.0, wash(24)), egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
     r
@@ -837,9 +904,18 @@ pub fn person(ui: &mut egui::Ui, name: &str) -> egui::Response {
 
 // Cards
 
-pub const CARD: egui::Vec2 = egui::Vec2::new(150.0, 225.0);
+pub const CARD: egui::Vec2 = egui::Vec2::new(176.0, 264.0);
+/// Largest poster width in a responsive grid, also used for decoded image sizes.
+pub const MAX_CARD_WIDTH: f32 = 224.0;
 /// A hovered or focused card's scale.
-pub const GROW: f32 = 1.06;
+pub const GROW: f32 = 1.0 + 8.0 / CARD.x;
+
+/// Fit whole columns with room for hover growth and the gutter between slots.
+pub fn grid_card_size(width: f32) -> (usize, egui::Vec2) {
+    let columns = ((width + 8.0) / (MAX_CARD_WIDTH * GROW + 8.0)).ceil().max(1.0);
+    let w = (((width + 8.0) / columns - 8.0) / GROW).floor().max(1.0);
+    (columns as usize, CARD * (w / CARD.x))
+}
 
 /// Height of the title and year lines under a card.
 pub const CAPTION_H: f32 = 44.0;
@@ -853,7 +929,11 @@ pub fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> (egui::Response
     let target = if r.is_pointer_button_down_on() { 0.96 } else if r.contains_pointer() || r.has_focus() { GROW } else { 1.0 };
     let s = ui.ctx().animate_value_with_time(r.id, target, 0.15);
     let poster = egui::Rect::from_min_size(slot.min, size * GROW);
-    (r, egui::Rect::from_center_size(poster.center(), size * s))
+    let rect = egui::Rect::from_center_size(poster.center(), size * s);
+    if ui.is_rect_visible(rect) {
+        shadow(ui.painter(), rect, 12);
+    }
+    (r.on_hover_cursor(egui::CursorIcon::PointingHand), rect)
 }
 
 /// Horizontally scrolling strip of `n` cards; `add` draws card `i` with `card` and returns its response.
@@ -908,7 +988,7 @@ pub fn card_caption(ui: &egui::Ui, card: &egui::Response, title: &str, sub: &str
     let slot = card.rect;
     let x = slot.left() + slot.width() * (1.0 - 1.0 / GROW) / 2.0;
     let w = slot.width() / GROW;
-    let top = slot.bottom() - CAPTION_H + 8.0;
+    let top = slot.bottom() - CAPTION_H - (slot.width() - w) * CARD.y / CARD.x / 2.0 + 8.0;
     let hover = card.contains_pointer();
     let strong = ui.visuals().strong_text_color();
     let title_c = if hover { strong } else { strong.gamma_multiply(0.94) };
