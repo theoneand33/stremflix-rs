@@ -1271,7 +1271,7 @@ impl AddonClient {
 
     /// Meta from the first of `addons` (in priority order) whose answer passes `accept`, else every addon's error.
     /// An addon that answers without what is needed (e.g. no episodes) doesn't end the search.
-    pub async fn first_meta(&self, addons: &[String], kind: &str, id: &str, accept: impl Fn(&Meta) -> bool) -> std::result::Result<Meta, Vec<String>> {
+    pub async fn first_meta(&self, addons: &[String], kind: &str, id: &str, mut accept: impl FnMut(&Meta) -> bool) -> std::result::Result<Meta, Vec<String>> {
         let mut errors = Vec::new();
         for u in addons {
             match self.meta(u, kind, id).await {

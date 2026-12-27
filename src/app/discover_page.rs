@@ -9,30 +9,20 @@ impl App {
         })
     }
 
-    /// Keep Discover's type picker for small windows and addons with other kinds of media.
-    pub(crate) fn split_discover(&self, width: f32) -> bool {
-        if width < 768.0 {
-            return false;
-        }
-        let (mut movie, mut series) = (false, false);
-        for (_, _, c) in Self::browse_catalogs(&self.addons) {
-            match c.kind.as_str() {
-                "movie" => movie = true,
-                "series" => series = true,
-                _ => return false,
-            }
-        }
-        movie && series
-    }
-
     /// Pick a type, catalog and its extras (genre, year, sort, ...); the catalog shows as a poster grid that loads further pages as it scrolls.
     pub(crate) fn ui_discover(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let split = self.split_discover(ctx.content_rect().width());
         let cats: Vec<_> = Self::browse_catalogs(&self.addons).collect();
         if cats.is_empty() {
             ui.add_space(40.0);
-            muted(ui, tr("Install an addon with a catalog in Addons to start browsing."));
+            if self.locked() {
+                muted(ui, tr("No catalogs are available for this profile."));
+            } else {
+                muted(ui, tr("Install an addon with a catalog to start browsing."));
+                if primary_button(ui, tr("Addons")).clicked() {
+                    self.go_tab(Tab::Addons);
+                }
+            }
             return;
         }
         let d = &mut self.discover;
@@ -69,12 +59,13 @@ impl App {
         }
         // Picker changes apply on the next frame, after the checks above.
         let d = &mut self.discover;
-        let title = if !split { tr("Discover") } else if d.kind == "series" { tr("TV Shows") } else { tr("Movies") };
-        browse_heading(ui, title);
-        if !split {
-            dropdown(ui, "discover_kind", tr("Type"), kind_label(&d.kind).to_owned(), |ui| {
+        browse_heading(ui, tr("Discover"));
+        if kinds.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
                 for k in &kinds {
-                    ui.selectable_value(&mut d.kind, k.to_string(), kind_label(k));
+                    if pill(ui, kind_label(k), d.kind == *k, egui::Role::RadioButton).clicked() {
+                        d.kind = k.to_string();
+                    }
                 }
             });
             ui.add_space(12.0);
@@ -191,7 +182,7 @@ impl App {
         }
         // The detail view lives on Home.
         if let Some(m) = open {
-            self.tab = Tab::Home;
+            self.enter_title();
             self.open_meta(&ctx, m, false);
         }
         if let Some(m) = quick {
