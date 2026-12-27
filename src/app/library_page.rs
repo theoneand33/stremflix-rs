@@ -240,6 +240,7 @@ impl App {
             self.ui_selection(ui, &shown);
         }
         let mut enter = None;
+        let mut toggle = None;
         let folders: Vec<_> = self.lists.iter().filter(|f| f.parent == self.lib_list).collect();
         let (columns, size) = grid_card_size(ui.available_width());
         let slot = size * GROW + vec2(0.0, CAPTION_H);
@@ -265,10 +266,10 @@ impl App {
                 let (r, rect) = card(ui, size, &m.name);
                 self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
                 meta_caption(ui, &r, rect, m);
-                if let Some(sel) = &mut self.lib_select {
+                if let Some(sel) = &self.lib_select {
                     card_check(ui, &r, rect, &m.name, sel.contains(key));
                     if r.clicked() {
-                        sel.toggle(key);
+                        toggle = Some(key);
                     }
                 } else {
                     if card_play(ui, &r, rect, &m.name) {
@@ -279,6 +280,9 @@ impl App {
                     }
                 }
             });
+        }
+        if let (Some(key), Some(sel)) = (toggle, &mut self.lib_select) {
+            sel.toggle(key);
         }
         if enter.is_some() {
             self.enter_folder(enter);
