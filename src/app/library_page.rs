@@ -1,4 +1,4 @@
-//! The Library tab: saved titles and lists, downloads, local folders, calendar.
+//! The Library tab: saved titles and folders, downloads, local folders, calendar.
 
 use crate::*;
 
@@ -93,7 +93,7 @@ impl App {
     /// Re-read lists (and saved titles, which joining a list can add) after a list change; `res` errors are shown.
     pub(crate) fn lists_changed(&mut self, res: anyhow::Result<()>) {
         if let Err(e) = res {
-            report(&mut self.error, format!("saving list: {e:#}"));
+            report(&mut self.error, format!("saving folder: {e:#}"));
         }
         self.reload_saved();
     }
@@ -107,82 +107,34 @@ impl App {
         }
     }
 
-    /// "Add to list" menu: a checkbox per list, plus a new list that gets `meta`.
-    pub(crate) fn list_menu(&mut self, ui: &mut egui::Ui, meta: &MetaPreview) {
-        let t = SavedTitle { key: key::item(&meta.kind, &meta.id), title: meta.name.clone(), kind: meta.kind.clone(), poster: meta.poster.clone(), year: None, rating: None, last_watched: None };
-        // Open until a click outside: the default closes on any click, so the name field couldn't be typed in.
-        let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let r = egui::containers::menu::MenuButton::from_button(round_pill(icons::LIST_PLUS)).config(config).ui(ui, |ui| {
-            let mut change = None;
-            for l in &self.lists {
-                let mut on = l.keys.contains(&t.key);
-                if ui.checkbox(&mut on, &l.name).changed() {
-                    change = Some((l.id, on));
-                }
-            }
-            if !self.lists.is_empty() {
-                ui.separator();
-            }
-            ui.horizontal(|ui| {
-                // Row as tall as the button, so the field centers on it.
-                ui.set_min_height(32.0);
-                // The menu's fill is the field's: without the page color behind it the field can't be seen.
-                let field = ui.visuals().panel_fill;
-                let r = ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("New list…")).char_limit(60).desired_width(140.0).background_color(field)).accessible_name(tr("New list name"));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.list_name.trim().is_empty();
-                if small_button_enabled(ui, tr("Create"), !self.list_name.trim().is_empty()).clicked() || enter {
-                    match self.db.create_list(&self.list_name) {
-                        Ok(id) => {
-                            self.list_name.clear();
-                            change = Some((id, true));
-                        }
-                        Err(e) => report(&mut self.error, format!("creating list: {e:#}")),
-                    }
-                }
-            });
-            if let Some((id, on)) = change {
-                let res = self.db.set_in_list(id, &t, on);
-                self.lists_changed(res);
-            }
-        });
-        r.0.accessible_name(tr("Add to list")).on_hover_text(tr("Add to list"));
-    }
-
     /// Actions on the selected titles; `shown` are the keys of the cards on the page.
     fn ui_selection(&mut self, ui: &mut egui::Ui, shown: &[String]) {
-        let Some(sel) = &mut self.lib_select else { return };
+        let Some(sel) = &self.lib_select else { return };
         let picked = sel.titles(&self.saved);
         let n = picked.len();
-        let hidden = picked.iter().filter(|t| !shown.contains(&t.key)).count();
-        // Set by a click: the list to change, and whether the titles join or leave it.
-        let (mut to_list, mut remove) = (None, false);
+        let hidden = n.saturating_sub(shown.iter().filter(|k| sel.contains(k)).count());
+        let mut remove = false;
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
             field_label(ui, &if hidden > 0 { trf!("{n} selected ({hidden} not shown)", n, hidden) } else { trf!("{n} selected", n) });
             if small_button(ui, tr("Select all")).on_hover_text(tr("Every title shown below")).clicked() {
-                sel.add(shown.iter().cloned());
+                self.lib_select.as_mut().unwrap().add(shown.iter().cloned());
             }
             if n == 0 {
                 return;
             }
             if small_button(ui, tr("Clear selection")).clicked() {
-                sel.clear();
+                self.lib_select.as_mut().unwrap().clear();
+                return;
             }
-            dropdown(ui, "bulk_list", tr("Add to list"), tr("Add to list"), |ui| {
-                if self.lists.is_empty() {
-                    muted(ui, tr("No lists yet: name one above and press New list."));
-                }
-                for l in &self.lists {
-                    if ui.selectable_label(picked.iter().all(|t| l.keys.contains(&t.key)), &l.name).clicked() {
-                        to_list = Some((l.id, true));
-                    }
-                }
-            });
+            self.folder_menu(ui, &picked, true);
             if let Some(id) = self.lib_list
-                && small_button(ui, tr("Remove from list")).on_hover_text(tr("They stay saved")).clicked()
+                && small_button(ui, tr("Remove from folder")).on_hover_text(tr("They stay saved")).clicked()
             {
-                to_list = Some((id, false));
+                self.change_members(id, &picked, false);
+                return;
             }
+            let sel = self.lib_select.as_mut().unwrap();
             if !sel.confirm {
                 sel.confirm = small_button(ui, tr("Remove from library")).clicked();
                 return;
@@ -193,20 +145,10 @@ impl App {
                 sel.confirm = false;
             }
         });
-        if let Some((id, on)) = to_list {
-            let res = self.db.set_many_in_list(id, &picked, on);
-            // Titles taken out of the list leave the page, so they must not stay picked.
-            if !on
-                && res.is_ok()
-                && let Some(l) = self.lists.iter().find(|l| l.id == id)
-            {
-                sel.remove(&l.keys);
-            }
-            self.lists_changed(res);
-        } else if remove {
+        if remove {
             let keys: Vec<String> = picked.into_iter().map(|t| t.key).collect();
             match self.db.remove_saved_titles(&keys) {
-                Ok(()) => sel.clear(),
+                Ok(()) => self.lib_select.as_mut().unwrap().clear(),
                 Err(e) => report(&mut self.error, format!("saving library: {e:#}")),
             }
             self.reload_saved();
@@ -242,6 +184,7 @@ impl App {
             Local => return self.ui_local_files(ui),
             Saved => {}
         }
+        self.folder_controls(ui);
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
             let before = self.lib_sort;
@@ -259,46 +202,6 @@ impl App {
                     ui.selectable_value(&mut self.lib_kind, k, k.label());
                 }
             });
-            let previous = self.lib_list;
-            let list = self.lists.iter().find(|l| Some(l.id) == self.lib_list);
-            dropdown(ui, "lib_list", tr("List"), list.map_or(tr("All saved"), |l| l.name.as_str()), |ui| {
-                ui.selectable_value(&mut self.lib_list, None, tr("All saved"));
-                for l in &self.lists {
-                    ui.selectable_value(&mut self.lib_list, Some(l.id), &l.name);
-                }
-            });
-            if previous != self.lib_list {
-                self.delete_list = None;
-            }
-            ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("List name")).char_limit(60).desired_width(140.0)).accessible_name(tr("List name"));
-            let mut res = None;
-            let named = !self.list_name.trim().is_empty();
-            if small_button_enabled(ui, tr("New list"), named).clicked() {
-                res = Some(self.db.create_list(&self.list_name).map(|id| self.lib_list = Some(id)));
-            }
-            if let Some(id) = self.lib_list {
-                if small_button_enabled(ui, tr("Rename"), named).clicked() {
-                    res = Some(self.db.rename_list(id, &self.list_name));
-                }
-                if self.delete_list == Some(id) {
-                    field_label(ui, tr("Delete this list? Its titles stay saved."));
-                    if small_button(ui, tr("Confirm deletion")).clicked() {
-                        self.delete_list = None;
-                        res = Some(self.db.delete_list(id));
-                    }
-                    if small_button(ui, tr("Cancel")).clicked() {
-                        self.delete_list = None;
-                    }
-                } else if small_button(ui, tr("Delete list")).clicked() {
-                    self.delete_list = Some(id);
-                }
-            }
-            if let Some(res) = res {
-                if res.is_ok() {
-                    self.list_name.clear();
-                }
-                self.lists_changed(res);
-            }
             let edit = ui.add(egui::TextEdit::singleline(&mut self.lib_query).hint_text(tr("Filter by title")).desired_width(180.0)).accessible_name(tr("Filter library"));
             // `lost_focus`: egui takes the focus on Escape before this runs.
             if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && small_button(ui, icons::X).accessible_name(tr("Clear filter")).on_hover_text(tr("Clear filter")).clicked()) {
@@ -306,15 +209,18 @@ impl App {
             }
             if self.saved.is_empty() {
                 self.lib_select = None;
-            } else if small_button(ui, if self.lib_select.is_some() { tr("Done") } else { tr("Select") }).on_hover_text(tr("Pick several titles to list or remove")).clicked() {
+            } else if small_button(ui, if self.lib_select.is_some() { tr("Done") } else { tr("Select") }).on_hover_text(tr("Pick several titles to organize or remove")).clicked() {
                 self.lib_select = if self.lib_select.is_some() { None } else { Some(Selection::default()) };
             }
         });
         ui.add_space(4.0);
         let list = self.lists.iter().find(|l| Some(l.id) == self.lib_list);
+        let children: Vec<_> = self.lists.iter().filter(|f| f.parent == self.lib_list).collect();
+        let collapsed: std::collections::HashSet<_> = children.iter().filter(|f| f.grouped).flat_map(|f| &f.keys).collect();
         let items: Vec<MetaPreview> = saved_view(&self.saved, self.lib_kind, self.lib_sort, &self.lib_query)
             .into_iter()
             .filter(|t| list.is_none_or(|l| l.keys.contains(&t.key)))
+            .filter(|t| !collapsed.contains(&t.key))
             .filter_map(SavedTitle::preview)
             .collect();
         if !items.is_empty() && self.lib_select.is_none() {
@@ -324,34 +230,58 @@ impl App {
                 open = Some((items[pick_index(items.len(), getrandom::u32().unwrap_or(0))].clone(), false));
             }
         }
-        if self.saved.is_empty() {
-            muted(ui, tr("Nothing saved yet. Open a title and choose \"+ Library\"."));
-        } else if items.is_empty() {
-            muted(ui, if list.is_some() { tr("No titles match in this list.") } else { tr("No saved titles match.") });
+        if items.is_empty() && children.is_empty() {
+            muted(ui, if list.is_some() { tr("No titles match in this folder.") } else if self.saved.is_empty() {
+                tr("Nothing saved yet. Open a title and choose \"+ Library\".")
+            } else { tr("No saved titles match.") });
         }
+        let shown: Vec<_> = items.iter().map(|m| key::item(&m.kind, &m.id)).collect();
         if self.lib_select.is_some() {
-            let shown: Vec<String> = items.iter().map(|m| key::item(&m.kind, &m.id)).collect();
             self.ui_selection(ui, &shown);
-            let mut toggled = None;
-            // The salt of the normal strip, so entering and leaving selection keeps the scroll position.
-            card_strip(ui, "saved", items.len(), |ui, i| {
-                let m = &items[i];
-                let on = self.lib_select.as_ref().is_some_and(|s| s.contains(&shown[i]));
-                let (r, rect) = card(ui, CARD, &m.name);
+        }
+        let mut enter = None;
+        let folders: Vec<_> = self.lists.iter().filter(|f| f.parent == self.lib_list).collect();
+        let (columns, size) = grid_card_size(ui.available_width());
+        let slot = size * GROW + vec2(0.0, CAPTION_H);
+        let step = slot + vec2(8.0, 4.0);
+        let total = folders.len() + items.len();
+        let rows = total.div_ceil(columns);
+        let (_, grid) = ui.allocate_space(vec2(ui.available_width(), (rows as f32 * step.y - 4.0).max(0.0)));
+        // Keep a spare row on either side for Tab. Count skipped slots so widget IDs stay stable.
+        let first = (((ui.clip_rect().top() - grid.top()) / step.y).floor() as usize).saturating_sub(1).min(rows);
+        let last = (((ui.clip_rect().bottom() - grid.top()) / step.y).ceil() as usize + 1).min(rows);
+        ui.skip_ahead_auto_ids(first * columns);
+        for i in first * columns..(last * columns).min(total) {
+            let origin = grid.min + vec2((i % columns) as f32 * step.x, (i / columns) as f32 * step.y);
+            ui.scope_builder(UiBuilder::new().max_rect(egui::Rect::from_min_size(origin, slot)), |ui| {
+                if let Some(folder) = folders.get(i) {
+                    if self.folder_card(ui, folder, size, &mut want) {
+                        enter = Some(folder.id);
+                    }
+                    return;
+                }
+                let index = i - folders.len();
+                let (m, key) = (&items[index], &shown[index]);
+                let (r, rect) = card(ui, size, &m.name);
                 self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
                 meta_caption(ui, &r, rect, m);
-                card_check(ui, &r, rect, &m.name, on);
-                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if r.clicked() {
-                    toggled = Some(i);
+                if let Some(sel) = &mut self.lib_select {
+                    card_check(ui, &r, rect, &m.name, sel.contains(key));
+                    if r.clicked() {
+                        sel.toggle(key);
+                    }
+                } else {
+                    if card_play(ui, &r, rect, &m.name) {
+                        quick = Some(m.clone());
+                    }
+                    if r.on_hover_text(card_tip(m)).clicked() {
+                        open = Some((m.clone(), false));
+                    }
                 }
-                r
             });
-            if let (Some(i), Some(sel)) = (toggled, &mut self.lib_select) {
-                sel.toggle(&shown[i]);
-            }
-        } else {
-            self.ui_cards(ui, "saved", &items, &mut want, &mut open, &mut quick);
+        }
+        if enter.is_some() {
+            self.enter_folder(enter);
         }
         for u in want {
             self.fetch_poster(&ctx, u);

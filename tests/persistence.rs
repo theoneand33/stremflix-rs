@@ -465,3 +465,39 @@ fn addons_stored_before_the_adult_flag_are_unrated() {
     db.add_addon("https://old.example/manifest.json", &m).unwrap();
     assert_eq!(db.unrated_addons().unwrap(), ["https://bare.example/manifest.json"]);
 }
+
+#[test]
+fn old_lists_become_root_folders_and_deletion_only_removes_the_subtree() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("CREATE TABLE lists(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created INTEGER);
+        CREATE TABLE list_items(list_id INTEGER REFERENCES lists(id) ON DELETE CASCADE, title_key TEXT, added INTEGER);
+        CREATE TABLE saved_titles(key TEXT PRIMARY KEY, title TEXT, kind TEXT, poster TEXT, saved_at INTEGER);
+        INSERT INTO saved_titles VALUES ('movie:tt1','One','movie',NULL,1);
+        INSERT INTO lists VALUES (42,'Weekend',1);
+        INSERT INTO list_items VALUES (42,'movie:tt1',2);").unwrap();
+    drop(old);
+    let db = Db::open(&path).unwrap();
+    let root = &db.lists().unwrap()[0];
+    assert_eq!((root.id, root.parent, root.name.as_str()), (42, None, "Weekend"));
+    assert!(root.keys.contains("movie:tt1"));
+    let titles = db.saved_titles().unwrap();
+    let child = db.create_folder(Some(42), "Weekend", &titles, false).unwrap();
+    assert!(db.create_folder(Some(42), "WEEKEND", &[], false).is_err());
+    let group = db.create_folder(Some(child), "Night", &titles, true).unwrap();
+    db.rename_list(child, "Friday").unwrap();
+    db.create_folder(Some(42), "Été", &[], false).unwrap();
+    assert!(db.rename_list(child, "ÉTÉ").is_err());
+    db.create_folder(Some(child), "Été", &[], false).unwrap();
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    let folders = db.lists().unwrap();
+    let nested = folders.iter().find(|f| f.id == group).unwrap();
+    assert!(nested.grouped && nested.parent == Some(child) && nested.keys == root.keys);
+    db.delete_list(child).unwrap();
+    let remaining = db.lists().unwrap();
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining.contains(root) && remaining.iter().any(|f| f.name == "Été" && f.parent == Some(42)));
+    assert_eq!(db.saved_titles().unwrap(), titles);
+}
