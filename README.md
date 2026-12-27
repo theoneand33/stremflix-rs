@@ -61,11 +61,15 @@ The header shows Home, Discover and Library. Discover keeps the same name at eve
 
 ### Library and Home rows
 
-Library separates Saved titles, Calendar, Downloads and Local files. Saved titles and Local files have independent filters. Deleting a list requires confirmation and keeps its titles saved. Back from a title returns to the page you opened it from.
+Library separates Saved titles, Calendar, Downloads and Local files. Saved titles and Local files have independent filters. Back from a title returns to the page you opened it from.
 
-Surprise me in the Library tab opens one of the saved titles shown at random, so the type, list and title filters apply.
+Saved titles shows folders first, followed by posters. Existing lists become top-level folders. Open a folder to create another inside it, and use the breadcrumbs to return to any parent. Enter a name and choose **New folder** or **Rename**. Deleting a folder requires confirmation and removes its subfolders too. All titles stay saved.
 
-Select in the Library tab turns the saved titles into checkboxes. Pick some, or Select all for every title the filters show, then add them to a list, take them out of the open list, or remove them from the library. Titles stay picked when a filter hides them; the count says how many. Done leaves selection.
+Choose **Select** to pick titles, or **Select all** for every title shown. Changing filters keeps hidden selections and shows their count. Enter a name and choose **New folder from selection** to copy those titles into a folder. **Merge into group** collapses two or more selected titles behind a single card in the current view. Deleting the group reveals them again.
+
+**Add to Folder** on a title or selection opens a picker. Use › to browse inside a folder, check or uncheck a destination to change membership, or create a folder there with the selected titles. **Remove from folder** keeps titles saved. **Remove from library** removes them everywhere after confirmation. **Done** leaves selection.
+
+Sorting, type and title filters apply to the open folder’s titles. **Surprise me** opens a random title from those shown.
 
 Settings → Customize Home moves, hides, and renames the catalog rows on Home for the current profile. Saving an empty name, or Reset, restores the original title.
 

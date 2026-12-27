@@ -8,6 +8,7 @@ pub(crate) mod discover_page;
 pub(crate) mod episodes;
 pub(crate) mod fallback;
 pub(crate) mod file_picker;
+pub(crate) mod folders;
 pub(crate) mod geo;
 pub(crate) mod header;
 pub(crate) mod home_page;

@@ -478,11 +478,12 @@ struct App {
     library_folders: Vec<String>,
     /// Titles saved with "Add to library", newest first.
     saved: Vec<SavedTitle>,
-    /// User lists of saved titles; `lib_list` is the one shown in Library (`None` = all saved).
+    /// Folders of saved titles; `lib_list` is the one shown in Library (`None` = all saved).
     lists: Vec<List>,
     lib_list: Option<i64>,
-    /// Name typed for a new or renamed list.
+    /// Name typed for a new or renamed folder.
     list_name: String,
+    folder_picker: app::folders::FolderPicker,
     /// Saved series with episodes released in the last `NEW_EPISODE_DAYS` days (watched ones are hidden when drawn).
     new_episodes: Vec<(MetaPreview, Vec<Video>)>,
     /// Saved series with episodes releasing within `CALENDAR_DAYS` days, for the Library calendar.
@@ -728,6 +729,7 @@ impl App {
             lists: db.lists()?,
             lib_list: None,
             list_name: String::new(),
+            folder_picker: Default::default(),
             new_episodes: Vec::new(),
             upcoming: Vec::new(),
             new_eps_gen: 0,
@@ -1850,7 +1852,9 @@ impl App {
             // Own offset per tab and for the detail and search pages, so one page's scroll never carries into another.
             let margin = page_margin(self.tab, full.width());
             let kind = (self.tab == Tab::Discover).then_some(self.discover.kind.as_str());
-            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), kind, (self.tab == Tab::Library).then_some(self.library_section), self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
+            let folder = (self.library_section == app::library_page::LibrarySection::Saved).then_some(self.lib_list);
+            let library = (self.tab == Tab::Library).then_some((self.library_section, folder));
+            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), kind, library, self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: margin, right: margin, top: 0, bottom: 32 }).show(ui, |ui| {
                     if !banner {
                         ui.add_space(HEADER_H + 8.0);
@@ -2305,7 +2309,95 @@ mod tests {
     }
 
     #[test]
-    fn selected_library_titles_are_listed_and_removed_together() {
+    fn library_grid_builds_only_nearby_cards_but_selects_every_match() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        for i in 0..150 {
+            app.saved.push(SavedTitle { key: key::item("movie", &format!("tt{i}")), title: format!("Movie {i}"), kind: "movie".into(), poster: None, year: None, rating: None, last_watched: None });
+        }
+        let seen = click_on(&mut app, &ctx, App::ui_library, "Select");
+        assert!(seen.contains_key("Movie 0") && !seen.contains_key("Movie 149"));
+        let picked = click_on(&mut app, &ctx, App::ui_library, "Select all");
+        assert!(picked.contains_key("150 selected"));
+    }
+
+    #[test]
+    fn deeply_nested_folders_can_navigate_to_root_and_delete_the_whole_tree() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let root = app.db.create_list("Top").unwrap();
+        let mut parent = root;
+        for i in 0..1001 {
+            parent = app.db.create_folder(Some(parent), &format!("Level {i}"), &[], false).unwrap();
+        }
+        app.reload_saved();
+        app.enter_folder(Some(parent));
+        let path = page_frame(&ctx, vec![], |ui| {
+            ui.set_clip_rect(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 100000.0)));
+            app.ui_library(ui);
+        });
+        assert!(path.contains_key("Top") && path.contains_key("Level 1000"));
+        click_on(&mut app, &ctx, App::ui_library, "All saved");
+        assert_eq!(app.lib_list, None);
+        app.db.delete_list(root).unwrap();
+        assert!(app.db.lists().unwrap().is_empty());
+    }
+
+    #[test]
+    fn folders_from_selection_and_groups_keep_separate_memberships() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
+        for name in ["Alpha", "Beta", "Alpine"] {
+            app.toggle_saved(&MetaPreview { id: name.to_lowercase(), kind: "movie".into(), name: name.into(), ..Default::default() });
+        }
+        click(&mut app, "Select");
+        click(&mut app, "Alpha");
+        click(&mut app, "Beta");
+        app.list_name = "Weekend".into();
+        let root = click(&mut app, "New folder from selection");
+        assert!(root["Weekend"].x < root["Alpha"].x);
+        let inside = click(&mut app, "Weekend");
+        assert!(inside.contains_key("Alpha") && inside.contains_key("Beta") && !inside.contains_key("Alpine"));
+        click(&mut app, "Select");
+        click(&mut app, "Select all");
+        app.list_name = "Pair".into();
+        let grouped = click(&mut app, "Merge into group");
+        assert!(grouped.contains_key("Pair") && !grouped.contains_key("Alpha") && !grouped.contains_key("Beta"));
+        let pair = click(&mut app, "Pair");
+        assert!(pair.contains_key("Alpha") && pair.contains_key("Beta"));
+        click(&mut app, "Weekend");
+        click(&mut app, "Pair");
+        click(&mut app, "Delete folder");
+        let restored = click(&mut app, "Confirm deletion");
+        assert!(restored.contains_key("Alpha") && !restored.contains_key("Alpine"));
+        app.lib_query = "Al".into();
+        click(&mut app, "Surprise me");
+        assert_eq!(app.opening.unwrap().1, "Alpha");
+    }
+
+    #[test]
+    fn picker_creates_a_child_in_the_chosen_branch() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
+        let parent = app.db.create_list("Weekend").unwrap();
+        app.reload_saved();
+        app.toggle_saved(&MetaPreview { id: "one".into(), kind: "movie".into(), name: "One".into(), ..Default::default() });
+        click(&mut app, "Select");
+        click(&mut app, "One");
+        click(&mut app, "Add to Folder");
+        click(&mut app, "Open Weekend");
+        click(&mut app, "New folder name");
+        page_frame(&ctx, vec![egui::Event::Text("Sunday".into())], |ui| app.ui_library(ui));
+        click(&mut app, "Create");
+        let child = app.lists.iter().find(|f| f.name == "Sunday").unwrap();
+        assert_eq!(child.parent, Some(parent));
+        assert!(child.keys.contains("movie:one"));
+    }
+
+    #[test]
+    fn selected_library_titles_are_filed_and_removed_together() {
         let (_dir, mut app) = test_app();
         app.go_tab(Tab::Library);
         for name in ["Alpha", "Beta", "Gamma"] {
@@ -2325,9 +2417,17 @@ mod tests {
         let seen = click(&mut app, "Select all");
         assert!(seen.contains_key("2 selected (1 not shown)"), "{seen:?}");
         app.lib_query.clear();
-        click(&mut app, "Add to list");
+        click(&mut app, "Add to Folder");
         click(&mut app, "Favs");
         assert_eq!(app.lists[0].keys, ["movie:alpha", "movie:beta"].map(String::from).into());
+        // Mixed membership fills the missing title. A second click removes both.
+        app.db.set_in_list(app.lists[0].id, &app.saved[1], false).unwrap();
+        app.reload_saved();
+        for expected in [2, 0, 2] {
+            click(&mut app, "Add to Folder");
+            click(&mut app, "Favs");
+            assert_eq!(app.lists[0].keys.len(), expected);
+        }
         // Removing needs a confirmation, and changing the selection withdraws the question.
         click(&mut app, "Remove from library");
         let seen = click(&mut app, "Beta");
@@ -2345,7 +2445,7 @@ mod tests {
         app.lists_changed(Ok(()));
         app.lib_select.as_mut().unwrap().toggle("movie:delta"); // picked under All saved, not in the list
         click(&mut app, "Gamma");
-        let seen = click(&mut app, "Remove from list");
+        let seen = click(&mut app, "Remove from folder");
         assert!(seen.contains_key("1 selected (1 not shown)") && app.lists[0].keys.is_empty(), "{seen:?}");
         assert_eq!(left(&app), ["Delta", "Gamma"], "both stay saved");
         click(&mut app, "Done");
@@ -2441,7 +2541,7 @@ mod tests {
     }
 
     #[test]
-    fn add_to_list_menu_stays_open_to_name_and_create_a_list() {
+    fn folder_picker_stays_open_to_name_and_create_a_folder() {
         let (_dir, mut app) = test_app();
         let meta = MetaPreview { id: "tt1".into(), kind: "movie".into(), name: "M".into(), ..Default::default() };
         let ctx = egui::Context::default();
@@ -2461,12 +2561,12 @@ mod tests {
         };
         let mut seen = frame(&mut app, vec![]);
         // Press, release, then a frame for the result: the menu opens, the field takes focus, Create runs.
-        for label in ["Add to list", "New list name"] {
+        for label in ["Add to Folder", "New folder name"] {
             for events in click(seen[label]) {
                 frame(&mut app, events);
             }
             seen = frame(&mut app, vec![]);
-            assert!(seen.contains_key("New list name"), "menu open after clicking {label}");
+            assert!(seen.contains_key("New folder name"), "menu open after clicking {label}");
         }
         frame(&mut app, vec![egui::Event::Text("Favs".into())]);
         for events in click(seen["Create"]) {
@@ -2477,7 +2577,7 @@ mod tests {
 
         // Enter creates too. The new list's row moved the field down, so look it up again.
         seen = frame(&mut app, vec![]);
-        for events in click(seen["New list name"]) {
+        for events in click(seen["New folder name"]) {
             frame(&mut app, events);
         }
         frame(&mut app, vec![egui::Event::Text("Later".into())]);
@@ -3153,16 +3253,16 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_list_requires_confirmation() {
+    fn deleting_a_folder_requires_confirmation() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
         app.lib_list = Some(app.db.create_list("Weekend").unwrap());
         app.reload_saved();
         let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
-        click(&mut app, "Delete list");
+        click(&mut app, "Delete folder");
         click(&mut app, "Cancel");
         assert_eq!(app.db.lists().unwrap().len(), 1);
-        click(&mut app, "Delete list");
+        click(&mut app, "Delete folder");
         click(&mut app, "Confirm deletion");
         assert!(app.db.lists().unwrap().is_empty());
     }

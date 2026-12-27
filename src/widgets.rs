@@ -938,6 +938,10 @@ pub const CAPTION_H: f32 = 44.0;
 pub fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> (egui::Response, egui::Rect) {
     // Reserve room for the grown card so the scroll area doesn't clip it.
     let (slot, r) = ui.allocate_exact_size(size * GROW + vec2(0.0, CAPTION_H), Sense::click());
+    // Bring spare cards into view so Tab can advance beyond the currently built rows or strip.
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let target = if r.is_pointer_button_down_on() { 0.96 } else if r.contains_pointer() || r.has_focus() { GROW } else { 1.0 };
     let s = ui.ctx().animate_value_with_time(r.id, target, 0.15);
@@ -972,9 +976,6 @@ pub fn card_strip(ui: &mut egui::Ui, salt: &str, n: usize, mut add: impl FnMut(&
             let at = egui::Rect::from_min_size(origin + vec2(i as f32 * step, 0.0), slot);
             ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
                 let r = add(ui, i);
-                if r.gained_focus() {
-                    r.scroll_to_me(None);
-                }
                 // The scroll viewport clips, so a visible third-to-last card means near the end.
                 near_end |= i + 3 >= n && ui.is_rect_visible(r.rect);
             });
@@ -1035,6 +1036,10 @@ pub fn card_edge(ui: &egui::Ui, rect: egui::Rect) {
 pub fn card_play(ui: &mut egui::Ui, card: &egui::Response, rect: egui::Rect, label: &str) -> bool {
     let b = egui::Rect::from_center_size(rect.center(), vec2(56.0, 56.0));
     let r = ui.interact(b, card.id.with("play"), Sense::click());
+    // Shift+Tab reaches the play button before its card.
+    if r.gained_focus() {
+        card.scroll_to_me(None);
+    }
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Play {title}", title = label)));
     if card.contains_pointer() || r.has_focus() {
         let p = ui.painter();
@@ -1096,6 +1101,29 @@ mod tests {
         assert_eq!(whole(0.0), 0, "cut off in the row");
         let shown = (1..20).map(|i| whole(f64::from(i) * 0.2)).max();
         assert_eq!(shown, Some(1), "once, in the tooltip");
+    }
+
+    #[test]
+    fn tab_scrolls_the_next_poster_into_view() {
+        let ctx = egui::Context::default();
+        let mut visible = false;
+        for i in 0..20 {
+            let mut input = egui::RawInput { time: Some(i as f64 / 10.0), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 400.0))), ..Default::default() };
+            if i == 2 {
+                input.events.push(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+            ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let (first, _) = card(ui, CARD, "First");
+                    if i == 1 {
+                        first.request_focus();
+                    }
+                    let (next, _) = card(ui, CARD, "Next");
+                    visible = next.has_focus() && next.rect.bottom() <= ui.clip_rect().bottom() + 1.0;
+                });
+            }).textures_delta.clear();
+        }
+        assert!(visible);
     }
 
     #[test]

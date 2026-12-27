@@ -117,19 +117,21 @@ pub struct SavedTitle {
     pub last_watched: Option<i64>,
 }
 
-/// A user list ("collection") of saved titles.
+/// A saved-title folder. Groups also collapse their members in the parent view.
 #[derive(Debug, Clone, PartialEq)]
 pub struct List {
+    pub parent: Option<i64>,
+    pub grouped: bool,
     pub id: i64,
     pub name: String,
     /// Saved-title keys in the list.
     pub keys: std::collections::HashSet<String>,
 }
 
-/// Trimmed list name, or an error unless it is 1–60 characters.
+/// Trimmed folder name, or an error unless it is 1–60 characters.
 fn list_name(name: &str) -> Result<&str> {
     let n = name.trim();
-    anyhow::ensure!((1..=60).contains(&n.chars().count()), "list names are 1–60 characters");
+    anyhow::ensure!((1..=60).contains(&n.chars().count()), "folder names are 1–60 characters");
     Ok(n)
 }
 
@@ -203,13 +205,30 @@ impl Db {
                  poster TEXT, saved_at INTEGER NOT NULL DEFAULT (unixepoch()));
              CREATE TABLE IF NOT EXISTS downloads (path TEXT PRIMARY KEY, kind TEXT NOT NULL, meta_id TEXT NOT NULL,
                  video_id TEXT NOT NULL, title TEXT NOT NULL, added_at INTEGER NOT NULL DEFAULT (unixepoch()));
-             CREATE TABLE IF NOT EXISTS lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                 created INTEGER NOT NULL DEFAULT (unixepoch()));
-             CREATE TABLE IF NOT EXISTS list_items (list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
-                 title_key TEXT NOT NULL, added INTEGER NOT NULL DEFAULT (unixepoch()), PRIMARY KEY (list_id, title_key));
              -- Rows of `downloads` that automatic downloads made. Apart from them, so replacing a row there can't lose or set this.
              CREATE TABLE IF NOT EXISTS auto_downloads (path TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, watched_at INTEGER);",
         )?;
+        // The old table's global UNIQUE constraint prevents same-named folders in different branches.
+        // Rebuild both tables together so foreign keys never cascade through the migrated memberships.
+        let tx = conn.unchecked_transaction()?;
+        let legacy: bool = tx.query_row("SELECT count(*) > 0 FROM pragma_table_info('lists')
+            WHERE name = 'id' AND NOT EXISTS (SELECT 1 FROM pragma_table_info('lists') WHERE name = 'parent')", [], |r| r.get(0))?;
+        if legacy {
+            tx.execute_batch("ALTER TABLE lists RENAME TO old_lists; ALTER TABLE list_items RENAME TO old_items;")?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS lists (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES lists(id) CHECK(parent != id),
+                 name TEXT NOT NULL COLLATE NOCASE, grouped INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT (unixepoch()));
+             CREATE INDEX IF NOT EXISTS list_children ON lists(parent);
+             CREATE TABLE IF NOT EXISTS list_items (list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+                 title_key TEXT NOT NULL, added INTEGER NOT NULL DEFAULT (unixepoch()), PRIMARY KEY (list_id, title_key));",
+        )?;
+        if legacy {
+            tx.execute_batch("INSERT INTO lists(id, name, created) SELECT id, name, created FROM old_lists;
+                INSERT INTO list_items SELECT list_id, title_key, added FROM old_items;
+                DROP TABLE old_items; DROP TABLE old_lists;")?;
+        }
+        tx.commit()?;
         // Columns added after a table first shipped; older rows take the default.
         let added: [(&str, &str); 9] = [
             ("progress", "poster TEXT"),
@@ -517,36 +536,44 @@ impl Db {
             .collect())
     }
 
-    /// New list; the name is trimmed, 1–60 characters, and unique ignoring case.
     pub fn create_list(&self, name: &str) -> Result<i64> {
-        self.write_list_name(None, name)?;
-        Ok(self.conn.last_insert_rowid())
+        self.create_folder(None, name, &[], false)
+    }
+
+    /// Create and populate a folder atomically. Parents are immutable, so a cycle cannot be introduced.
+    pub fn create_folder(&self, parent: Option<i64>, name: &str, titles: &[SavedTitle], grouped: bool) -> Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        let name = self.check_folder_name(parent, None, name)?;
+        self.conn.execute("INSERT INTO lists (parent, name, grouped) VALUES (?1, ?2, ?3)", params![parent, name, grouped])?;
+        let id = self.conn.last_insert_rowid();
+        self.write_members(id, titles, true)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn rename_list(&self, id: i64, name: &str) -> Result<()> {
-        self.write_list_name(Some(id), name)
-    }
-
-    fn write_list_name(&self, id: Option<i64>, name: &str) -> Result<()> {
-        let name = list_name(name)?;
         self.transaction(|| {
-            // SQLite NOCASE only folds ASCII. Check and write in one transaction, even on older databases.
-            let mut st = self.conn.prepare("SELECT name FROM lists WHERE id IS NOT ?1")?;
-            for other in st.query_map([id], |r| r.get::<_, String>(0))? {
-                anyhow::ensure!(!unicase::eq(name, other?.as_str()), "a list with that name already exists");
-            }
-            if let Some(id) = id {
-                self.conn.execute("UPDATE lists SET name = ?2 WHERE id = ?1", params![id, name])?;
-            } else {
-                self.conn.execute("INSERT INTO lists (name) VALUES (?1)", [name])?;
-            }
+            let parent = self.conn.query_row("SELECT parent FROM lists WHERE id = ?1", [id], |r| r.get(0))?;
+            let name = self.check_folder_name(parent, Some(id), name)?;
+            self.conn.execute("UPDATE lists SET name = ?2 WHERE id = ?1", params![id, name])?;
             Ok(())
         })
     }
 
-    /// Its items go with it (cascade); the titles stay saved.
+    fn check_folder_name<'a>(&self, parent: Option<i64>, id: Option<i64>, name: &'a str) -> Result<&'a str> {
+        let name = list_name(name)?;
+        // SQLite NOCASE only folds ASCII. Check siblings and write in the same transaction.
+        let mut st = self.conn.prepare("SELECT name FROM lists WHERE parent IS ?1 AND id IS NOT ?2")?;
+        for other in st.query_map(params![parent, id], |r| r.get::<_, String>(0))? {
+            anyhow::ensure!(!unicase::eq(name, other?.as_str()), "a folder with that name already exists here");
+        }
+        Ok(name)
+    }
+
+    /// Delete the subtree in one statement to avoid SQLite's cascading trigger depth limit.
     pub fn delete_list(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM lists WHERE id = ?1", [id])?;
+        self.conn.execute("WITH RECURSIVE subtree(id) AS (SELECT ?1 UNION ALL SELECT lists.id FROM lists JOIN subtree ON lists.parent = subtree.id)
+            DELETE FROM lists WHERE id IN subtree", [id])?;
         Ok(())
     }
 
@@ -557,24 +584,26 @@ impl Db {
 
     /// [`Db::set_in_list`] for many titles, in one transaction.
     pub fn set_many_in_list(&self, id: i64, titles: &[SavedTitle], on: bool) -> Result<()> {
-        self.transaction(|| {
-            titles.iter().try_for_each(|t| {
-                if on {
-                    self.add_saved_title(t)?;
-                    self.conn.execute("INSERT OR IGNORE INTO list_items (list_id, title_key) VALUES (?1, ?2)", params![id, t.key])?;
-                } else {
-                    self.conn.execute("DELETE FROM list_items WHERE list_id = ?1 AND title_key = ?2", params![id, t.key])?;
-                }
-                Ok(())
-            })
-        })
+        self.transaction(|| self.write_members(id, titles, on))
+    }
+
+    fn write_members(&self, id: i64, titles: &[SavedTitle], on: bool) -> Result<()> {
+        for t in titles {
+            if on {
+                self.add_saved_title(t)?;
+                self.conn.execute("INSERT OR IGNORE INTO list_items (list_id, title_key) VALUES (?1, ?2)", params![id, t.key])?;
+            } else {
+                self.conn.execute("DELETE FROM list_items WHERE list_id = ?1 AND title_key = ?2", params![id, t.key])?;
+            }
+        }
+        Ok(())
     }
 
     /// Lists by name (case-insensitive), with their title keys.
     pub fn lists(&self) -> Result<Vec<List>> {
-        let mut st = self.conn.prepare("SELECT id, name FROM lists ORDER BY name")?;
+        let mut st = self.conn.prepare("SELECT id, name, parent, grouped FROM lists ORDER BY name")?;
         let mut lists: Vec<List> =
-            st.query_map([], |r| Ok(List { id: r.get(0)?, name: r.get(1)?, keys: Default::default() }))?.collect::<rusqlite::Result<_>>()?;
+            st.query_map([], |r| Ok(List { id: r.get(0)?, name: r.get(1)?, parent: r.get(2)?, grouped: r.get(3)?, keys: Default::default() }))?.collect::<rusqlite::Result<_>>()?;
         let mut st = self.conn.prepare("SELECT list_id, title_key FROM list_items")?;
         for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
             let (id, key) = r?;
