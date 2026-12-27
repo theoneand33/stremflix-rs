@@ -55,11 +55,13 @@ cargo test
 
 Addons lists installed addons in priority order; Up/Down reorder them, and the stream list and Home rows follow. The All/Movies/Shows switch orders metadata, streams, and subtitles per type; catalog rows and search keep the global order. Each addon shows whether it is reachable, timed out, or unreachable. Details shows an addon's id, types, resources, and catalogs. Streams are grouped by addon. `externalUrl` streams open in the browser; `ytId` streams play through yt-dlp, as do the trailer buttons on a title's detail page (from `trailerStreams` or legacy `trailers`).
 
-A new profile opens on Home. If there are no catalogs, use Addons there or in the profile menu to install one. You can also open local files directly.
+A new profile opens on Home. If there are no catalogs, use Addons there or in the profile menu to install one. You can also drop a video or paste a video path on the welcome screen or in Library → Local files.
 
-The header shows Home, Discover and Library. When your browsable catalogs cover movies and series only, wide windows show Movies and TV Shows in place of Discover. Pick a catalog and filters in the rows above the posters. Addons and Settings are in the profile menu (the round avatar at the right). Settings → Appearance → Customize navigation hides Discover, Library, or the Library page's Calendar. The search button, `/` or Ctrl+F (both can be changed in Settings) opens the search palette, which lists recent searches; press Enter there to open a results page with one row for each catalog that supports the `search` extra. Rows fill in as addons reply. Esc closes the palette; Esc or the mouse's back button leaves a title or results page. Errors and notices show as cards in the bottom-right corner (top right, under the top bar, during playback).
+The header shows Home, Discover and Library. Discover keeps the same name at every window size. Choose the type (Movies, Shows or another available type) above the catalog. Pick a catalog and filters in the rows above the posters. Addons and Settings are in the profile menu (the round avatar at the right). Settings → Appearance → Customize navigation hides Discover, Library, or the Library page's Calendar. The search button, `/` or Ctrl+F (both can be changed in Settings) opens the search palette, which lists recent searches; press Enter there to open a results page with one row for each catalog that supports the `search` extra. Rows fill in as addons reply. Esc closes the palette; Esc or the mouse's back button leaves a title or results page. Errors and notices show as cards in the bottom-right corner (top right, under the top bar, during playback).
 
 ### Library and Home rows
+
+Library separates Saved titles, Calendar, Downloads and Local files. Saved titles and Local files have independent filters. Deleting a list requires confirmation and keeps its titles saved. Back from a title returns to the page you opened it from.
 
 Surprise me in the Library tab opens one of the saved titles shown at random, so the type, list and title filters apply.
 

@@ -45,7 +45,7 @@ impl App {
             if self.selected.is_some() && self.tab == Tab::Home {
                 ui.add_space(14.0);
                 if island_button(ui, icons::ARROW_LEFT, tr("Back to browse")).clicked() {
-                    self.close_details();
+                    self.go_back();
                 }
             }
             // A clicked title shows no page until its addons reply.
@@ -56,20 +56,15 @@ impl App {
             ui.min_rect().right()
         }).inner;
         let locked = self.locked();
-        let mut tabs = vec![(Tab::Home, tr("Home"), None)];
+        let mut tabs = vec![(Tab::Home, tr("Home"))];
         if self.show_discover {
-            if self.split_discover(full.width()) {
-                tabs.push((Tab::Discover, tr("Movies"), Some("movie")));
-                tabs.push((Tab::Discover, tr("TV Shows"), Some("series")));
-            } else {
-                tabs.push((Tab::Discover, tr("Discover"), None));
-            }
+            tabs.push((Tab::Discover, tr("Discover")));
         }
         if self.show_library {
-            tabs.push((Tab::Library, tr("Library"), None));
+            tabs.push((Tab::Library, tr("Library")));
         }
         // Keep the tabs centered when Back or the loading spinner appears.
-        let nav_w = tabs.iter().map(|(_, name, _)| nav_width(ui, name)).sum::<f32>() + 2.0 * (tabs.len() - 1) as f32 + 10.0;
+        let nav_w = tabs.iter().map(|(_, name)| nav_width(ui, name)).sum::<f32>() + 2.0 * (tabs.len() - 1) as f32 + 10.0;
         let right_controls = 32.0 + 10.0 + 2.0 * (HEADER_GAP + 42.0);
         let left = (bar.center().x - nav_w * 0.5).max(left_end + 10.0).min(inner.right() - right_controls - nav_w);
         let nav = egui::Rect::from_min_size(pos2(left, bar.center().y - 22.0), vec2(nav_w, 44.0));
@@ -78,17 +73,14 @@ impl App {
         let mut sel_rect = None;
         ui.scope_builder(UiBuilder::new().max_rect(nav.shrink(5.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (tab, name, kind) in tabs {
-                let current = self.tab == tab && kind.is_none_or(|k| k == self.discover.kind)
+            for (tab, name) in tabs {
+                let current = self.tab == tab
                     && (tab != Tab::Home || (self.selected.is_none() && self.search_page.is_none()));
                 let r = nav_tab(ui, name, current);
                 if current {
                     sel_rect = Some((r.id, r.rect));
                 }
                 if r.clicked() {
-                    if let Some(k) = kind {
-                        self.discover.kind = k.into();
-                    }
                     self.go_tab(tab);
                 }
             }
@@ -108,7 +100,7 @@ impl App {
         }
         self.ui_queue_button(ui, search.translate(vec2(42.0 + HEADER_GAP, 0.0)));
         let shown = if self.profile.is_empty() { tr("Default").to_string() } else { self.profile.clone() };
-        let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown));
+        let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown)).on_hover_text(if locked { tr("Settings") } else { tr("Addons and settings") });
         egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_END).show(|ui| {
             ui.set_width(200.0);
             menu_heading(ui, &shown);
@@ -174,20 +166,22 @@ impl App {
                         caption(ui, tr("Recent searches"));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| clear = link_button(ui, tr("Clear")).clicked());
                     });
-                    for (i, q) in self.search_history.iter().enumerate() {
-                        let r = menu_item(ui, icons::MAGNIFYING_GLASS, q);
-                        let x = egui::Rect::from_center_size(pos2(r.rect.right() - 20.0, r.rect.center().y), vec2(28.0, 28.0));
-                        let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_text(tr("Remove"));
-                        xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Remove {q} from recent searches", q)));
-                        if r.hovered() || xr.hovered() {
-                            ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::new(14.0, phosphor()), weak);
+                    egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.85 - 120.0).show(ui, |ui| {
+                        for (i, q) in self.search_history.iter().enumerate() {
+                            let r = menu_item(ui, icons::MAGNIFYING_GLASS, q);
+                            let x = egui::Rect::from_center_size(pos2(r.rect.right() - 20.0, r.rect.center().y), vec2(28.0, 28.0));
+                            let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_text(tr("Remove"));
+                            xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Remove {q} from recent searches", q)));
+                            if r.hovered() || xr.hovered() {
+                                ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::new(14.0, phosphor()), weak);
+                            }
+                            if xr.clicked() {
+                                del = Some(i);
+                            } else if r.clicked() {
+                                run = Some(q.clone());
+                            }
                         }
-                        if xr.clicked() {
-                            del = Some(i);
-                        } else if r.clicked() {
-                            run = Some(q.clone());
-                        }
-                    }
+                    });
                 }
             });
         });
@@ -280,6 +274,7 @@ impl App {
         if tab == Tab::Home && self.tab == Tab::Home && self.selected.is_some() {
             self.close_details();
         }
+        self.browse_origin = None;
         self.tab = tab;
         self.search_page = None;
     }
@@ -288,9 +283,16 @@ impl App {
     pub(crate) fn go_back(&mut self) {
         if self.file_pick.is_some() {
             self.clear_file_pick();
-        } else if !self.cancel_opening() && self.tab == Tab::Home {
+        } else if self.cancel_opening() {
+            if let Some(tab) = self.browse_origin.take() {
+                self.tab = tab;
+            }
+        } else if self.tab == Tab::Home {
             if self.selected.is_some() {
+                let origin = self.browse_origin.take();
                 self.close_details();
+                self.scroll_top = false;
+                self.tab = origin.unwrap_or(Tab::Home);
             } else {
                 self.search_page = None;
             }

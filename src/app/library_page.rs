@@ -2,6 +2,15 @@
 
 use crate::*;
 
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub(crate) enum LibrarySection {
+    #[default]
+    Saved,
+    Calendar,
+    Downloads,
+    Local,
+}
+
 impl App {
     /// Queue stream `source` (http URL or magnet) for the downloads folder as `d`; it starts when a slot is free.
     /// `hint` (a file name or URL path) gives the file extension.
@@ -121,7 +130,7 @@ impl App {
                 let field = ui.visuals().panel_fill;
                 let r = ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("New list…")).char_limit(60).desired_width(140.0).background_color(field)).accessible_name(tr("New list name"));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.list_name.trim().is_empty();
-                if small_button(ui, tr("Create")).clicked() || enter {
+                if ui.add_enabled_ui(!self.list_name.trim().is_empty(), |ui| small_button(ui, tr("Create"))).inner.clicked() || enter {
                     match self.db.create_list(&self.list_name) {
                         Ok(id) => {
                             self.list_name.clear();
@@ -208,9 +217,33 @@ impl App {
         let ctx = ui.ctx().clone();
         let (mut want, mut open, mut quick) = (Vec::new(), None, None);
         browse_heading(ui, tr("Library"));
+        use LibrarySection::*;
+        if !self.show_calendar && self.library_section == Calendar {
+            self.library_section = Saved;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (section, label) in [(Saved, tr("Saved titles")), (Calendar, tr("Calendar")), (Downloads, tr("Downloads")), (Local, tr("Local files"))] {
+                if section == Calendar && !self.show_calendar {
+                    continue;
+                }
+                if pill(ui, label, section == self.library_section, egui::Role::RadioButton).clicked() {
+                    self.library_section = section;
+                    self.delete_list = None;
+                    if section == Calendar {
+                        self.fetch_new_episodes(&ctx);
+                    }
+                }
+            }
+        });
+        ui.add_space(16.0);
+        match self.library_section {
+            Calendar => return self.ui_calendar(ui),
+            Downloads => return self.ui_downloads(ui),
+            Local => return self.ui_local_files(ui),
+            Saved => {}
+        }
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
-            section_heading(ui, tr("Saved titles"));
             let before = self.lib_sort;
             dropdown(ui, "lib_sort", tr("Sort by"), self.lib_sort.label(), |ui| {
                 for s in [LibSort::Added, LibSort::Title, LibSort::Watched, LibSort::Rating, LibSort::Year] {
@@ -226,6 +259,7 @@ impl App {
                     ui.selectable_value(&mut self.lib_kind, k, k.label());
                 }
             });
+            let previous = self.lib_list;
             let list = self.lists.iter().find(|l| Some(l.id) == self.lib_list);
             dropdown(ui, "lib_list", tr("List"), list.map_or(tr("All saved"), |l| l.name.as_str()), |ui| {
                 ui.selectable_value(&mut self.lib_list, None, tr("All saved"));
@@ -233,17 +267,30 @@ impl App {
                     ui.selectable_value(&mut self.lib_list, Some(l.id), &l.name);
                 }
             });
+            if previous != self.lib_list {
+                self.delete_list = None;
+            }
             ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("List name")).char_limit(60).desired_width(140.0)).accessible_name(tr("List name"));
             let mut res = None;
-            if small_button(ui, tr("New list")).clicked() {
+            let named = !self.list_name.trim().is_empty();
+            if ui.add_enabled_ui(named, |ui| small_button(ui, tr("New list"))).inner.clicked() {
                 res = Some(self.db.create_list(&self.list_name).map(|id| self.lib_list = Some(id)));
             }
             if let Some(id) = self.lib_list {
-                if small_button(ui, tr("Rename")).clicked() {
+                if ui.add_enabled_ui(named, |ui| small_button(ui, tr("Rename"))).inner.clicked() {
                     res = Some(self.db.rename_list(id, &self.list_name));
                 }
-                if small_button(ui, tr("Delete list")).on_hover_text(tr("Its titles stay saved")).clicked() {
-                    res = Some(self.db.delete_list(id));
+                if self.delete_list == Some(id) {
+                    field_label(ui, tr("Delete this list? Its titles stay saved."));
+                    if small_button(ui, tr("Confirm deletion")).clicked() {
+                        self.delete_list = None;
+                        res = Some(self.db.delete_list(id));
+                    }
+                    if small_button(ui, tr("Cancel")).clicked() {
+                        self.delete_list = None;
+                    }
+                } else if small_button(ui, tr("Delete list")).clicked() {
+                    self.delete_list = Some(id);
                 }
             }
             if let Some(res) = res {
@@ -311,37 +358,46 @@ impl App {
         }
         if let Some((m, _)) = open {
             // The detail page lives on the Home tab.
-            self.tab = Tab::Home;
+            self.enter_title();
             self.open_meta(&ctx, m, false);
         }
         if let Some(m) = quick {
             self.quick_play(&ctx, m);
         }
-        ui.add_space(18.0);
+    }
+
+    fn ui_calendar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let live: Vec<_> = self.upcoming.iter().filter(|(m, _)| self.saved.iter().any(|t| t.key == key::item("series", &m.id))).cloned().collect();
+        let groups = calendar_groups(&live, unix_days());
+        if self.calendar_pending > 0 {
+            muted(ui, tr("Checking upcoming episodes…"));
+        } else if self.calendar_failed {
+            muted(ui, tr("Some series could not be checked."));
+            if small_button(ui, tr("Retry")).clicked() {
+                self.fetch_new_episodes(&ctx);
+            }
+        } else if groups.is_empty() {
+            muted(ui, tr("No upcoming episodes for saved series in the next 30 days."));
+        }
         let mut cal_open = None;
-        if self.show_calendar {
-            egui::CollapsingHeader::new(heading_text(ui, tr("Calendar"), 20.0)).id_salt("calendar").show(ui, |ui| {
-                let live: Vec<_> = self.upcoming.iter().filter(|(m, _)| self.saved.iter().any(|t| t.key == key::item("series", &m.id))).cloned().collect();
-                let groups = calendar_groups(&live, unix_days());
-                if groups.is_empty() {
-                    muted(ui, tr("No upcoming episodes for saved series in the next 30 days (or still loading)."));
+        for (head, eps) in groups {
+            ui.label(RichText::new(head).strong());
+            for (m, v) in eps {
+                let text = format!("{}  S{}E{}  {}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0), v.title.as_deref().unwrap_or(""));
+                if ui.link(text).clicked() {
+                    cal_open = Some(m.clone());
                 }
-                for (head, eps) in groups {
-                    ui.label(RichText::new(head).strong());
-                    for (m, v) in eps {
-                        let text = format!("{}  S{}E{}  {}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0), v.title.as_deref().unwrap_or(""));
-                        if ui.link(text).clicked() {
-                            cal_open = Some(m.clone());
-                        }
-                    }
-                }
-            });
+            }
         }
         if let Some(m) = cal_open {
-            self.tab = Tab::Home;
+            self.enter_title();
             self.open_meta(&ctx, m, false);
         }
-        row_title(ui, tr("Downloads"));
+    }
+
+    fn ui_downloads(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         if self.downloads.is_empty() && self.queue.jobs().is_empty() {
             muted(ui, tr("Nothing downloaded yet. Open a title and choose \"Download\" on a stream."));
         }
@@ -426,7 +482,24 @@ impl App {
                 self.skip_episode(&d);
             }
         }
-        row_title(ui, tr("Local files"));
+        if let Some(change) = queue {
+            self.apply_queue_change(change);
+        }
+    }
+
+    pub(crate) fn video_form(&mut self, ui: &mut egui::Ui) {
+        if form_row(ui, tr("Video path"), &mut self.video_path, tr("Paste a local video path"), tr("Open video"), None, false) {
+            let path = PathBuf::from(self.video_path.trim());
+            self.spawn(ui.ctx(), async move {
+                anyhow::ensure!(is_media(&path) && tokio::fs::metadata(&path).await?.is_file(), "Choose a local video file");
+                Ok(Msg::Link(path.to_string_lossy().into_owned()))
+            });
+        }
+    }
+
+    fn ui_local_files(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.video_form(ui);
         let tip = tr("Or drop a .torrent file on the window, or paste a magnet anywhere");
         if form_row(ui, "Torrent", &mut self.magnet, "magnet:?xt=urn:btih:... or /path/to/file.torrent", tr("Play torrent"), Some(tip), false) {
             let m = self.magnet.clone();
@@ -459,7 +532,11 @@ impl App {
             }
         }
         let mut play = None;
-        for it in self.library.iter().filter(|it| title_matches(&it.title, &self.lib_query)) {
+        let mut queue = None;
+        if !self.library.is_empty() {
+            ui.add(egui::TextEdit::singleline(&mut self.local_query).hint_text(tr("Filter local files"))).accessible_name(tr("Filter local files"));
+        }
+        for it in self.library.iter().filter(|it| title_matches(&it.title, &self.local_query)) {
             ui.horizontal(|ui| {
                 if primary_button(ui, &trf!("Play {title}", title = it.title)).clicked() {
                     play = Some(it.clone());

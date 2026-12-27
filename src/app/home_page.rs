@@ -19,7 +19,6 @@ impl App {
 
     /// Rebuild home rows from installed catalogs: generic Trending/Popular rows first, then the rest.
     pub(crate) fn build_rows(&mut self, ctx: &egui::Context) {
-        self.new_eps_gen += 1;
         self.new_episodes.clear();
         self.upcoming.clear();
         let cats: Vec<(&String, &String, &CatalogDef)> = self
@@ -90,22 +89,30 @@ impl App {
 
     /// Ask a meta addon for the episodes of each saved series and keep those released recently. Automatic downloads use the
     /// same lists, so their series are asked for too.
-    pub(crate) fn fetch_new_episodes(&self, ctx: &egui::Context) {
+    pub(crate) fn fetch_new_episodes(&mut self, ctx: &egui::Context) {
         // At most 4 meta requests in flight, so a long library doesn't flood the addons.
         let slots = Arc::new(tokio::sync::Semaphore::new(4));
         let mut series: Vec<MetaPreview> = self.saved.iter().filter(|t| t.kind == "series").filter_map(SavedTitle::preview).collect();
         let unsaved: Vec<MetaPreview> = self.auto.series().filter(|m| !series.iter().any(|s| s.id == m.id)).collect();
         series.extend(unsaved);
+        self.new_eps_gen += 1;
+        self.calendar_pending = series.len();
+        self.calendar_failed = false;
         for meta in series {
             let addons = self.addons_for("meta", &meta.kind, &meta.id);
             let (client, tx, ctx, epoch, slots) = (self.client.clone(), self.tx.clone(), ctx.clone(), self.new_eps_gen, slots.clone());
             // Not `spawn`: a series whose meta fails to load just has no row entry.
             self.rt.spawn(async move {
                 let Ok(_permit) = slots.acquire_owned().await else { return };
-                if let Ok(m) = client.first_meta(&addons, &meta.kind, &meta.id, |m| !m.videos.is_empty()).await {
-                    let _ = tx.send(Msg::NewEpisodes(epoch, meta, m.videos));
-                    wake_main(&ctx);
-                }
+                // Prefer the first populated list, but distinguish a valid empty one from a failed request.
+                let mut received = false;
+                let result = client.first_meta(&addons, &meta.kind, &meta.id, |m| {
+                    received = true;
+                    !m.videos.is_empty()
+                }).await;
+                let videos = received.then(|| result.map(|m| m.videos).unwrap_or_default());
+                let _ = tx.send(Msg::NewEpisodes(epoch, meta, videos));
+                wake_main(&ctx);
             });
         }
     }
@@ -181,7 +188,13 @@ impl App {
                 }
             }
         }
-        if page.rows.iter().all(|r| r.page.items.as_ref().is_some_and(Vec::is_empty)) && page.failed.len() < page.rows.len() {
+        if !page.failed.is_empty() && page.rows.iter().all(|r| r.page.items.is_some()) {
+            muted(ui, tr("Search incomplete. Some catalogs could not be reached."));
+            if small_button(ui, tr("Retry")).clicked() {
+                self.search = page.query.clone();
+                self.search(&ctx);
+            }
+        } else if page.rows.iter().all(|r| r.page.items.as_ref().is_some_and(Vec::is_empty)) {
             ui.add_space(22.0);
             muted(ui, tr("No results."));
         }
@@ -213,18 +226,35 @@ impl App {
             // History can fill Home even without a catalog.
             None if self.rows.is_empty() && (!self.recent.is_empty() || !self.watched.is_empty() || !self.new_episodes.is_empty()) => {}
             None if self.rows.is_empty() => {
-                ui.add_space((ctx.content_rect().height() * 0.22).min(180.0));
+                ui.add_space(((ctx.content_rect().height() - 390.0) * 0.35).clamp(0.0, 180.0));
                 ui.vertical_centered(|ui| {
                     ui.add(egui::Image::new((logo(ui.ctx()).id(), vec2(48.0, 48.0))).alt_text("Stremflix"));
                     ui.add_space(14.0);
                     section_heading(ui, "Stremflix");
                     ui.add_space(8.0);
-                    muted(ui, if self.locked() { tr("Drop a video here to play it.") } else { tr("Drop a video here to play it, or add a catalog to browse.") });
+                    muted(ui, if self.locked() { tr("Drop a video here to play it.") } else { tr("Addons provide movies and shows to browse. You can also import from Stremio.") });
                     if !self.locked() {
                         ui.add_space(18.0);
                         if primary_button(ui, tr("Addons")).clicked() {
                             self.go_tab(Tab::Addons);
                         }
+                    }
+                });
+                ui.add_space(16.0);
+                self.video_form(ui);
+                if !self.locked() {
+                    ui.vertical_centered(|ui| muted(ui, tr("Or drop a video anywhere to play it.")));
+                }
+            }
+            None if self.rows.iter().all(|row| row.page.items.is_some()) => {
+                ui.add_space(40.0);
+                muted(ui, tr("No titles available in your Home catalogs."));
+                ui.horizontal(|ui| {
+                    if small_button(ui, tr("Retry")).clicked() {
+                        self.build_rows(&ctx);
+                    }
+                    if !self.locked() && small_button(ui, tr("Manage addons")).clicked() {
+                        self.go_tab(Tab::Addons);
                     }
                 });
             }

@@ -116,7 +116,7 @@ enum Msg {
     /// Full meta of a movie (genres, cast, ...) for the detail page.
     Details(Meta),
     /// `new_eps_gen`, a saved series and its recently released episodes.
-    NewEpisodes(u64, MetaPreview, Vec<Video>),
+    NewEpisodes(u64, MetaPreview, Option<Vec<Video>>),
     /// Cache key, the scale its size was chosen for, and the decoded image (`None` on failure).
     Poster(String, f32, Option<egui::ColorImage>),
     /// What to play, its playable URL/path, and its torrent's id
@@ -487,7 +487,7 @@ struct App {
     new_episodes: Vec<(MetaPreview, Vec<Video>)>,
     /// Saved series with episodes releasing within `CALENDAR_DAYS` days, for the Library calendar.
     upcoming: Vec<(MetaPreview, Vec<Video>)>,
-    /// Bumped on each `build_rows`; stale `Msg::NewEpisodes` replies are dropped.
+    /// Bumped on each episode refresh; stale `Msg::NewEpisodes` replies are dropped.
     new_eps_gen: u64,
     /// "Notify about new episodes" setting, the keys already notified, the last check, and the in-app banner.
     notify_eps: bool,
@@ -505,6 +505,13 @@ struct App {
     lib_kind: LibKind,
     /// Title filter of the Library tab.
     lib_query: String,
+    local_query: String,
+    video_path: String,
+    library_section: app::library_page::LibrarySection,
+    delete_list: Option<i64>,
+    browse_origin: Option<Tab>,
+    calendar_pending: usize,
+    calendar_failed: bool,
     /// Saved titles picked for a bulk action; `None` while not selecting.
     lib_select: Option<Selection>,
     recent: Vec<Progress>,
@@ -736,6 +743,13 @@ impl App {
             lib_sort: LibSort::Added,
             lib_kind: LibKind::All,
             lib_query: String::new(),
+            local_query: String::new(),
+            video_path: String::new(),
+            library_section: Default::default(),
+            delete_list: None,
+            browse_origin: None,
+            calendar_pending: 0,
+            calendar_failed: false,
             lib_select: None,
             recent: Vec::new(),
             watched: Vec::new(),
@@ -1194,8 +1208,13 @@ impl App {
                     }
                 }
             }
-            Msg::NewEpisodes(epoch, meta, mut videos) => {
+            Msg::NewEpisodes(epoch, meta, videos) => {
                 if epoch == self.new_eps_gen {
+                    self.calendar_pending -= 1;
+                    let Some(mut videos) = videos else {
+                        self.calendar_failed |= self.saved.iter().any(|t| t.key == key::item("series", &meta.id));
+                        return;
+                    };
                     sort_episodes(&mut videos);
                     self.apply_imported_watched(&meta, &videos);
                     self.auto_episodes(&meta, &videos);
@@ -1831,7 +1850,7 @@ impl App {
             // Own offset per tab and for the detail and search pages, so one page's scroll never carries into another.
             let margin = page_margin(self.tab, full.width());
             let kind = (self.tab == Tab::Discover).then_some(self.discover.kind.as_str());
-            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), kind, self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
+            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), kind, (self.tab == Tab::Library).then_some(self.library_section), self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: margin, right: margin, top: 0, bottom: 32 }).show(ui, |ui| {
                     if !banner {
                         ui.add_space(HEADER_H + 8.0);
@@ -2261,7 +2280,7 @@ mod tests {
     }
 
     #[test]
-    fn header_shortcuts_switch_catalogs_and_preserve_compatible_filters() {
+    fn discover_types_switch_catalogs_and_preserve_compatible_filters() {
         let (_dir, mut app) = test_app();
         add_dead_addon(&mut app, false);
         let catalog = |kind: &str| serde_json::from_value(serde_json::json!({
@@ -2270,10 +2289,11 @@ mod tests {
         app.addons[0].1.catalogs = vec![catalog("movie"), catalog("series")];
         let header = |app: &mut App, ui: &mut egui::Ui| app.ui_header(ui, ui.max_rect(), 0.0);
         let ctx = egui::Context::default();
-        click_on(&mut app, &ctx, header, "Movies");
+        click_on(&mut app, &ctx, header, "Discover");
+        page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
         assert!(app.tab == Tab::Discover && app.discover.kind == "movie");
         click_on(&mut app, &ctx, App::ui_discover, "Drama");
-        click_on(&mut app, &ctx, header, "TV Shows");
+        click_on(&mut app, &ctx, App::ui_discover, "Shows");
         page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
         let (_, kind, _, extras) = app.discover.src.as_ref().unwrap();
         assert_eq!(kind, "series");
@@ -3094,6 +3114,77 @@ mod tests {
     }
 
     #[test]
+    fn back_returns_to_the_browsing_tab() {
+        let (_dir, mut app) = test_app();
+        for origin in [Tab::Discover, Tab::Library] {
+            app.go_tab(origin);
+            app.enter_title();
+            app.selected = Some((MetaPreview::default(), vec![], vec![]));
+            app.go_back();
+            assert!(app.tab == origin && app.selected.is_none() && !app.scroll_top);
+        }
+    }
+
+    #[test]
+    fn resuming_a_series_remembers_the_browsing_tab() {
+        let (_dir, mut app) = test_app();
+        app.go_tab(Tab::Library);
+        app.resume(&Default::default(), Progress { key: "series:tt1:1:1".into(), title: "E1".into(), source: String::new(), position: 5.0, duration: 60.0, poster: None });
+        assert!(app.tab == Tab::Home);
+        app.go_back();
+        assert!(app.tab == Tab::Library);
+    }
+
+    #[test]
+    fn calendar_distinguishes_loading_failure_and_empty_results() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let m = MetaPreview { kind: "series".into(), id: "tt1".into(), name: "Show".into(), ..Default::default() };
+        app.toggle_saved(&m);
+        app.library_section = app::library_page::LibrarySection::Calendar;
+        let visible = |app: &mut App, text: &str| labels(app, App::ui_library).iter().any(|l| l == text);
+        app.fetch_new_episodes(&ctx);
+        assert!(visible(&mut app, "Checking upcoming episodes…"));
+        app.handle(&ctx, Msg::NewEpisodes(app.new_eps_gen, m.clone(), None));
+        assert!(visible(&mut app, "Retry"));
+        app.fetch_new_episodes(&ctx);
+        app.handle(&ctx, Msg::NewEpisodes(app.new_eps_gen, m, Some(vec![])));
+        assert!(visible(&mut app, "No upcoming episodes for saved series in the next 30 days."));
+    }
+
+    #[test]
+    fn deleting_a_list_requires_confirmation() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        app.lib_list = Some(app.db.create_list("Weekend").unwrap());
+        app.reload_saved();
+        let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
+        click(&mut app, "Delete list");
+        click(&mut app, "Cancel");
+        assert_eq!(app.db.lists().unwrap().len(), 1);
+        click(&mut app, "Delete list");
+        click(&mut app, "Confirm deletion");
+        assert!(app.db.lists().unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_home_and_failed_search_offer_retry() {
+        let (_dir, mut app) = test_app();
+        let row = || Row { title: "Catalog".into(), src: Default::default(), page: Paged::default(), error: None };
+        app.rows = vec![row()];
+        assert!(!labels(&mut app, App::ui_home).iter().any(|l| l == "Retry"));
+        app.rows[0].page.first(vec![]);
+        assert!(labels(&mut app, App::ui_home).iter().any(|l| l == "Retry"));
+        let mut rows = vec![row(), row()];
+        for r in &mut rows {
+            r.page.first(vec![]);
+        }
+        app.search_page = Some(SearchPage { query: "q".into(), rows, failed: vec!["offline".into()] });
+        let shown = labels(&mut app, App::ui_home);
+        assert!(shown.iter().any(|l| l == "Retry") && !shown.iter().any(|l| l == "No results."));
+    }
+
+    #[test]
     fn home_on_home_leaves_the_title_page() {
         let (_dir, mut app) = test_app();
         let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
@@ -3271,7 +3362,7 @@ mod tests {
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
             let mut spans: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label().zip(n.bounds())).filter(|(l, _)| ["Back to browse", "Home", "Discover", "Movies", "TV Shows", "Library", "Search", "Queue", "Profile menu"].contains(l)).map(|(l, b)| (b.x0, b.x1, l)).collect();
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            assert_eq!(spans.len(), if width < 768.0 { 7 } else { 8 }, "{spans:?}");
+            assert_eq!(spans.len(), 7, "{spans:?}");
             assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0) && spans.last().unwrap().1 <= width as f64, "{width}: {spans:?}");
         }
     }

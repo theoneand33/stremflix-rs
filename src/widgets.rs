@@ -561,12 +561,13 @@ pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, a
         let width = field_width(ui, button);
         let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width)).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let b = primary_button(ui, action);
+        let valid = allow_blank || !text.trim().is_empty();
+        let b = ui.add_enabled_ui(valid, |ui| primary_button(ui, action)).inner;
         let b = match tip {
             Some(t) => b.on_hover_text(t),
             None => b,
         };
-        (b.clicked() || enter) && (allow_blank || !text.trim().is_empty())
+        (b.clicked() || enter) && valid
     })
 }
 
@@ -807,6 +808,9 @@ pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
     ui.painter().circle_filled(c, 17.5, Color32::from_black_alpha(160));
     ui.painter().circle_filled(c, 16.0, if r.hovered() { Color32::from_rgb(130, 133, 244) } else { Color32::from_rgb(99, 102, 241) });
     focus_ring(ui, &r, 16);
+    let badge = c + vec2(12.0, 12.0);
+    ui.painter().circle_filled(badge, 8.0, Color32::from_gray(45));
+    ui.painter().text(badge, egui::Align2::CENTER_CENTER, icons::CARET_DOWN, egui::FontId::new(12.0, phosphor()), Color32::WHITE);
     let initial = name.chars().next().map_or("?".to_string(), |ch| ch.to_uppercase().collect());
     ui.painter().text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::new(14.0, bold()), Color32::WHITE);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)

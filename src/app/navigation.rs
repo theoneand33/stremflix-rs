@@ -148,6 +148,7 @@ impl App {
 
     /// Leave the open title's page, dropping replies still on their way to it.
     pub(crate) fn close_details(&mut self) {
+        self.browse_origin = None;
         self.details_want = None;
         (self.selected, self.details) = (None, None);
         (self.episodes, self.episode) = (Vec::new(), None);
@@ -231,6 +232,13 @@ impl App {
         settings::BINGE_GROUP.get_at(&self.db, &key::item(&m.kind, &m.id)).ok().flatten()
     }
 
+    pub(crate) fn enter_title(&mut self) {
+        if matches!(self.tab, Tab::Discover | Tab::Library) {
+            self.browse_origin = Some(self.tab);
+        }
+        self.tab = Tab::Home;
+    }
+
     /// Series load their episode list; anything else loads streams for its own id.
     pub(crate) fn open_meta(&mut self, ctx: &egui::Context, meta: MetaPreview, autoplay: bool) {
         // Something will likely play next: have libmpv ready by then.
@@ -262,7 +270,7 @@ impl App {
         if let Some(p) = self.recent.iter().find(|p| p.key == key && !(p.source.is_empty() && meta.kind != "series")).cloned() {
             return self.resume(ctx, p);
         }
-        self.tab = Tab::Home;
+        self.enter_title();
         if meta.kind == "series" {
             let id = meta.id.clone();
             self.open_meta(ctx, meta, false);
@@ -309,7 +317,7 @@ impl App {
     pub(crate) fn resume(&mut self, ctx: &egui::Context, p: Progress) {
         match self.progress_meta(&p) {
             Some(meta) if meta.kind == "series" => {
-                self.tab = Tab::Home;
+                self.enter_title();
                 let id = meta.id.clone();
                 self.open_meta(ctx, meta, false);
                 self.pending = Some((id, OnEpisodes::Resume(p)));

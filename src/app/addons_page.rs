@@ -5,8 +5,18 @@ use crate::*;
 impl App {
     pub(crate) fn ui_addons(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        ui.add_space(8.0);
-        if form_row(ui, tr("Manifest URL"), &mut self.addon_url, "http://127.0.0.1:7070/manifest.json", tr("Install"), None, false) {
+        browse_heading(ui, tr("Addons"));
+        muted(ui, tr("Import your addons, library and progress from Stremio on this device."));
+        if form_row(ui, tr("Stremio data"), &mut self.import_path, tr("Auto-detect local Stremio"), tr("Import from Stremio"), Some(tr("Import addons, library, watched titles and progress")), true) {
+            let path = Some(PathBuf::from(self.import_path.trim())).filter(|p| !p.as_os_str().is_empty());
+            self.spawn(&ctx, async move {
+                let (_, imp) = tokio::task::spawn_blocking(move || stremio_import::import(path.as_deref())).await??;
+                Ok(Msg::Imported(imp))
+            });
+        }
+        ui.add_space(12.0);
+        muted(ui, tr("Or paste the installation link provided by an addon to add its catalogs or streams."));
+        if form_row(ui, tr("Manifest URL"), &mut self.addon_url, tr("Addon link or manifest URL"), tr("Install"), None, false) {
             // A pasted stremio:// link becomes its manifest URL (http for loopback).
             if let Some(stremflix_rs::addon::DeepLink::Addon(u)) = stremflix_rs::addon::parse_deep_link(&self.addon_url) {
                 self.addon_url = u.into();
@@ -15,13 +25,6 @@ impl App {
             self.spawn(&ctx, async move {
                 let m = client.fetch_manifest(&url).await?;
                 Ok(Msg::Installed(url, m, None))
-            });
-        }
-        if form_row(ui, tr("Stremio data"), &mut self.import_path, tr("Auto-detect local Stremio"), tr("Import from Stremio"), Some(tr("Import addons, library, watched titles and progress")), true) {
-            let path = Some(PathBuf::from(self.import_path.trim())).filter(|p| !p.as_os_str().is_empty());
-            self.spawn(&ctx, async move {
-                let (_, imp) = tokio::task::spawn_blocking(move || stremio_import::import(path.as_deref())).await??;
-                Ok(Msg::Imported(imp))
             });
         }
         if ui.add_enabled_ui(!self.checking_updates && !self.addons.is_empty(), |ui| small_button(ui, if self.checking_updates { tr("Checking…") } else { tr("Check for updates") })).inner.clicked() {
