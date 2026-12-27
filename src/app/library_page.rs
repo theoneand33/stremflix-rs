@@ -130,7 +130,7 @@ impl App {
                 let field = ui.visuals().panel_fill;
                 let r = ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("New list…")).char_limit(60).desired_width(140.0).background_color(field)).accessible_name(tr("New list name"));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.list_name.trim().is_empty();
-                if ui.add_enabled_ui(!self.list_name.trim().is_empty(), |ui| small_button(ui, tr("Create"))).inner.clicked() || enter {
+                if small_button_enabled(ui, tr("Create"), !self.list_name.trim().is_empty()).clicked() || enter {
                     match self.db.create_list(&self.list_name) {
                         Ok(id) => {
                             self.list_name.clear();
@@ -273,11 +273,11 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("List name")).char_limit(60).desired_width(140.0)).accessible_name(tr("List name"));
             let mut res = None;
             let named = !self.list_name.trim().is_empty();
-            if ui.add_enabled_ui(named, |ui| small_button(ui, tr("New list"))).inner.clicked() {
+            if small_button_enabled(ui, tr("New list"), named).clicked() {
                 res = Some(self.db.create_list(&self.list_name).map(|id| self.lib_list = Some(id)));
             }
             if let Some(id) = self.lib_list {
-                if ui.add_enabled_ui(named, |ui| small_button(ui, tr("Rename"))).inner.clicked() {
+                if small_button_enabled(ui, tr("Rename"), named).clicked() {
                     res = Some(self.db.rename_list(id, &self.list_name));
                 }
                 if self.delete_list == Some(id) {
