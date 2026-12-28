@@ -77,6 +77,10 @@ Sorting, type and title filters apply to the open folder’s titles. **Surprise 
 
 Settings → Customize Home moves, hides, and renames the catalog rows on Home for the current profile. Saving an empty name, or Reset, restores the original title.
 
+On a title page, **Pin to Home** adds the title to the Pinned row. **Unpin from Home** removes it. **Copy title** copies the name, including the season, episode number and episode title when an episode is selected.
+
+Settings → Customize Home has two optional switches. **Show recently viewed titles** remembers the last 20 title pages opened while enabled, newest first. **Hide watched titles on Home and Discover** filters the banner, personal rows and catalogs and hides Watch It Again. Continue Watching, search and the Library stay available. A series stays visible until every episode in its known episode list is marked watched. An imported episode count alone cannot establish completion.
+
 ### Playing
 
 Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row, and the arrow beside it starts over from the beginning; so does the arrow beside Play on a started title's page.
@@ -91,7 +95,7 @@ When a video ends, the next queued item plays, also with "Play next episode auto
 
 - A title plays the stream it was last played from, if its addon still offers it. Otherwise it plays from the series' `bingeGroup` or its only stream; when there is a choice, its stream picker opens. It leaves the queue once its video opens, so when none of its streams plays it stays first in the list: play another item, or remove it. ⏭ while an item is still opening skips it for good.
 - An item added after a video has already ended waits for ⏭ or its play button.
-- The sleep timer runs on through the queue, and its pause stops it. Repeat and an A-B loop hold the queue until you press ⏭. A trailer doesn't start it.
+- Timed sleep continues through the queue. **End of episode** pauses at the end of the current video before the queue or autoplay can advance. Repeat and an A-B loop hold the queue until you press ⏭. A trailer doesn't start it.
 - A TV, the mini player and the separate window go on to the next item.
 - A file that is missing is skipped and stays listed.
 - The queue is kept per profile across restarts, and isn't part of an export. A child-safe profile doesn't see titles that none of its visible addons handle, and plays only streams those addons offer.
@@ -149,6 +153,8 @@ Settings → Keyboard shortcuts lists every action with its key, for the current
 
 Hovering or dragging the seek bar shows a preview frame of that moment (not for YouTube). For a torrent, parts not downloaded yet show a placeholder; rest the pointer there and the frame is fetched when playback has at least 10 s buffered. A Skip button appears over intros, recaps, and credits; over a series episode's credits it plays the next episode instead. Spans come from the addon, chapter names, or TheIntroDB (looked up by IMDb id; a Settings switch turns it off, since it sends what you watch). The player menu has a sleep timer (15, 30, 60, or 90 min) that pauses playback, and Settings can pause playback while the window is minimized. Settings can also hide subtitles while the audio is in the same language (off by default): they return when you switch to audio in another language, picking the track in the Subtitles panel shows them anyway, and subtitles marked as forced always show. The bottom-right buttons open the Audio, Subtitles, Playback, and Cast panels. Playback sets speed, repeat file, an A-B loop (set A and B at the current position), rotation and deinterlacing (for this video), brightness and contrast (kept for later videos), hardware decoding, and can hand the stream to an external player (command set in Settings; quote paths with spaces). For torrents, stay on the player screen while the external player streams: going back stops the torrent.
 
+In Playback, **Undo seek** returns to the position before the last jump in this video. **Previous frame** and **Next frame** pause and step locally. **Copy title** copies the playing title and episode information. The sleep timer also offers **End of episode**.
+
 When a file has chapters, the previous and next chapter buttons are beside Next episode (in a window at least about 650 px wide).
 
 The Subtitles panel loads a subtitle file by path, and so does dropping one (SRT, ASS, SSA, VTT, SUB) on the player. It also sets the font; Settings → Subtitles → Subtitle font takes the name of any installed one. Subtitles with a style of their own (ASS) keep their font. Subtitle and audio delay are remembered for each video (each episode on its own); others start at 0.
@@ -159,6 +165,9 @@ These switches in Settings → Player are off by default:
 - **Ask "Are you still watching?" after 3 episodes**: when three episodes in a row started by themselves and you pressed or moved nothing, the player asks before the next one. Items of the queue count too.
 - **Show time left and when the video ends**: the end is in local time and follows the playback speed.
 - **Show chapter marks on the seek bar**.
+- **Rewind 5 seconds when resuming** backs up from a saved position. Switching streams after a failure keeps your place.
+- **Hide cursor after 1 second** leaves the controls on their usual three-second timeout.
+- **Cinema mode** dims the player controls and, when the video has its own window, the browser behind it.
 - **Hide pictures of unwatched episodes**: the up-next card shows the series' artwork instead of the episode's still.
 
 The mini player button (top right) moves the video to a small window that stays on top while you browse. Drag it to move it and its bottom-right corner to resize it; double-click, F (or your full screen key) or Esc goes back to the full player. A tiling Wayland compositor decides where it goes, and Wayland has no way to ask for a window on top.

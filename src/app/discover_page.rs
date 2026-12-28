@@ -136,11 +136,15 @@ impl App {
                 muted(ui, tr("Nothing in this catalog."));
             }
             Some(items) => {
-                let mut near_end = false;
+                let items: Vec<_> = items.iter().filter(|m| self.visible_title(m)).collect();
+                let mut near_end = items.is_empty();
+                if items.is_empty() && !self.discover.page.has_more() {
+                    muted(ui, tr("Nothing in this catalog."));
+                }
                 let (columns, size) = grid_card_size(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-                    for (i, m) in items.iter().enumerate() {
+                    for (i, &m) in items.iter().enumerate() {
                         let (r, rect) = card(ui, size, &m.name);
                         // About a row of cards before the end, so the next page is on its way when the grid runs out.
                         near_end |= i + columns >= items.len() && ui.is_rect_visible(r.rect);

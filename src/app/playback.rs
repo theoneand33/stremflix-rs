@@ -9,6 +9,13 @@ use stremflix_rs::settings;
 use stremflix_rs::db::{Db, Progress};
 use stremflix_rs::shortcuts::Action;
 
+pub(crate) const CONTROLS_SECONDS: f64 = 3.0;
+
+/// The pointer may disappear before the controls, but never while a menu or slider needs it.
+pub(crate) fn cursor_deadline(controls_until: f64, early: bool) -> f64 {
+    if early { controls_until - CONTROLS_SECONDS + 1.0 } else { controls_until }
+}
+
 /// Our own pause from minimizing: `Sent` until mpv reports it, `Held` while it stays paused,
 /// `Yielded` once the user or the sleep timer changes the pause while minimized (left alone until restore).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,9 +54,9 @@ pub(crate) fn at_end(pos: f64, dur: f64, paused: bool, eof: bool) -> bool {
 }
 
 /// Where a video starts: where the stream it replaces stopped, else its saved position unless that is the very start or end.
-pub(crate) fn start_at(reached: Option<f64>, saved: Option<&Progress>) -> f64 {
+pub(crate) fn start_at(reached: Option<f64>, saved: Option<&Progress>, rewind: bool) -> f64 {
     let resumable = |p: &&Progress| p.position > 3.0 && (p.duration <= 0.0 || p.position < p.duration - 5.0);
-    reached.or(saved.filter(resumable).map(|p| p.position)).unwrap_or(0.0)
+    reached.or(saved.filter(resumable).map(|p| (p.position - if rewind { 5.0 } else { 0.0 }).max(0.0))).unwrap_or(0.0)
 }
 
 /// Sets loop point `i` (0 = A, 1 = B) to `t`, keeping A before B; true if the points were swapped.
@@ -424,13 +431,16 @@ mod tests {
     #[test]
     fn a_replacement_starts_where_the_failed_stream_stopped() {
         let saved = |position| Progress { key: "movie:a".into(), title: "A".into(), source: String::new(), position, duration: 100.0, poster: None };
-        assert_eq!(start_at(None, Some(&saved(50.0))), 50.0);
-        assert_eq!(start_at(None, Some(&saved(2.0))), 0.0);
-        assert_eq!(start_at(None, Some(&saved(97.0))), 0.0);
-        assert_eq!(start_at(None, None), 0.0);
+        assert_eq!(start_at(None, Some(&saved(50.0)), false), 50.0);
+        assert_eq!(start_at(None, Some(&saved(2.0)), false), 0.0);
+        assert_eq!(start_at(None, Some(&saved(97.0)), false), 0.0);
+        assert_eq!(start_at(None, Some(&saved(50.0)), true), 45.0);
+        assert_eq!(start_at(None, Some(&saved(4.0)), true), 0.0);
+        assert_eq!(start_at(Some(60.0), Some(&saved(50.0)), true), 60.0);
+        assert_eq!(start_at(None, None, false), 0.0);
         // Past 90% the title counts as watched and has no saved position any more.
-        assert_eq!(start_at(Some(95.0), None), 95.0);
-        assert_eq!(start_at(Some(60.0), Some(&saved(50.0))), 60.0);
+        assert_eq!(start_at(Some(95.0), None, false), 95.0);
+        assert_eq!(start_at(Some(60.0), Some(&saved(50.0)), false), 60.0);
     }
     use stremflix_rs::player::VOLUME_MAX;
     use std::time::Duration;
@@ -444,6 +454,13 @@ mod tests {
         assert!(!set_ab(&mut ab, 1, 10.0) && ab == [None, Some(10.0)]);
         assert!(set_ab(&mut ab, 0, 20.0) && ab == [Some(10.0), Some(20.0)], "A after B swaps");
         assert!(!looping(false, [None, Some(1.0)]) && looping(false, ab) && looping(true, [None; 2]));
+    }
+
+    #[test]
+    fn cursor_timeout_leaves_controls_visible() {
+        let until = 10.0 + CONTROLS_SECONDS;
+        assert_eq!(cursor_deadline(until, false), 13.0);
+        assert_eq!(cursor_deadline(until, true), 11.0);
     }
 
     #[test]

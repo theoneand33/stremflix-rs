@@ -158,7 +158,7 @@ impl App {
         let mut r = f.request;
         r.nav = Some(self.begin_nav());
         // One that ran out while the card was open would pause the new stream at once.
-        r.sleep = r.sleep.filter(|(t, _)| Instant::now() < *t);
+        r.sleep = r.sleep.filter(|s| !s.due(false));
         if let Some(tv) = f.tv.filter(|_| self.player.is_none()) {
             self.cast_to(ctx, tv);
             self.handover = Some(Handover { key: r.key.clone(), on_page: true, sleep: r.sleep, lookup: None });

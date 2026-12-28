@@ -77,11 +77,16 @@ impl Playing {
 
     /// Seeks to `to` seconds, or by `to` if `relative`.
     pub(crate) fn seek(&mut self, tv: Option<&Session>, to: f64, relative: bool) -> anyhow::Result<()> {
-        let Some(tv) = tv.filter(|_| self.on_tv) else { return self.player.seek(to, relative) };
-        let st = &mut self.player.state;
-        let to = if relative { st.pos + to } else { to }.max(0.0);
-        st.pos = if st.dur > 0.0 { to.min(st.dur) } else { to };
-        tv.send(Control::Seek(st.pos));
+        let from = self.player.state.pos;
+        if let Some(tv) = tv.filter(|_| self.on_tv) {
+            let dest = if relative { from + to } else { to }.max(0.0);
+            let st = &mut self.player.state;
+            st.pos = if st.dur > 0.0 { dest.min(st.dur) } else { dest };
+            tv.send(Control::Seek(st.pos));
+        } else {
+            self.player.seek(to, relative)?;
+        }
+        self.undo_seek = Some(from);
         Ok(())
     }
 

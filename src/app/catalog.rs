@@ -36,9 +36,13 @@ impl Paged {
         *self = Self { fetched: items.len(), items: Some(items), ..Self::new(self.skippable) };
     }
 
+    pub(crate) fn has_more(&self) -> bool {
+        self.skippable && !self.exhausted && self.items.as_ref().is_some_and(|i| !i.is_empty() && i.len() < ROW_CAP)
+    }
+
     /// The `skip` of the next page to ask for once scrolled near the end, marked as in flight.
     pub(crate) fn next_page(&mut self, near_end: bool) -> Option<usize> {
-        let can = self.skippable && !self.loading_more && !self.exhausted && self.items.as_ref().is_some_and(|i| !i.is_empty() && i.len() < ROW_CAP);
+        let can = !self.loading_more && self.has_more();
         self.loading_more |= near_end && can;
         (near_end && can).then_some(self.fetched)
     }

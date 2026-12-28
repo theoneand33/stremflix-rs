@@ -33,8 +33,20 @@ pub(crate) fn filter_subs<'a>(found: &'a [SubFound], q: &str) -> Vec<&'a SubFoun
     found.iter().filter(|f| f.lang.to_lowercase().contains(&q) || f.addon.to_lowercase().contains(&q)).collect()
 }
 
-/// Sleep timer: pause at this time; the minutes chosen.
-pub(crate) type Sleep = (Instant, u64);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sleep {
+    Timed(Instant, u64),
+    End,
+}
+
+impl Sleep {
+    pub(crate) fn due(self, ended: bool) -> bool {
+        match self {
+            Self::Timed(t, _) => Instant::now() >= t,
+            Self::End => ended,
+        }
+    }
+}
 
 /// What to play when streams arrive: nothing, the only stream, or the top one; with a binge group, its stream first.
 #[derive(Clone, PartialEq, Debug)]

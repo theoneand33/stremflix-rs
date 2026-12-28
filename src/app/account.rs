@@ -147,13 +147,13 @@ impl App {
 
     /// Merge a series' episode marks with the ones the account has, now that its `videos` are known.
     pub(crate) fn merge_watched(&mut self, series: &MetaPreview, videos: &[Video]) {
-        if self.account.is_none() {
-            return;
+        if self.account.is_some() {
+            match stremio_account::merge_episodes(&self.db, series, videos) {
+                Ok(()) => self.reload_watched_keys(),
+                Err(e) => report(&mut self.error, format!("saving watched episodes: {e:#}")),
+            }
         }
-        match stremio_account::merge_episodes(&self.db, series, videos) {
-            Ok(()) => self.reload_watched_keys(),
-            Err(e) => report(&mut self.error, format!("saving watched episodes: {e:#}")),
-        }
+        self.remember_episodes(series, videos);
     }
 
     /// Keep the name of movie `key` being marked watched: the account needs it to list the movie.

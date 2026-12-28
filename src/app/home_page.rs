@@ -9,11 +9,72 @@ fn poster_heading(ui: &mut egui::Ui, title: &str) {
 }
 
 impl App {
-    /// The title the Home banner shows: the open one, else the first item of the first loaded row.
+    pub(crate) fn remember_view(&mut self, meta: &MetaPreview) {
+        if !self.switches.viewed {
+            return;
+        }
+        self.viewed_titles.retain(|m| m.kind != meta.kind || m.id != meta.id);
+        self.viewed_titles.insert(0, meta.clone());
+        self.viewed_titles.truncate(20);
+        if let Err(e) = settings::VIEWED_TITLES.set(&self.db, &self.viewed_titles) {
+            report(&mut self.error, e);
+        }
+    }
+
+    fn toggle_pin(&mut self, meta: &MetaPreview) {
+        if let Some(i) = self.pins.iter().position(|m| m.kind == meta.kind && m.id == meta.id) {
+            self.pins.remove(i);
+        } else {
+            self.pins.insert(0, meta.clone());
+        }
+        if let Err(e) = settings::PINS.set(&self.db, &self.pins) {
+            report(&mut self.error, e);
+        }
+    }
+
+    // Episode IDs can be opaque. Only hide a series when all its known episodes are marked.
+    pub(crate) fn remember_episodes(&mut self, meta: &MetaPreview, videos: &[Video]) {
+        if videos.is_empty() {
+            return;
+        }
+        let key = key::item(&meta.kind, &meta.id);
+        let keys: Vec<_> = videos.iter().map(|v| key::item(&meta.kind, &v.id)).collect();
+        // Store membership with watch history, even before the filter is enabled.
+        // Merely visiting a series must not create history.
+        if self.series_keys.get(&key) == Some(&keys)
+            || (!self.series_keys.contains_key(&key) && !keys.iter().any(|k| self.watched_keys.contains(k)))
+        {
+            return;
+        }
+        if let Err(e) = settings::SERIES_KEYS.set_at(&self.db, &key, &keys) {
+            report(&mut self.error, e);
+        }
+        self.series_keys.insert(key, keys);
+    }
+
+    pub(crate) fn visible_title(&self, m: &MetaPreview) -> bool {
+        if !self.switches.hide_watched {
+            return true;
+        }
+        let key = key::item(&m.kind, &m.id);
+        // An imported series-level mark can mean only some episodes were watched.
+        match self.series_keys.get(&key) {
+            Some(keys) if !keys.is_empty() => keys.iter().any(|k| !self.watched_keys.contains(k)),
+            _ => m.kind == "series" || !self.watched_keys.contains(&key),
+        }
+    }
+
+    fn personal_rows(&self) -> impl Iterator<Item = (&'static str, &'static str, &[MetaPreview])> {
+        std::iter::once(("pins", tr("Pinned"), self.pins.as_slice()))
+            .chain(self.switches.viewed.then_some(("viewed", tr("Recently viewed"), self.viewed_titles.as_slice())))
+    }
+
+    /// Prefer the open title, then a visible catalog item, then a personal shelf.
     pub(crate) fn featured(&self) -> Option<MetaPreview> {
         match &self.selected {
             Some((m, ..)) => Some(m.clone()),
-            None => self.rows.iter().find_map(|r| r.page.items.as_ref()?.first().cloned()),
+            None => self.rows.iter().filter_map(|r| r.page.items.as_ref()).flatten()
+                .chain(self.personal_rows().flat_map(|(_, _, items)| items)).find(|m| self.visible_title(m)).cloned(),
         }
     }
 
@@ -180,7 +241,7 @@ impl App {
                 Some(items) if items.is_empty() => continue,
                 Some(items) => {
                     poster_heading(ui, &row.title);
-                    self.ui_cards(ui, &row.title, items, &mut want, &mut open, &mut quick);
+                    self.ui_cards(ui, &row.title, &items.iter().collect::<Vec<_>>(), &mut want, &mut open, &mut quick);
                 }
                 None => {
                     poster_heading(ui, &row.title);
@@ -224,7 +285,7 @@ impl App {
         match self.featured() {
             Some(meta) => self.ui_hero(ui, &meta, &mut want, &mut open, &mut play, &mut over, &mut trailer),
             // History can fill Home even without a catalog.
-            None if self.rows.is_empty() && (!self.recent.is_empty() || !self.watched.is_empty() || !self.new_episodes.is_empty()) => {}
+            None if self.rows.is_empty() && (!self.recent.is_empty() || (!self.switches.hide_watched && !self.watched.is_empty()) || !self.new_episodes.is_empty()) => {}
             None if self.rows.is_empty() => {
                 ui.add_space(((ctx.content_rect().height() - 390.0) * 0.35).clamp(0.0, 180.0));
                 ui.vertical_centered(|ui| {
@@ -278,6 +339,19 @@ impl App {
         let mut col = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(ui.cursor().left() + (ui.available_width() - col_w) / 2.0, ui.cursor().top()), vec2(col_w, f32::INFINITY))));
         let ui_outer = &mut *ui;
         let ui = &mut col;
+        if let Some((meta, ..)) = &self.selected {
+            let pinned = self.pins.iter().any(|m| m.kind == meta.kind && m.id == meta.id);
+            let pin = ui.horizontal_wrapped(|ui| {
+                let pin = small_button(ui, if pinned { tr("Unpin from Home") } else { tr("Pin to Home") }).clicked();
+                if small_button(ui, tr("Copy title")).clicked() {
+                    ctx.copy_text(title_key(meta, self.episode.as_ref()).1);
+                }
+                pin
+            }).inner;
+            if pin {
+                self.toggle_pin(&meta.clone());
+            }
+        }
         if let Some(d) = self.selected_details() {
             Self::ui_details(ui, d, &mut person);
         }
@@ -402,6 +476,15 @@ impl App {
         if self.selected.is_some() {
             ui.advance_cursor_after_rect(used);
         }
+        if self.selected.is_none() {
+            for (salt, title, items) in self.personal_rows() {
+                let cards: Vec<_> = items.iter().filter(|m| self.visible_title(m)).collect();
+                if !cards.is_empty() {
+                    poster_heading(ui, title);
+                    self.ui_cards(ui, salt, &cards, &mut want, &mut open, &mut quick);
+                }
+            }
+        }
         if !self.recent.is_empty() {
             poster_heading(ui, tr("Continue Watching"));
             egui::ScrollArea::horizontal().id_salt("recent").show(ui, |ui| {
@@ -474,7 +557,7 @@ impl App {
                 });
             });
         }
-        if !self.watched.is_empty() {
+        if !self.switches.hide_watched && !self.watched.is_empty() {
             poster_heading(ui, tr("Watch It Again"));
             egui::ScrollArea::horizontal().id_salt("watched").show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -513,9 +596,14 @@ impl App {
                     }
                 }
                 Some(items) => {
+                    let cards: Vec<_> = items.iter().filter(|m| self.visible_title(m)).collect();
+                    if cards.is_empty() {
+                        more.push(row.src.clone());
+                        continue;
+                    }
                     poster_heading(ui, &row.title);
                     // By key: the user can give two rows the same title.
-                    let near_end = self.ui_cards(ui, &row_key(&row.src), items, &mut want, &mut open, &mut quick);
+                    let near_end = self.ui_cards(ui, &row_key(&row.src), &cards, &mut want, &mut open, &mut quick);
                     if near_end {
                         more.push(row.src.clone());
                     }
@@ -605,9 +693,9 @@ impl App {
 
     /// Horizontally scrolling poster cards; a click selects the title.
     /// Returns true when one of the last 3 cards is on screen.
-    pub(crate) fn ui_cards(&self, ui: &mut egui::Ui, salt: &str, items: &[MetaPreview], want: &mut Vec<String>, open: &mut Option<(MetaPreview, bool)>, quick: &mut Option<MetaPreview>) -> bool {
+    pub(crate) fn ui_cards(&self, ui: &mut egui::Ui, salt: &str, items: &[&MetaPreview], want: &mut Vec<String>, open: &mut Option<(MetaPreview, bool)>, quick: &mut Option<MetaPreview>) -> bool {
         card_strip(ui, salt, items.len(), |ui, i| {
-            let m = &items[i];
+            let m = items[i];
             let (r, rect) = card(ui, CARD, &m.name);
             self.paint_poster(ui, &r, rect, &m.poster, &m.name, want);
             meta_caption(ui, &r, rect, m);
