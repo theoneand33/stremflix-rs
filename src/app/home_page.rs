@@ -151,9 +151,7 @@ impl App {
                 Ok(Msg::Search(query, src, res))
             });
         }
-        self.close_details();
-        self.tab = Tab::Home;
-        self.search_page = Some(SearchPage { query, rows, failed: Vec::new() });
+        self.enter_search(SearchPage { query, rows, failed: Vec::new() });
     }
 
     /// Searchable catalogs of installed addons: row title and source (addon URL, type, catalog id).

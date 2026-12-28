@@ -2,7 +2,104 @@
 
 use crate::*;
 
+/// Browsing rows stay on their tab. Only pages replaced on Home need saving.
+pub(crate) enum PreviousPage {
+    Title(Box<TitlePage>),
+    Search(SearchPage),
+}
+
+pub(crate) struct TitlePage {
+    selected: (MetaPreview, Vec<Stream>, Subs),
+    details: Option<Meta>,
+    episodes: Vec<Video>,
+    episode: Option<Video>,
+    season: Option<u32>,
+}
+
 impl App {
+    /// Commit a step only once the new title actually opens.
+    pub(crate) fn remember_title_before(&mut self, next: &MetaPreview) {
+        if self.selected.as_ref().is_none_or(|(m, ..)| m.kind != next.kind || m.id != next.id) {
+            self.remember_page();
+        }
+    }
+
+    fn remember_page(&mut self) {
+        if let Some(selected) = self.selected.take() {
+            self.previous_pages.push(PreviousPage::Title(Box::new(TitlePage {
+                selected,
+                details: self.details.take(),
+                episodes: std::mem::take(&mut self.episodes),
+                episode: self.episode.take(),
+                season: self.season.take(),
+            })));
+        } else if let Some(page) = self.search_page.take() {
+            self.previous_pages.push(PreviousPage::Search(page));
+        }
+    }
+
+    pub(crate) fn enter_search(&mut self, page: SearchPage) {
+        self.enter_title();
+        self.begin_nav();
+        self.details_want = None;
+        // Retrying the same search replaces its results in place.
+        if self.search_page.as_ref().is_none_or(|old| old.query != page.query) {
+            self.remember_page();
+        }
+        self.search_page = Some(page);
+        self.scroll_top = true;
+    }
+
+    pub(crate) fn search_results_mut(&mut self, query: &str) -> Option<&mut SearchPage> {
+        self.search_page.iter_mut().chain(self.previous_pages.iter_mut().rev().filter_map(|p| match p {
+            PreviousPage::Search(page) => Some(page),
+            PreviousPage::Title(_) => None,
+        })).find(|page| page.query == query)
+    }
+
+    /// A movie's metadata can arrive after another page has taken over its lookup.
+    pub(crate) fn finish_saved_details(&mut self, meta: Meta) {
+        let matches = |m: &MetaPreview| m.kind == meta.kind && m.id == meta.id;
+        if let Some((m, ..)) = &mut self.selected && matches(m) && self.details.is_none() {
+            fill_deep_linked(m, &meta);
+            self.details = Some(meta);
+            return;
+        }
+        for page in self.previous_pages.iter_mut().rev() {
+            if let PreviousPage::Title(page) = page && matches(&page.selected.0) && page.details.is_none() {
+                fill_deep_linked(&mut page.selected.0, &meta);
+                page.details = Some(meta);
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn back_one_page(&mut self) {
+        self.begin_nav();
+        self.scroll_top = false;
+        self.show_streams = false;
+        if !self.episodes.is_empty() && self.episode.take().is_some() {
+            if let Some((_, streams, subs)) = &mut self.selected {
+                streams.clear();
+                subs.clear();
+            }
+            self.show_streams = true;
+            return;
+        }
+        self.clear_page();
+        match self.previous_pages.pop() {
+            Some(PreviousPage::Title(page)) => {
+                self.selected = Some(page.selected);
+                self.details = page.details;
+                self.episodes = page.episodes;
+                self.episode = page.episode;
+                self.season = page.season;
+            }
+            Some(PreviousPage::Search(page)) => self.search_page = Some(page),
+            None => self.tab = self.browse_origin.take().unwrap_or(Tab::Home),
+        }
+    }
+
     /// Resolve `source` (http URL, magnet, or local path) and start playback.
     pub(crate) fn play(&mut self, ctx: &egui::Context, key: String, title: String, source: String, subs: Subs) {
         let origin = self.origin(&key, &source);
@@ -148,12 +245,19 @@ impl App {
 
     /// Leave the open title's page, dropping replies still on their way to it.
     pub(crate) fn close_details(&mut self) {
+        self.previous_pages.clear();
         self.browse_origin = None;
+        self.clear_page();
+        self.scroll_top = true;
+        self.begin_nav();
+    }
+
+    fn clear_page(&mut self) {
+        self.search_page = None;
         self.details_want = None;
         (self.selected, self.details) = (None, None);
         (self.episodes, self.episode) = (Vec::new(), None);
-        self.scroll_top = true;
-        self.begin_nav();
+        self.show_streams = false;
     }
 
     /// Start a navigation (open a title or episode, play, Back): replies for earlier ones are dropped, and so is a file
@@ -162,6 +266,7 @@ impl App {
         if self.file_pick.as_ref().is_some_and(FilePick::plays) {
             self.clear_file_pick();
         }
+        self.incoming_details = None;
         self.failed = None;
         self.pending = None;
         self.opening = None;
@@ -233,7 +338,8 @@ impl App {
     }
 
     pub(crate) fn enter_title(&mut self) {
-        if matches!(self.tab, Tab::Discover | Tab::Library) {
+        if self.tab != Tab::Home {
+            self.close_details();
             self.browse_origin = Some(self.tab);
         }
         self.tab = Tab::Home;
@@ -290,7 +396,7 @@ impl App {
                 (self.tab, self.addon_url) = (Tab::Addons, url.into());
             }
             DeepLink::Detail { kind, id, video } => {
-                self.tab = Tab::Home;
+                self.enter_title();
                 let meta = MetaPreview { name: id.clone(), id, kind, ..Default::default() };
                 // Only an episode link opens a stream picker; `(id, None)` would autoplay the next episode.
                 let pending = video.filter(|_| meta.kind == "series").map(|v| (meta.id.clone(), OnEpisodes::Pick(v)));
