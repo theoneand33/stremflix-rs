@@ -1,5 +1,6 @@
 //! Navigation, membership picker and poster covers for saved-title folders.
 use crate::*;
+use super::library_page::{LibraryDrag, released_on};
 
 #[derive(Default)]
 pub(crate) struct FolderPicker {
@@ -8,7 +9,7 @@ pub(crate) struct FolderPicker {
 }
 
 /// Walk upward iteratively so the path has no depth limit.
-fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>) -> Option<i64> {
+fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut ancestor: impl FnMut(&egui::Response, Option<i64>)) -> Option<i64> {
     let mut path = Vec::new();
     let mut at = current;
     while let Some(folder) = folders.iter().find(|f| Some(f.id) == at) {
@@ -17,14 +18,19 @@ fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>) -> Opt
     }
     let mut next = current;
     ui.horizontal_wrapped(|ui| {
-        if ui.selectable_label(current.is_none(), tr("All saved")).clicked() {
-            next = None;
-        }
+        let mut crumb = |ui: &mut egui::Ui, id, name: &str| {
+            let r = ui.selectable_label(current == id, name);
+            if current != id {
+                ancestor(&r, id);
+            }
+            if r.clicked() {
+                next = id;
+            }
+        };
+        crumb(ui, None, tr("All saved"));
         for folder in path.into_iter().rev() {
             ui.label("›");
-            if ui.selectable_label(current == Some(folder.id), &folder.name).clicked() {
-                next = Some(folder.id);
-            }
+            crumb(ui, Some(folder.id), &folder.name);
         }
     });
     next
@@ -53,7 +59,7 @@ impl App {
             let picker = &mut self.folder_picker;
             let mut change = None;
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                picker.parent = breadcrumbs(ui, &self.lists, picker.parent);
+                picker.parent = breadcrumbs(ui, &self.lists, picker.parent, |_, _| {});
                 let parent = picker.parent;
                 for folder in self.lists.iter().filter(|f| f.parent == parent) {
                     ui.horizontal(|ui| {
@@ -118,8 +124,29 @@ impl App {
         self.lib_select = None;
     }
 
+    pub(super) fn move_folder(&mut self, id: i64, parent: Option<i64>) {
+        let res = self.db.move_folder(id, parent);
+        self.lists_changed(res);
+    }
+
     pub(crate) fn folder_controls(&mut self, ui: &mut egui::Ui) {
-        let next = breadcrumbs(ui, &self.lists, self.lib_list);
+        let mut moved = None;
+        let painter = ui.painter().clone();
+        let next = breadcrumbs(ui, &self.lists, self.lib_list, |r, parent| {
+            let drag = egui::DragAndDrop::payload::<LibraryDrag>(&r.ctx);
+            if let Some(LibraryDrag::Folder(id)) = drag.as_deref() {
+                if r.contains_pointer() {
+                    painter.rect_stroke(r.rect, 6, (2.0, accent(&r.ctx)), egui::StrokeKind::Inside);
+                }
+                if released_on(r) {
+                    moved = Some((*id, parent));
+                }
+            }
+        });
+        if let Some((id, parent)) = moved {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            self.move_folder(id, parent);
+        }
         if next != self.lib_list {
             self.enter_folder(next);
         }
@@ -168,7 +195,7 @@ impl App {
         });
     }
 
-    pub(crate) fn folder_card(&self, ui: &mut egui::Ui, folder: &List, size: egui::Vec2, want: &mut Vec<String>) -> bool {
+    pub(crate) fn folder_card(&self, ui: &mut egui::Ui, folder: &List, size: egui::Vec2, want: &mut Vec<String>) -> (egui::Response, egui::Rect) {
         let (r, rect) = card(ui, size, &folder.name);
         if ui.is_rect_visible(r.rect) {
             let posters: Vec<_> =
@@ -202,6 +229,6 @@ impl App {
             let titles = folder.keys.len();
             card_caption(ui, &r, &folder.name, &trf!("Folders {folders} · Titles {titles}", folders, titles));
         }
-        r.on_hover_text(&folder.name).clicked()
+        (r.on_hover_text(&folder.name), rect)
     }
 }

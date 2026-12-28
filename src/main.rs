@@ -2398,6 +2398,70 @@ mod tests {
         assert!(app.db.lists().unwrap().is_empty());
     }
 
+    fn start_library_drag(app: &mut App, ctx: &egui::Context, from: &str, to: &str) -> egui::Event {
+        let seen = page_frame(ctx, vec![], |ui| app.ui_library(ui));
+        let (start, end) = (seen[from], seen[to]);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        page_frame(ctx, vec![egui::Event::PointerMoved(start), button(start, true)], |ui| app.ui_library(ui));
+        page_frame(ctx, vec![egui::Event::PointerMoved(end)], |ui| app.ui_library(ui));
+        button(end, false)
+    }
+
+    fn drag_library(app: &mut App, ctx: &egui::Context, from: &str, to: &str) {
+        let release = start_library_drag(app, ctx, from, to);
+        page_frame(ctx, vec![release, egui::Event::PointerMoved(pos2(0.0, 0.0))], |ui| app.ui_library(ui));
+    }
+
+    #[test]
+    fn drag_folders_into_siblings_and_back_to_ancestors() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let outer = app.db.create_list("Outer").unwrap();
+        let inner = app.db.create_folder(Some(outer), "Inner", &[], false).unwrap();
+        let weekend = app.db.create_folder(Some(outer), "Weekend", &[], false).unwrap();
+        app.reload_saved();
+        let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
+        let parent = |app: &App| app.lists.iter().find(|f| f.id == weekend).unwrap().parent;
+        click(&mut app, "Outer");
+        drag_library(&mut app, &ctx, "Weekend", "Inner");
+        assert_eq!(parent(&app), Some(inner));
+        click(&mut app, "Inner");
+        drag_library(&mut app, &ctx, "Weekend", "Outer");
+        assert_eq!(parent(&app), Some(outer));
+        click(&mut app, "Outer");
+        drag_library(&mut app, &ctx, "Weekend", "All saved");
+        assert_eq!(parent(&app), None);
+        assert_eq!(app.lib_list, Some(outer));
+    }
+
+    #[test]
+    fn drag_saved_titles_to_create_and_fill_folders() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        for name in ["Alpha", "Beta", "Gamma", "Delta"] {
+            app.toggle_saved(&MetaPreview { id: name.to_lowercase(), kind: "movie".into(), name: name.into(), ..Default::default() });
+        }
+        let release = start_library_drag(&mut app, &ctx, "Alpha", "Beta");
+        page_frame(&ctx, vec![key(egui::Key::Escape)], |ui| app.ui_library(ui));
+        page_frame(&ctx, vec![release], |ui| app.ui_library(ui));
+        assert!(app.lists.is_empty());
+        drag_library(&mut app, &ctx, "Alpha", "Beta");
+        assert_eq!(app.lists.len(), 1);
+        assert_eq!(app.lists[0].keys, ["movie:alpha".into(), "movie:beta".into()].into());
+        let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
+        click(&mut app, "Select");
+        click(&mut app, "Gamma");
+        click(&mut app, "Delta");
+        drag_library(&mut app, &ctx, "Delta", "Gamma");
+        assert_eq!(app.lists.len(), 1);
+        drag_library(&mut app, &ctx, "Gamma", "Alpha");
+        assert_eq!(app.lists.iter().find(|f| f.name == "New folder 2").unwrap().keys.len(), 3);
+        app.lib_query = "Delta".into(); // Gamma remains selected off screen.
+        drag_library(&mut app, &ctx, "Delta", "New folder");
+        assert_eq!(app.lists.iter().find(|f| f.name == "New folder").unwrap().keys.len(), 4);
+        assert_eq!(app.saved.len(), 4);
+    }
+
     #[test]
     fn folders_from_selection_and_groups_keep_separate_memberships() {
         let (_dir, mut app) = test_app();

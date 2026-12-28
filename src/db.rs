@@ -540,7 +540,7 @@ impl Db {
         self.create_folder(None, name, &[], false)
     }
 
-    /// Create and populate a folder atomically. Parents are immutable, so a cycle cannot be introduced.
+    /// Create and populate a folder atomically.
     pub fn create_folder(&self, parent: Option<i64>, name: &str, titles: &[SavedTitle], grouped: bool) -> Result<i64> {
         let tx = self.conn.unchecked_transaction()?;
         let name = self.check_folder_name(parent, None, name)?;
@@ -549,6 +549,23 @@ impl Db {
         self.write_members(id, titles, true)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Reparent the whole subtree without rewriting its descendants or memberships.
+    pub fn move_folder(&self, id: i64, parent: Option<i64>) -> Result<()> {
+        self.transaction(|| {
+            let name: String = self.conn.query_row("SELECT name FROM lists WHERE id = ?1", [id], |r| r.get(0))?;
+            let cycle: bool = self.conn.query_row(
+                "WITH RECURSIVE ancestors(id) AS (
+                    SELECT ?1 UNION ALL SELECT lists.parent FROM lists JOIN ancestors ON lists.id = ancestors.id
+                 ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = ?2)",
+                params![parent, id], |r| r.get(0),
+            )?;
+            anyhow::ensure!(!cycle, "cannot move a folder into itself or a subfolder");
+            self.check_folder_name(parent, Some(id), &name)?;
+            self.conn.execute("UPDATE lists SET parent = ?1 WHERE id = ?2", params![parent, id])?;
+            Ok(())
+        })
     }
 
     pub fn rename_list(&self, id: i64, name: &str) -> Result<()> {
