@@ -95,6 +95,7 @@ macro_rules! number {
 pub const THEME_LIGHT: Setting<bool> = Setting::new("theme", || false, |s| Some(s == "light"), |l| if *l { "light" } else { "dark" }.into());
 /// Accent color by name; the widgets decide what an unknown one shows.
 pub const ACCENT: Setting<String> = text("accent");
+pub const REDUCE_MOTION: Setting<bool> = flag("reduce_motion", || false);
 pub const UI_SCALE: Setting<f32> = Setting::new("ui_scale", || 1.0, |s| s.parse().ok().map(clamp_scale), |v| v.to_string());
 pub const SUB_STYLE: Setting<SubStyle> = Setting::new("sub_style", SubStyle::default, |s| Some(SubStyle::decode(s)), SubStyle::encode);
 /// Font of subtitles without one of their own; empty is mpv's default.

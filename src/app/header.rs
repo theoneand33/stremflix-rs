@@ -1,6 +1,34 @@
 //! The floating header, the search palette and the toasts over every page; tab and Back navigation.
 
 use crate::*;
+use super::motion::Transition;
+
+/// Only pointer dismissals animate. A replacement in the same slot stays open.
+fn toast(ui: &mut egui::Ui, id: egui::Id, message: &str, reduced: bool, contents: impl FnOnce(&mut egui::Ui) -> Option<egui::Response>) -> bool {
+    let exit = Transition::new(id, id.with(message));
+    let progress = exit.progress(ui.ctx(), if reduced { 0.1 } else { 0.2 });
+    if progress == Some(1.0) {
+        ui.ctx().request_repaint();
+        return true;
+    }
+    let closing = progress.is_some();
+    let progress = progress.unwrap_or(0.0);
+    let shift = if reduced { 0.0 } else { 12.0 * progress };
+    let dismiss = ui.with_visual_transform(egui::emath::TSTransform::from_translation(vec2(shift, 0.0)), |ui| {
+        if closing {
+            ui.disable();
+            ui.set_opacity(1.0 - progress);
+        }
+        egui::Frame::popup(ui.style()).corner_radius(12).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, contents).inner
+    }).inner;
+    if let Some(r) = dismiss.filter(|r| r.clicked()) {
+        if !r.clicked_by(egui::PointerButton::Primary) {
+            return true;
+        }
+        exit.start(ui.ctx());
+    }
+    false
+}
 
 /// Between the nav island and the round buttons after it.
 const HEADER_GAP: f32 = 8.0;
@@ -217,19 +245,19 @@ impl App {
         let (corner, offset) = if over_player { (egui::Align2::RIGHT_TOP, vec2(-24.0, 92.0)) } else { (egui::Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0)) };
         egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Foreground).anchor(corner, offset).show(ctx, |ui| {
             ui.set_max_width(440.0);
-            let toast = |ui: &mut egui::Ui| egui::Frame::popup(ui.style()).corner_radius(12).inner_margin(egui::Margin::symmetric(14, 8));
+            let id = ui.scope_id();
             if let Some(e) = self.error.clone()
-                && toast(ui).show(ui, |ui| dismissible(ui, RichText::new(trf!("Error: {e}", e)).color(ERROR))).inner
+                && toast(ui, id.with("error"), &e, self.reduce_motion, |ui| Some(dismissible(ui, RichText::new(trf!("Error: {e}", e)).color(ERROR))))
             {
                 self.error = None;
             }
             if let Some(n) = self.notice.clone()
-                && toast(ui).show(ui, |ui| dismissible(ui, n)).inner
+                && toast(ui, id.with("notice"), &n, self.reduce_motion, |ui| Some(dismissible(ui, n.as_str())))
             {
                 self.notice = None;
             }
-            if let Some((url, asset)) = self.update.clone() {
-                toast(ui).show(ui, |ui| {
+            if let Some((url, asset)) = self.update.clone()
+                && toast(ui, id.with("update"), &url, self.reduce_motion, |ui| {
                     ui.horizontal(|ui| {
                         ui.set_min_height(32.0);
                         ui.label(tr("A new version is available."));
@@ -246,12 +274,12 @@ impl App {
                                 wake_main(&ctx);
                             });
                         }
-                        ui.hyperlink_to(tr("Release page"), url);
-                        if !self.installing && small_button(ui, tr("Dismiss")).clicked() {
-                            self.update = None;
-                        }
-                    });
-                });
+                        ui.hyperlink_to(tr("Release page"), &url);
+                        (!self.installing).then(|| small_button(ui, tr("Dismiss")))
+                    }).inner
+                })
+            {
+                self.update = None;
             }
         });
     }
@@ -298,5 +326,26 @@ impl App {
         } else if self.tab == Tab::Home {
             self.back_one_page();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_dismissal_is_immediate() {
+        let ctx = egui::Context::default();
+        let mut dismissed = false;
+        for events in [vec![], vec![crate::tests::key(egui::Key::Enter)]] {
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                dismissed |= toast(ui, ui.scope_id(), "notice", false, |ui| {
+                    let r = ui.button("Dismiss");
+                    r.request_focus();
+                    Some(r)
+                });
+            });
+        }
+        assert!(dismissed);
     }
 }

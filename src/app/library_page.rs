@@ -137,8 +137,8 @@ impl App {
         }
     }
 
-    /// Add the selected title to the library, or remove it.
-    pub(crate) fn toggle_saved(&mut self, meta: &MetaPreview) {
+    /// Add the selected title to the library, or remove it. Returns whether the write succeeded.
+    pub(crate) fn toggle_saved(&mut self, meta: &MetaPreview) -> bool {
         let key = key::item(&meta.kind, &meta.id);
         let res = if self.saved.iter().any(|t| t.key == key) {
             self.saved.retain(|t| t.key != key);
@@ -150,12 +150,13 @@ impl App {
                 Some((year, rating)) => SavedTitle { year, rating, ..t },
                 None => t,
             };
-            self.saved.insert(0, t.clone());
-            self.db.add_saved_title(&t)
+            self.db.add_saved_title(&t).map(|_| self.saved.insert(0, t))
         };
         if let Err(e) = res {
             report(&mut self.error, format!("saving library: {e:#}"));
+            return false;
         }
+        true
     }
 
     /// Re-read lists (and saved titles, which joining a list can add) after a list change; `res` errors are shown.
