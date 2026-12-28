@@ -2499,6 +2499,7 @@ mod tests {
     fn picker_creates_a_child_in_the_chosen_branch() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
+        install_fonts(&ctx);
         let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
         let parent = app.db.create_list("Weekend").unwrap();
         app.reload_saved();
@@ -2506,6 +2507,11 @@ mod tests {
         click(&mut app, "Select");
         click(&mut app, "One");
         click(&mut app, "Add to Folder");
+        let branch = click(&mut app, "Open Weekend");
+        assert!(branch.contains_key("No folders here yet."));
+        let root = click(&mut app, "Open All saved");
+        assert!(root.contains_key("Weekend") && !root.contains_key("No folders here yet."));
+        assert!(app.lists[0].keys.is_empty(), "navigation leaves membership unchanged");
         click(&mut app, "Open Weekend");
         click(&mut app, "New folder name");
         page_frame(&ctx, vec![egui::Event::Text("Sunday".into())], |ui| app.ui_library(ui));
@@ -2525,6 +2531,7 @@ mod tests {
         app.db.create_list("Favs").unwrap();
         app.lists_changed(Ok(()));
         let ctx = egui::Context::default();
+        install_fonts(&ctx);
         ctx.enable_accesskit();
         let click = |app: &mut App, label: &str| click_on(app, &ctx, App::ui_library, label);
         let left = |app: &App| app.saved.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
@@ -2537,14 +2544,14 @@ mod tests {
         assert!(seen.contains_key("2 selected (1 not shown)"), "{seen:?}");
         app.lib_query.clear();
         click(&mut app, "Add to Folder");
-        click(&mut app, "Favs");
+        click(&mut app, "Folder · Favs");
         assert_eq!(app.lists[0].keys, ["movie:alpha", "movie:beta"].map(String::from).into());
         // Mixed membership fills the missing title. A second click removes both.
         app.db.set_in_list(app.lists[0].id, &app.saved[1], false).unwrap();
         app.reload_saved();
-        for expected in [2, 0, 2] {
+        for (label, expected) in [("Folder · Favs · 1/2", 2), ("Folder · Favs", 0), ("Folder · Favs", 2)] {
             click(&mut app, "Add to Folder");
-            click(&mut app, "Favs");
+            click(&mut app, label);
             assert_eq!(app.lists[0].keys.len(), expected);
         }
         // Removing needs a confirmation, and changing the selection withdraws the question.
@@ -2664,6 +2671,7 @@ mod tests {
         let (_dir, mut app) = test_app();
         let meta = MetaPreview { id: "tt1".into(), kind: "movie".into(), name: "M".into(), ..Default::default() };
         let ctx = egui::Context::default();
+        install_fonts(&ctx);
         ctx.enable_accesskit();
         // One frame of the menu with `events`; returns the center of each labelled control.
         let frame = |app: &mut App, events: Vec<egui::Event>| {

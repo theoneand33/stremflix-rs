@@ -113,6 +113,7 @@ pub mod icons {
     pub const CARET_LEFT: &str = "\u{E138}";
     pub const CARET_LINE_LEFT: &str = "\u{E132}";
     pub const CARET_LINE_RIGHT: &str = "\u{E130}";
+    pub const CARET_RIGHT: &str = "\u{E13A}";
     pub const CARET_UP: &str = "\u{E13C}";
     pub const CHECK: &str = "\u{E182}";
     pub const MAGNIFYING_GLASS: &str = "\u{E30C}";

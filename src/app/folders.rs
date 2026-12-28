@@ -36,6 +36,68 @@ fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut an
     next
 }
 
+impl FolderPicker {
+    fn browse(&mut self, ui: &mut egui::Ui, folders: &[List], titles: &[SavedTitle]) -> Option<(i64, bool)> {
+        let mut change = None;
+        if let Some(current) = folders.iter().find(|f| Some(f.id) == self.parent) {
+            ui.horizontal(|ui| {
+                let parent = folders.iter().find(|f| Some(f.id) == current.parent);
+                let name = parent.map_or(tr("All saved"), |f| &f.name);
+                if icon_button(ui, icons::ARROW_LEFT, &trf!("Open {name}", name), true).clicked() {
+                    self.parent = current.parent;
+                }
+                ui.add(egui::Label::new(RichText::new(&current.name).strong()).truncate());
+            });
+        }
+        let parent = self.parent;
+        egui::ScrollArea::vertical().id_salt(parent).max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
+            let mut children = folders.iter().filter(|f| f.parent == parent).peekable();
+            if children.peek().is_none() {
+                ui.add_space(8.0);
+                ui.weak(tr("No folders here yet."));
+                ui.add_space(8.0);
+            }
+            for folder in children {
+                ui.horizontal(|ui| {
+                    if let Some(on) = membership_row(ui, folder, titles) {
+                        change = Some((folder.id, on));
+                    }
+                    if icon_button(ui, icons::CARET_RIGHT, &trf!("Open {name}", name = folder.name), true).clicked() {
+                        self.parent = Some(folder.id);
+                    }
+                });
+            }
+        });
+
+        change
+    }
+}
+
+fn membership_row(ui: &mut egui::Ui, folder: &List, titles: &[SavedTitle]) -> Option<bool> {
+    let count = titles.iter().filter(|t| folder.keys.contains(&t.key)).count();
+    let mut on = count == titles.len();
+    let mixed = count > 0 && !on;
+    let mut label = format!("{} · {}", tr("Folder"), folder.name);
+    if mixed {
+        label.push_str(&format!(" · {count}/{}", titles.len()));
+    }
+    let size = vec2(ui.available_width() - 32.0 - ui.spacing().item_spacing.x, 36.0);
+    let check = ui
+        .allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            ui.spacing_mut().interact_size.y = size.y;
+            ui.spacing_mut().icon_width = 18.0;
+            ui.spacing_mut().icon_spacing = 10.0;
+            if count > 0 {
+                let fill = ui.visuals().selection.bg_fill;
+                ui.visuals_mut().widgets.inactive.bg_fill = fill;
+            }
+            ui.add(egui::Checkbox::new(&mut on, &folder.name).indeterminate(mixed))
+        })
+        .inner;
+    check.accessible_name(label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&folder.name).changed().then_some(on)
+}
+
 impl App {
     pub(crate) fn list_menu(&mut self, ui: &mut egui::Ui, meta: &MetaPreview) {
         let t = SavedTitle {
@@ -55,36 +117,48 @@ impl App {
         let button = if bulk { egui::Button::new(label).corner_radius(16).min_size(vec2(0.0, 32.0)) } else { round_pill(icons::LIST_PLUS) };
         let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let r = egui::containers::menu::MenuButton::from_button(button).config(config).ui(ui, |ui| {
-            ui.set_width(270.0);
-            let picker = &mut self.folder_picker;
+            ui.set_width(320.0);
+            ui.spacing_mut().button_padding = vec2(12.0, 6.0);
             let mut change = None;
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                picker.parent = breadcrumbs(ui, &self.lists, picker.parent, |_, _| {});
-                let parent = picker.parent;
-                for folder in self.lists.iter().filter(|f| f.parent == parent) {
+            let create = egui::Frame::NONE
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    let picker = &mut self.folder_picker;
                     ui.horizontal(|ui| {
-                        if ui.button("›").accessible_name(trf!("Open {name}", name = folder.name)).clicked() {
-                            picker.parent = Some(folder.id);
-                        }
-                        let mut on = titles.iter().all(|t| folder.keys.contains(&t.key));
-                        if ui.checkbox(&mut on, &folder.name).changed() {
-                            change = Some((folder.id, on));
-                        }
+                        ui.label(heading_text(ui, label, 17.0));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, icons::X, tr("Close"), true).clicked() {
+                                ui.close();
+                            }
+                        });
                     });
-                }
-            });
-            ui.separator();
-            let create = ui
-                .horizontal(|ui| {
-                    ui.set_min_height(32.0);
-                    let field = ui.visuals().panel_fill;
-                    let r = ui
-                        .add(egui::TextEdit::singleline(&mut picker.name).hint_text(tr("New folder")).char_limit(60).desired_width(150.0).background_color(field))
-                        .accessible_name(tr("New folder name"));
-                    let named = !picker.name.trim().is_empty();
-                    small_button_enabled(ui, tr("Create"), named).clicked() || (named && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    let context = if bulk { trf!("{n} selected", n = titles.len()) } else { titles[0].title.clone() };
+                    ui.add(egui::Label::new(RichText::new(context).weak()).truncate());
+                    ui.add_space(4.0);
+                    ui.separator();
+                    change = picker.browse(ui, &self.lists, titles);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(32.0);
+                        let field = ui.visuals().panel_fill;
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut picker.name)
+                                    .hint_text(tr("New folder"))
+                                    .char_limit(60)
+                                    .desired_width(ui.available_width() - 88.0)
+                                    .margin(egui::Margin::symmetric(10, 7))
+                                    .background_color(field),
+                            )
+                            .accessible_name(tr("New folder name"));
+                        let named = !picker.name.trim().is_empty();
+                        small_button_enabled(ui, tr("Create"), named).clicked() || (named && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    })
+                    .inner
                 })
                 .inner;
+            let picker = &mut self.folder_picker;
             if create {
                 let res = self.db.create_folder(picker.parent, &picker.name, titles, false);
                 if res.is_ok() {
