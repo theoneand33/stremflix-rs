@@ -278,6 +278,17 @@ impl App {
 
     fn settings_home(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
         let ctx = ui.ctx().clone();
+        ui.scope(|ui| {
+            ui.set_max_width(row_width(ui));
+            for (label, setting, on) in [
+                (tr("Hide watched titles on Home and Discover"), &settings::HIDE_WATCHED, &mut self.switches.hide_watched),
+                (tr("Show recently viewed titles"), &settings::VIEWED, &mut self.switches.viewed),
+            ] {
+                if switch_row(ui, label, on).changed() {
+                    save.push(setting.entry(on));
+                }
+            }
+        });
         let (mut swap, mut toggle, mut reset, mut renamed) = (None, None, false, false);
         let n = self.home_all.len();
         for (i, (key, default)) in self.home_all.iter().enumerate() {
@@ -381,6 +392,9 @@ impl App {
                 (tr("Ask \"Are you still watching?\" after 3 episodes"), &settings::STILL_WATCHING, &mut self.switches.still_watching),
                 (tr("Show time left and when the video ends"), &settings::TIME_LEFT, &mut self.switches.time_left),
                 (tr("Show chapter marks on the seek bar"), &settings::CHAPTER_MARKS, &mut self.switches.chapter_marks),
+                (tr("Rewind 5 seconds when resuming"), &settings::REWIND_RESUME, &mut self.switches.rewind_resume),
+                (tr("Hide cursor after 1 second"), &settings::EARLY_CURSOR, &mut self.switches.early_cursor),
+                (tr("Cinema mode"), &settings::CINEMA, &mut self.switches.cinema),
                 (tr("Hide pictures of unwatched episodes"), &settings::HIDE_SPOILERS, &mut self.switches.hide_spoilers),
             ] {
                 if switch_row(ui, label, on).changed() {

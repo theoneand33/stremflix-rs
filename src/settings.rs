@@ -136,6 +136,19 @@ pub const AUTO_SKIP: Setting<bool> = flag("auto_skip", || false);
 pub const STILL_WATCHING: Setting<bool> = flag("still_watching", || false);
 pub const TIME_LEFT: Setting<bool> = flag("time_left", || false);
 pub const CHAPTER_MARKS: Setting<bool> = flag("chapter_marks", || false);
+pub const REWIND_RESUME: Setting<bool> = flag("rewind_resume", || false);
+pub const EARLY_CURSOR: Setting<bool> = flag("early_cursor", || false);
+pub const CINEMA: Setting<bool> = flag("cinema", || false);
+pub const HIDE_WATCHED: Setting<bool> = flag("hide_watched", || false);
+pub const VIEWED: Setting<bool> = flag("viewed", || false);
+pub const PINS: Setting<Vec<crate::addon::MetaPreview>> = previews("pins");
+pub const VIEWED_TITLES: Setting<Vec<crate::addon::MetaPreview>> = previews("viewed_titles");
+pub const SERIES_KEYS: Setting<Vec<String>> = keys("series_keys");
+
+const fn previews(key: &'static str) -> Setting<Vec<crate::addon::MetaPreview>> {
+    Setting::new(key, Vec::new, |s| serde_json::from_str(s).ok(), |v| serde_json::to_string(v).unwrap_or_default())
+}
+
 pub const HIDE_SPOILERS: Setting<bool> = flag("hide_spoilers", || false);
 /// Go on to the title's next stream when one fails.
 pub const AUTO_NEXT_STREAM: Setting<bool> = flag("auto_next_stream", || false);
@@ -246,7 +259,7 @@ pub fn subs_off(db: &Db) -> Result<bool> {
     })
 }
 
-/// Player behavior that is off until the user turns it on.
+/// Playback and browsing options that start off.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Switches {
     /// Skip intros and recaps without the button.
@@ -259,6 +272,11 @@ pub struct Switches {
     pub chapter_marks: bool,
     /// Keep pictures of unwatched episodes off the screen.
     pub hide_spoilers: bool,
+    pub rewind_resume: bool,
+    pub early_cursor: bool,
+    pub cinema: bool,
+    pub hide_watched: bool,
+    pub viewed: bool,
 }
 
 pub fn switches(db: &Db) -> Result<Switches> {
@@ -268,6 +286,11 @@ pub fn switches(db: &Db) -> Result<Switches> {
         time_left: TIME_LEFT.get(db)?,
         chapter_marks: CHAPTER_MARKS.get(db)?,
         hide_spoilers: HIDE_SPOILERS.get(db)?,
+        rewind_resume: REWIND_RESUME.get(db)?,
+        early_cursor: EARLY_CURSOR.get(db)?,
+        cinema: CINEMA.get(db)?,
+        hide_watched: HIDE_WATCHED.get(db)?,
+        viewed: VIEWED.get(db)?,
     })
 }
 
@@ -399,10 +422,10 @@ mod tests {
     fn switches_are_off_until_turned_on() {
         let (_d, db) = db();
         assert_eq!(switches(&db).unwrap(), Switches::default());
-        for s in [&AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS] {
+        for s in [&AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS, &REWIND_RESUME, &EARLY_CURSOR, &CINEMA, &HIDE_WATCHED, &VIEWED] {
             s.set(&db, &true).unwrap();
         }
-        assert_eq!(switches(&db).unwrap(), Switches { auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true });
+        assert_eq!(switches(&db).unwrap(), Switches { auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true, rewind_resume: true, early_cursor: true, cinema: true, hide_watched: true, viewed: true });
     }
 
     #[test]

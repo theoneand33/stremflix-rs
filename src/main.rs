@@ -335,6 +335,7 @@ struct Playing {
     menu: Option<Menu>,
     /// Seek-bar position while dragging, in seconds.
     scrub: Option<f64>,
+    undo_seek: Option<f64>,
     /// Seek-bar previews (none for YouTube) and the last one shown.
     thumbs: Option<player::Thumbs>,
     thumb: Option<egui::TextureHandle>,
@@ -400,6 +401,9 @@ struct App {
     /// Settings > Player: the font name being typed.
     font_entry: String,
     switches: settings::Switches,
+    pins: Vec<MetaPreview>,
+    viewed_titles: Vec<MetaPreview>,
+    series_keys: HashMap<String, Vec<String>>,
     attendance: Attendance,
     rt: tokio::runtime::Runtime,
     db: Db,
@@ -727,6 +731,9 @@ impl App {
             sub_font: settings::SUB_FONT.get(&db)?,
             font_entry: settings::SUB_FONT.get(&db)?,
             switches: settings::switches(&db)?,
+            pins: settings::PINS.get(&db)?,
+            viewed_titles: settings::VIEWED_TITLES.get(&db)?,
+            series_keys: settings::SERIES_KEYS.all(&db)?.into_iter().collect(),
             attendance: Attendance::default(),
             // Tasks mostly wait for the network; decoding and hashing run on blocking threads.
             rt: tokio::runtime::Builder::new_multi_thread().worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(4))).enable_all().build()?,
@@ -1109,6 +1116,9 @@ impl App {
                 if let (Some((sel, ..)), Some(d)) = (self.selected.as_mut(), &self.details) {
                     fill_deep_linked(sel, d);
                 }
+                if self.switches.viewed && self.episode.is_none() && let Some((m, ..)) = &self.selected {
+                    self.remember_view(&m.clone());
+                }
                 // `Only` autoplays when there's no choice to make; otherwise show the stream picker.
                 if autoplay == Autoplay::Off {
                     // An episode opened by a link: its streams are below the banner.
@@ -1162,6 +1172,7 @@ impl App {
                 self.remember_title_before(&meta);
                 self.set_details(m);
                 sort_episodes(&mut videos);
+                self.remember_view(&meta);
                 self.apply_imported_watched(&meta, &videos);
                 self.auto_episodes(&meta, &videos);
                 let key = |v: &Video| key::item(&meta.kind, &v.id);
@@ -1272,7 +1283,12 @@ impl App {
             Msg::Details(m) => {
                 if self.details_want.as_ref().is_some_and(|(kind, id)| *kind == m.kind && *id == m.id) {
                     if let Some((sel, ..)) = self.selected.as_mut() {
+                        let missing = sel.name == sel.id;
                         fill_deep_linked(sel, &m);
+                        if self.switches.viewed && missing && sel.name != sel.id {
+                            let title = sel.clone();
+                            self.remember_view(&title);
+                        }
                     }
                     self.backfill_saved_facts(&m);
                     if self.selected.as_ref().is_some_and(|(sel, ..)| sel.kind != m.kind || sel.id != m.id) {
@@ -1474,7 +1490,7 @@ impl App {
                 self.sleep = sleep;
                 self.release_torrents(torrent);
                 let prev = self.db.progress(&key).ok().flatten();
-                let start = start_at(attempt.reached, prev.as_ref());
+                let start = start_at(attempt.reached, prev.as_ref(), self.switches.rewind_resume);
                 // Poster of the opened title (the series, for an episode), else the one saved earlier for this key.
                 let poster = origin.as_ref().and_then(|o| o.meta.poster.clone()).or(prev.and_then(|p| p.poster));
                 let wake = self.waker.callback(ctx);
@@ -1515,7 +1531,7 @@ impl App {
                         let from_queue = self.play_queue.contains(&key);
                         let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
                         let flash = (!attempt.failed.is_empty()).then(|| (tr("Playing another stream").into(), ctx.input(|i| i.time) + 4.0));
-                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + 3.0, control_focus: None, menu: None, scrub: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, hold_key: HeldKey::default(), after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + CONTROLS_SECONDS, control_focus: None, menu: None, scrub: None, undo_seek: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, hold_key: HeldKey::default(), after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
@@ -1608,6 +1624,11 @@ impl App {
                     }
                 } else {
                     self.set_watched(&p.key, true);
+                }
+                // A queued episode or detached player can finish while a different page is open.
+                if let Some(o) = self.playing_episode().filter(|o| o.key().0 == p.key) {
+                    let (meta, videos) = (o.meta.clone(), o.episodes.clone());
+                    self.remember_episodes(&meta, &videos);
                 }
             }
             self.watched_here(&p.key);
@@ -1896,6 +1917,9 @@ impl App {
             // After the page, so the header paints over it and takes the clicks.
             self.ui_header(ui, full, page.state.clamped_offset().y);
         });
+        if self.switches.cinema && self.player.is_some() {
+            ui.painter().rect_filled(full, 0, Color32::from_black_alpha(155));
+        }
         self.ui_toasts(&ctx, false);
         self.ui_search_palette(&ctx);
         self.ui_failed(&ctx);
@@ -2345,6 +2369,71 @@ mod tests {
     }
 
     #[test]
+    fn personal_rows_follow_title_actions_and_watched_marks() {
+        let (_dir, mut app) = test_app();
+        let m = MetaPreview { kind: "movie".into(), id: "a".into(), name: "Movie".into(), ..Default::default() };
+        app.remember_view(&m);
+        assert!(app.viewed_titles.is_empty());
+        app.switches.viewed = true;
+        let series = MetaPreview { kind: "series".into(), name: "Series".into(), ..m.clone() };
+        for title in [&m, &series, &m] {
+            app.remember_view(title);
+        }
+        assert_eq!(settings::VIEWED_TITLES.get(&app.db).unwrap(), [m.clone(), series.clone()]);
+        app.selected = Some((m.clone(), vec![], vec![]));
+        let ctx = egui::Context::default();
+        click_on(&mut app, &ctx, App::ui_home, "Pin to Home");
+        assert_eq!(settings::PINS.get(&app.db).unwrap(), [m.clone()]);
+        click_on(&mut app, &ctx, App::ui_home, "Unpin from Home");
+        assert!(settings::PINS.get(&app.db).unwrap().is_empty());
+        app.selected = None;
+        app.set_watched("movie:a", true);
+        assert_eq!(app.featured(), Some(m.clone()));
+        app.switches.hide_watched = true;
+        assert_eq!(app.featured(), Some(series.clone()));
+        let videos = serde_json::from_str::<Vec<Video>>(r#"[{"id":"one"},{"id":"two"}]"#).unwrap();
+        app.selected = Some((series.clone(), vec![], vec![]));
+        app.episodes = videos;
+        app.set_watched("series:one", true);
+        assert!(app.visible_title(&series));
+        app.set_watched("series:two", true);
+        app.selected = None;
+        assert!(app.featured().is_none());
+        app.set_watched("series:one", false);
+        assert!(app.visible_title(&series));
+    }
+
+    #[test]
+    fn filter_requires_complete_episode_marks_even_when_enabled_later() {
+        let (dir, mut app) = test_app();
+        let series = MetaPreview { kind: "series".into(), id: "s".into(), name: "Show".into(), ..Default::default() };
+        let partial = Watched { key: "series:s".into(), title: series.name.clone(), poster: None, episodes: 1 };
+        app.db.save_watched(&partial, "2026-01-01").unwrap();
+        app.reload_history();
+        app.switches.hide_watched = true;
+        assert!(app.visible_title(&series), "an imported count alone cannot prove completion");
+        app.switches.hide_watched = false;
+        app.selected = Some((series.clone(), vec![], vec![]));
+        app.episodes = serde_json::from_str(r#"[{"id":"one"},{"id":"two"}]"#).unwrap();
+        app.set_watched_many(&["series:one".into(), "series:two".into()], true);
+        drop(app);
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
+        assert!(app.visible_title(&series));
+        app.switches.hide_watched = true;
+        assert!(!app.visible_title(&series));
+        app.set_watched("series:one", false);
+        assert!(app.visible_title(&series));
+    }
+
+    #[test]
+    fn end_timer_waits_for_eof_while_timed_sleep_uses_the_clock() {
+        assert!(!Sleep::End.due(false));
+        assert!(Sleep::End.due(true));
+        assert!(!Sleep::Timed(Instant::now() + Duration::from_secs(60), 1).due(true));
+        assert!(Sleep::Timed(Instant::now(), 1).due(false));
+    }
+
+    #[test]
     fn fresh_profile_opens_home_and_can_reach_addons() {
         let (_dir, mut app) = test_app();
         assert!(app.tab == Tab::Home);
@@ -2593,6 +2682,20 @@ mod tests {
         assert_eq!(left(&app), ["Delta", "Gamma"], "both stay saved");
         click(&mut app, "Done");
         assert!(app.lib_select.is_none());
+    }
+
+    #[test]
+    fn home_and_player_options_are_accessible_and_persist() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        for name in ["Customize Home", "Hide watched titles on Home and Discover", "Show recently viewed titles",
+                     "Player", "Rewind 5 seconds when resuming", "Hide cursor after 1 second", "Cinema mode", "Pause when minimized"] {
+            click_on(&mut app, &ctx, App::ui_settings, name);
+        }
+        let saved = settings::switches(&app.db).unwrap();
+        assert!(saved.hide_watched && saved.viewed && saved.rewind_resume && saved.early_cursor && saved.cinema);
+        assert!(settings::PAUSE_ON_MINIMIZE.get(&app.db).unwrap());
     }
 
     #[test]
@@ -3083,7 +3186,7 @@ mod tests {
         let m = app.rt.block_on(app.client.fetch_manifest(&url)).unwrap();
         app.addons = vec![(url, m)];
         let meta = MetaPreview { id: test_addon::META_ID.into(), kind: "movie".into(), name: "Test Pattern".into(), ..Default::default() };
-        app.sleep = Some((Instant::now() + Duration::from_secs(600), 30));
+        app.sleep = Some(Sleep::Timed(Instant::now() + Duration::from_secs(600), 30));
         let sleep = app.sleep;
         app.queue_act(&ctx, QueueAct::Play(queued_title(&meta, None)));
         let found = looked_up(&mut app);
@@ -3135,7 +3238,7 @@ mod tests {
         let (dir, mut app) = test_app();
         let ctx = egui::Context::default();
         let items = queue_of_all_kinds(&mut app, dir.path());
-        let sleep = Some((Instant::now() + Duration::from_secs(600), 30));
+        let sleep = Some(Sleep::Timed(Instant::now() + Duration::from_secs(600), 30));
         // As after a video ended.
         app.handover = Some(Handover { key: "movie:before".into(), on_page: true, sleep, lookup: None });
         app.queue_act(&ctx, QueueAct::Play(items[2].clone()));
@@ -3530,7 +3633,7 @@ mod tests {
         let ctx = egui::Context::default();
         let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
         let one = Stream { url: Some("https://x.example/a".into()), ..Default::default() };
-        let sleep = (Instant::now() + Duration::from_secs(600), 30);
+        let sleep = Sleep::Timed(Instant::now() + Duration::from_secs(600), 30);
         let played = |app: &mut App| app.rx.try_iter().find_map(|m| if let Msg::Play(r, ..) = m { Some(r.sleep) } else { None });
         // The next episode's play request carries the timer; a stream picked any other way doesn't.
         app.nav = 3;
@@ -3941,6 +4044,7 @@ mod tests {
         assert_eq!(name(&app).as_deref(), Some("Name tt1"));
         // Streams first, then details; details of another title never rename the selection.
         let (_d, mut app) = test_app();
+        app.switches.viewed = true;
         app.nav = 1;
         app.handle(&ctx, Msg::Streams(preview("tt1"), None, vec![], vec![], Autoplay::Off, 1));
         app.details_want = Some(("movie".into(), "tt2".into()));
@@ -3950,6 +4054,7 @@ mod tests {
         app.handle(&ctx, Msg::Details(meta("tt1")));
         assert_eq!(name(&app).as_deref(), Some("Name tt1"));
         assert_eq!(app.selected.as_ref().unwrap().0.description.as_deref(), Some("About tt1"));
+        assert_eq!(app.viewed_titles, [app.selected.unwrap().0]);
     }
 
     #[test]

@@ -21,6 +21,32 @@ impl Playing {
     }
 }
 
+const FRAME_BACK: &[&str] = &["frame-back-step"];
+const FRAME_FORWARD: &[&str] = &["frame-step"];
+
+/// Returns the absolute position to restore when Undo seek is pressed.
+fn playback_actions(ui: &mut egui::Ui, title: &str, undo: Option<f64>, local: bool, mut command: impl FnMut(&[&str])) -> Option<f64> {
+    let mut restore = None;
+    chip_row(ui, |ui| {
+        if ui.add_enabled_ui(undo.is_some(), |ui| small_button(ui, tr("Undo seek"))).inner.clicked() {
+            restore = undo;
+        }
+        if small_button(ui, tr("Copy title")).clicked() {
+            ui.ctx().copy_text(title.to_owned());
+        }
+    });
+    if local {
+        chip_row(ui, |ui| {
+            for (label, step) in [(tr("Previous frame"), FRAME_BACK), (tr("Next frame"), FRAME_FORWARD)] {
+                if small_button(ui, label).clicked() {
+                    command(step);
+                }
+            }
+        });
+    }
+    restore
+}
+
 /// A custom player button and whether to paint its hover highlight.
 pub(super) fn player_button(ui: &egui::Ui, rect: egui::Rect, id: &str, label: &str) -> (egui::Response, bool) {
     // A click-only widget loses the press once egui's click timeout expires.
@@ -142,7 +168,9 @@ impl App {
             self.spawn(ctx, async move { Ok(Msg::Frame(tokio::task::spawn_blocking(move || read_frame(&path)).await?.map_err(|e| format!("{e:#}")))) });
         }
         let Some(p) = &mut self.player else { return };
-        if self.sleep.is_some_and(|(t, _)| Instant::now() >= t) {
+        let st = &p.player.state;
+        let ended = at_end(st.pos, st.dur, st.paused, st.eof);
+        if self.sleep.is_some_and(|s| s.due(ended)) {
             self.sleep = None;
             self.timer_paused = Some(false);
             // The sleep timer's pause is not ours: minimize neither resumes nor re-pauses it.
@@ -152,10 +180,8 @@ impl App {
             }
             return;
         }
-        let st = &p.player.state;
         self.timer_paused = timer_pause_step(self.timer_paused, st.paused);
         let went_back = st.pos < st.dur * 0.9;
-        let ended = at_end(st.pos, st.dur, st.paused, st.eof);
         // The queue goes first, also with autoplay off: the user built it.
         let due = autoplay_due(true, self.timer_paused, p.auto_pause, ended) && !p.looping();
         let next_due = self.autoplay_next && due;
@@ -528,8 +554,8 @@ impl App {
             if hit(Action::Stats) && focused.is_none() { p.stats = !p.stats }
             quick = pressed.iter().filter(|p| free(p.key)).find_map(Quick::of);
             // mpv pauses on its own after a frame step.
-            if hit(Action::FrameForward) { cmd(&["frame-step"]) }
-            if hit(Action::FrameBack) { cmd(&["frame-back-step"]) }
+            if hit(Action::FrameForward) { cmd(FRAME_FORWARD) }
+            if hit(Action::FrameBack) { cmd(FRAME_BACK) }
             // Wheel over the bare video or the volume slider: `hovered` is false under a popover or another control.
             if (bg.hovered() || over_vol) && p.menu.is_none() {
                 p.volume += f64::from(wheel_steps(&mut p.wheel, i.smooth_scroll_delta.y, line) * 5);
@@ -542,12 +568,12 @@ impl App {
                 if p.panel.help { p.panel.help = false } else if p.menu.is_some() { p.menu = None } else if had_focus {} else if fs { toggle_fs = true } else { back = true }
             }
             if i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed() || !i.events.is_empty() {
-                p.osd_until = now + 3.0;
+                p.osd_until = now + CONTROLS_SECONDS;
             }
         });
         // Loading keeps the controls up, and they stay 3 s after it ends.
         if st.buffering || vw == 0 {
-            p.osd_until = now + 3.0;
+            p.osd_until = now + CONTROLS_SECONDS;
         }
         let show = tv.is_some() || st.paused || focused.is_some() || p.menu.is_some() || ctx.dragged_id().is_some() || now < p.osd_until;
         if now < p.osd_until {
@@ -558,7 +584,13 @@ impl App {
         if let Some(th) = &p.thumbs {
             th.set_spare(can_spare(st.pos, st.dur, st.cached_to, st.buffering));
         }
-        if !show {
+        let early = self.switches.early_cursor && tv.is_none() && !st.paused && !st.buffering
+            && focused.is_none() && p.menu.is_none() && ctx.dragged_id().is_none() && !p.panel.help;
+        let cursor_until = cursor_deadline(p.osd_until, early);
+        if early && now < cursor_until {
+            ctx.request_repaint_after(Duration::from_secs_f64(cursor_until - now));
+        }
+        if !show || (early && now >= cursor_until) {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
         let held = Cell::new(None);
@@ -572,6 +604,8 @@ impl App {
         };
         if a > 0.01 {
             let paint = ui.painter().clone().with_layer_id(ui.layer_id());
+            // Dim the overlay independently of the video and the active menu.
+            let a = if self.switches.cinema { a * 0.55 } else { a };
             let white = Color32::WHITE.gamma_multiply(a);
             // Black fades behind the top bar and the bottom controls, so white controls stay readable on bright video.
             let fade = |top: f32, bottom: f32, alpha: [f32; 2]| {
@@ -762,7 +796,7 @@ impl App {
             // `clicked` too: a tap can press and release within one frame.
             // With a pointer: Space on the focused slider counts as a click too, but pauses.
             if let Some(q) = vr.interact_pointer_pos().filter(|_| vol_held || vr.clicked()) {
-                p.osd_until = now + 3.0;
+                p.osd_until = now + CONTROLS_SECONDS;
                 p.volume = volume_at((q.x - vbar.left()) / vbar.width(), vmax);
                 // The slider shows 0 while muted, so setting a volume also unmutes, even to the value it already had.
                 if st.muted {
@@ -1007,6 +1041,9 @@ impl App {
                                 if !p.panel.jump.trim().is_empty() && parse_time(&p.panel.jump).is_none_or(|t| t > st.dur) {
                                     error_caption(ui, trf!("Type a time up to {total}, like 1:23:45", total = fmt_time(st.dur)));
                                 }
+                                if let Some(t) = playback_actions(ui, &p.title, p.undo_seek, tv.is_none(), &mut cmd) {
+                                    seek = Some((t, false));
+                                }
                                 menu_heading(ui, tr("Speed"));
                                 chip_row(ui, |ui| {
                                     for sp in SPEEDS {
@@ -1021,17 +1058,20 @@ impl App {
                                     }
                                 });
                                 menu_heading(ui, &match self.sleep {
-                                    Some((t, _)) => trf!("Sleep timer ({n} min left)", n = t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
-                                    None => tr("Sleep timer").into(),
+                                    Some(Sleep::Timed(t, _)) => trf!("Sleep timer ({n} min left)", n = t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
+                                    None | Some(Sleep::End) => tr("Sleep timer").into(),
                                 });
                                 chip_row(ui, |ui| {
                                     if pill(ui, tr("Off"), self.sleep.is_none(), egui::Role::RadioButton).clicked() {
                                         self.sleep = None;
                                     }
                                     for m in [15u64, 30, 60, 90] {
-                                        if pill(ui, &trf!("{m} min", m), self.sleep.is_some_and(|(_, c)| c == m), egui::Role::RadioButton).clicked() {
-                                            self.sleep = Some((Instant::now() + Duration::from_secs(m * 60), m));
+                                        if pill(ui, &trf!("{m} min", m), matches!(self.sleep, Some(Sleep::Timed(_, c)) if c == m), egui::Role::RadioButton).clicked() {
+                                            self.sleep = Some(Sleep::Timed(Instant::now() + Duration::from_secs(m * 60), m));
                                         }
+                                    }
+                                    if pill(ui, tr("End of episode"), self.sleep == Some(Sleep::End), egui::Role::RadioButton).clicked() {
+                                        self.sleep = Some(Sleep::End);
                                     }
                                 });
                                 menu_heading(ui, tr("Video"));
@@ -1395,6 +1435,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_buttons_restore_the_seek_copy_the_episode_and_step_locally() {
+        let ctx = egui::Context::default();
+        let title = "Example S1E2 - Pilot";
+        let mut commands = Vec::new();
+        let mut restore = None;
+        let mut copied = Vec::new();
+        let mut frame = |events, local| {
+            ctx.enable_accesskit();
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let to = playback_actions(ui, title, Some(42.5), local, |args| commands.push(args.join(" ")));
+                restore = to.or(restore);
+            });
+            out.textures_delta.clear();
+            copied.extend(out.platform_output.commands.into_iter().filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            }));
+            out.platform_output.accesskit_update.unwrap().nodes
+        };
+        for label in ["Undo seek", "Copy title", "Previous frame", "Next frame"] {
+            let nodes = frame(vec![], true);
+            let r = nodes.iter().find(|(_, n)| n.label() == Some(label)).unwrap().1.bounds().unwrap();
+            let pos = pos2(((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }], true);
+            }
+        }
+        assert!(!frame(vec![], false).iter().any(|(_, n)| n.label() == Some("Next frame")));
+        assert_eq!(restore, Some(42.5));
+        assert_eq!(copied, [title]);
+        assert_eq!(commands, ["frame-back-step", "frame-step"]);
+    }
 
     #[test]
     fn player_button_keeps_its_hover_highlight_through_a_long_press() {
