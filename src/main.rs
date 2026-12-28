@@ -2893,7 +2893,7 @@ mod tests {
         click_on(&mut app, &ctx, page, "Dismiss");
         assert!(app.notice.is_some());
         let input = egui::RawInput { time: Some(ctx.input(|i| i.time) + 0.21), ..Default::default() };
-        let _ = ctx.run_ui(input, |ui| page(&mut app, ui));
+        ctx.run_ui(input, |ui| page(&mut app, ui)).textures_delta.clear();
         assert!(app.notice.is_none());
     }
 

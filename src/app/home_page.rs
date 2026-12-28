@@ -1059,9 +1059,9 @@ mod tests {
             let frame = |time, title, loaded, poster| {
                 let mut opacity = (0.0, 0.0);
                 let input = egui::RawInput { time: Some(time), ..Default::default() };
-                let _ = ctx.run_ui(input, |ui| {
+                ctx.run_ui(input, |ui| {
                     opacity = hero_opacity(ui.ctx(), egui::Id::unique(title), loaded, poster, reduced);
-                });
+                }).textures_delta.clear();
                 opacity
             };
             assert_eq!(frame(0.0, "a", false, true), (0.0, 1.0));
@@ -1073,7 +1073,7 @@ mod tests {
             assert_eq!(frame(0.32, "b", true, true), (1.0, 1.0));
             assert_eq!(frame(0.33, "c", false, false), (0.0, 0.0));
             assert!(frame(0.34, "c", false, true).1 < 1.0);
-            let _ = ctx.run_ui(Default::default(), |_| {});
+            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
             assert_eq!(frame(0.38, "c", false, true), (0.0, 1.0));
         }
     }

@@ -338,13 +338,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut dismissed = false;
         for events in [vec![], vec![crate::tests::key(egui::Key::Enter)]] {
-            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 dismissed |= toast(ui, ui.scope_id(), "notice", false, |ui| {
                     let r = ui.button("Dismiss");
                     r.request_focus();
                     Some(r)
                 });
-            });
+            }).textures_delta.clear();
         }
         assert!(dismissed);
     }
