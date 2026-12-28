@@ -1,6 +1,24 @@
 //! Home: catalog rows, search results, the banner and an open title's page.
 
 use crate::*;
+use super::motion::{Transition, ease_out};
+
+// Reset when navigating, so cached art is visible on the very first frame.
+// Separate tracks let the poster finish fading in underneath a late backdrop.
+fn hero_opacity(ctx: &egui::Context, title: egui::Id, backdrop: bool, poster: bool, reduced: bool) -> (f32, f32) {
+    let id = egui::Id::unique("hero_art");
+    let frame = ctx.cumulative_frame_nr();
+    let continuous = ctx.data_mut(|data| {
+        let last = data.get_temp::<(egui::Id, u64)>(id);
+        data.insert_temp(id, (title, frame));
+        last.is_some_and(|(prev, n)| prev == title && frame <= n + 1)
+    });
+    let opacity = |id, loaded: bool| {
+        let duration = if !continuous || !loaded { 0.0 } else if reduced { 0.1 } else { 0.2 };
+        ease_out(ctx.animate_value_with_time(id, if loaded { 1.0 } else { 0.0 }, duration))
+    };
+    (opacity(id.with("background"), backdrop), opacity(id.with("poster"), poster))
+}
 
 /// Inset shelf titles from the poster edge on wide screens.
 fn poster_heading(ui: &mut egui::Ui, title: &str) {
@@ -67,6 +85,21 @@ impl App {
     fn personal_rows(&self) -> impl Iterator<Item = (&'static str, &'static str, &[MetaPreview])> {
         std::iter::once(("pins", tr("Pinned"), self.pins.as_slice()))
             .chain(self.switches.viewed.then_some(("viewed", tr("Recently viewed"), self.viewed_titles.as_slice())))
+    }
+
+    fn library_button(&mut self, ui: &mut egui::Ui, meta: &MetaPreview, saved: bool, detail: bool) {
+        let check = Transition::new(ui.scope_id().with("save_check"), egui::Id::unique((&meta.kind, &meta.id)));
+        let t = check.progress(ui.ctx(), if self.reduce_motion { 0.08 } else { 0.12 }).unwrap_or(1.0);
+        let r = if saved {
+            saved_button(ui, detail, t, if self.reduce_motion { 1.0 } else { 0.95 + 0.05 * t })
+        } else if detail {
+            dark_pill(ui, &format!("{}  {}", icons::PLUS, tr("Library")))
+        } else {
+            round_button(ui, icons::PLUS, tr("Add to library"))
+        };
+        if r.clicked() && self.toggle_saved(meta) && !saved && r.clicked_by(egui::PointerButton::Primary) {
+            check.start(ui.ctx());
+        }
     }
 
     /// Prefer the open title, then a visible catalog item, then a personal shelf.
@@ -760,8 +793,20 @@ impl App {
         let (dark, bg) = (ui.visuals().dark_mode, ui.visuals().panel_fill);
         painter.rect_filled(bleed, 0, if dark { RAISED } else { Color32::from_gray(225) });
         // Backdrop first; fall back to the poster when it is missing or rejected.
-        if let Some(t) = self.image(&background, want).or_else(|| self.image(&meta.poster, want)) {
-            painter.image(t.id, bleed, cover_uv(bleed, t.size), Color32::WHITE);
+        let backdrop = self.image(&background, want);
+        let poster = if backdrop.is_none() {
+            self.image(&meta.poster, want)
+        } else {
+            // Keep the fallback during the blend without starting a new download.
+            meta.poster.as_ref().and_then(|url| self.posters.get(url)).and_then(|p| p.tex.as_ref()).map(egui::load::SizedTexture::from_handle)
+        };
+        let title = egui::Id::unique((&meta.kind, &meta.id, detail));
+        let (bg_alpha, poster_alpha) = hero_opacity(ui.ctx(), title, backdrop.is_some(), poster.is_some(), self.reduce_motion);
+        if bg_alpha < 1.0 && let Some(t) = poster {
+            painter.image(t.id, bleed, cover_uv(bleed, t.size), Color32::WHITE.gamma_multiply(poster_alpha));
+        }
+        if let Some(t) = backdrop {
+            painter.image(t.id, bleed, cover_uv(bleed, t.size), Color32::WHITE.gamma_multiply(bg_alpha));
         }
         fade(&painter, bleed, Color32::TRANSPARENT, bg);
         if detail {
@@ -797,10 +842,7 @@ impl App {
                     {
                         *over = Some(p);
                     }
-                    let label = if in_lib { format!("{}  {}", icons::CHECK, tr("In library")) } else { format!("{}  {}", icons::PLUS, tr("Library")) };
-                    if dark_pill(ui, &label).clicked() {
-                        self.toggle_saved(meta);
-                    }
+                    self.library_button(ui, meta, in_lib, true);
                     // One pill: addons often send several trailers under the title's own name.
                     match trailers.as_slice() {
                         [] => {}
@@ -877,10 +919,7 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
                     (do_play, choose) = (main.clicked(), arrow.clicked());
-                    let (icon, label) = if in_lib { (icons::CHECK, tr("Remove from library")) } else { (icons::PLUS, tr("Add to library")) };
-                    if round_button(ui, icon, label).clicked() {
-                        self.toggle_saved(meta);
-                    }
+                    self.library_button(ui, meta, in_lib, false);
                     self.list_menu(ui, meta);
                     self.title_queue_menu(ui, meta);
                 });
@@ -1005,6 +1044,37 @@ impl App {
                     }
                 }
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_late_artwork_fades_and_the_poster_stays_underneath() {
+        for reduced in [false, true] {
+            let ctx = egui::Context::default();
+            let frame = |time, title, loaded, poster| {
+                let mut opacity = (0.0, 0.0);
+                let input = egui::RawInput { time: Some(time), ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    opacity = hero_opacity(ui.ctx(), egui::Id::unique(title), loaded, poster, reduced);
+                }).textures_delta.clear();
+                opacity
+            };
+            assert_eq!(frame(0.0, "a", false, true), (0.0, 1.0));
+            let (bg, poster) = frame(0.1, "a", true, true);
+            assert!(bg < 1.0 && poster == 1.0);
+            let (bg, _) = frame(0.21, "a", true, true);
+            assert_eq!(bg == 1.0, reduced);
+            assert_eq!(frame(0.31, "a", true, true), (1.0, 1.0));
+            assert_eq!(frame(0.32, "b", true, true), (1.0, 1.0));
+            assert_eq!(frame(0.33, "c", false, false), (0.0, 0.0));
+            assert!(frame(0.34, "c", false, true).1 < 1.0);
+            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            assert_eq!(frame(0.38, "c", false, true), (0.0, 1.0));
         }
     }
 }

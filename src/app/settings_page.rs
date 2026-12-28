@@ -185,6 +185,12 @@ impl App {
             }
         });
         caption(ui, tr("Also Ctrl and +, Ctrl and −, Ctrl and 0."));
+        ui.scope(|ui| {
+            ui.set_max_width(row_width(ui));
+            if switch_row(ui, tr("Reduce motion"), &mut self.reduce_motion).changed() {
+                save.push(settings::REDUCE_MOTION.entry(&self.reduce_motion));
+            }
+        });
         if !save.is_empty() {
             apply_theme(ui.ctx(), self.light, ACCENTS[self.accent].1);
         }

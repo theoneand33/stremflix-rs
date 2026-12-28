@@ -595,6 +595,7 @@ struct App {
     locales: Vec<String>,
     /// Index into `ACCENTS`.
     accent: usize,
+    reduce_motion: bool,
     /// Play the next episode when one ends.
     autoplay_next: bool,
     auto_next_stream: bool,
@@ -812,6 +813,7 @@ impl App {
             language,
             locales,
             light: settings::THEME_LIGHT.get(&db)?,
+            reduce_motion: settings::REDUCE_MOTION.get(&db)?,
             accent: accent_index(&settings::ACCENT.get(&db)?),
             autoplay_next: settings::AUTOPLAY_NEXT.get(&db)?,
             auto_next_stream: settings::AUTO_NEXT_STREAM.get(&db)?,
@@ -2232,7 +2234,7 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    fn key(key: egui::Key) -> egui::Event {
+    pub(super) fn key(key: egui::Key) -> egui::Event {
         egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
     }
 
@@ -2878,6 +2880,47 @@ mod tests {
         app.configuring = Some((url, String::new()));
         let seen = click_on(&mut app, &ctx, App::ui_addons, "Cancel configure");
         assert!(app.configuring.is_none() && seen.contains_key("Configure"));
+    }
+
+    #[test]
+    fn pointer_dismissal_keeps_the_notice_until_its_exit_finishes() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let page = |app: &mut App, ui: &mut egui::Ui| app.ui_toasts(ui.ctx(), false);
+        app.notice = Some("Saved".into());
+        page_frame(&ctx, vec![], |ui| page(&mut app, ui));
+        click_on(&mut app, &ctx, page, "Dismiss");
+        assert!(app.notice.is_some());
+        let input = egui::RawInput { time: Some(ctx.input(|i| i.time) + 0.21), ..Default::default() };
+        ctx.run_ui(input, |ui| page(&mut app, ui)).textures_delta.clear();
+        assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn both_hero_buttons_show_only_persisted_saves() {
+        for detail in [false, true] {
+            let (dir, mut app) = test_app();
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "A".into(), ..Default::default() };
+            let (add, remove) = if detail {
+                app.selected = Some((m, vec![], vec![]));
+                ("Library", "In library")
+            } else {
+                let mut page = Paged::default();
+                page.first(vec![m]);
+                app.rows.push(Row { title: "Movies".into(), src: Default::default(), page, error: None });
+                ("Add to library", "Remove from library")
+            };
+            assert!(click_on(&mut app, &ctx, App::ui_home, add).contains_key(remove));
+            assert_eq!(app.db.saved_titles().unwrap().len(), 1);
+            assert!(click_on(&mut app, &ctx, App::ui_home, remove).contains_key(add));
+            let db = rusqlite::Connection::open(dir.path().join("stremflix-rs.db")).unwrap();
+            db.execute_batch("CREATE TRIGGER reject_save BEFORE INSERT ON saved_titles BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+            assert!(click_on(&mut app, &ctx, App::ui_home, add).contains_key(add));
+            assert!(app.saved.is_empty() && app.error.is_some());
+        }
     }
 
     #[test]

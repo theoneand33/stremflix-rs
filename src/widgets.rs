@@ -589,8 +589,8 @@ pub fn load_error(ui: &mut egui::Ui, error: &str) -> bool {
     .inner
 }
 
-/// Message with a Dismiss button after it; true when dismissed.
-pub fn dismissible(ui: &mut egui::Ui, message: impl Into<egui::WidgetText>) -> bool {
+/// Message followed by a Dismiss button. Returns the button's response.
+pub fn dismissible(ui: &mut egui::Ui, message: impl Into<egui::WidgetText>) -> egui::Response {
     ui.horizontal(|ui| {
         // Row as tall as the button, so the message centers on it.
         ui.set_min_height(32.0);
@@ -599,7 +599,7 @@ pub fn dismissible(ui: &mut egui::Ui, message: impl Into<egui::WidgetText>) -> b
             ui.set_max_width((ui.available_width() - 100.0).max(40.0));
             ui.add(egui::Label::new(message).wrap());
         });
-        small_button(ui, tr("Dismiss")).clicked()
+        small_button(ui, tr("Dismiss"))
     })
     .inner
 }
@@ -874,7 +874,28 @@ pub fn round_pill<'a>(icon: &str) -> egui::Button<'a> {
 }
 
 fn round_icon<'a>(icon: &str) -> egui::Button<'a> {
-    egui::Button::new(RichText::new(icon).size(18.0).family(phosphor()).color(WARM_WHITE)).min_size(vec2(47.0, 47.0)).corner_radius(24).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(27)))
+    round_content(RichText::new(icon).size(18.0).family(phosphor()).color(WARM_WHITE))
+}
+
+/// Keep the icon slot fixed while the checkmark fades in.
+pub fn saved_button(ui: &mut egui::Ui, detail: bool, opacity: f32, scale: f32) -> egui::Response {
+    let size = if detail { 16.0 } else { 18.0 };
+    let check = egui::Atom::paint(vec2(size, size), move |ui, args| {
+        ui.painter().text(args.rect.center(), egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(size * scale, phosphor()), WARM_WHITE.gamma_multiply(opacity));
+    });
+    with_widgets(ui, |ui| pill_style(ui, DARK_BUTTON, WARM_WHITE), |ui| {
+        if detail {
+            let label = tr("In library");
+            ui.add(egui::Button::new((check, RichText::new(label).size(size).strong().family(bold()))).min_size(vec2(0.0, 46.0)).corner_radius(23).wrap_mode(egui::TextWrapMode::Extend)).accessible_name(label)
+        } else {
+            let label = tr("Remove from library");
+            ui.add(round_content(check)).accessible_name(label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
+        }
+    })
+}
+
+fn round_content<'a>(content: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
+    egui::Button::new(content).min_size(vec2(47.0, 47.0)).corner_radius(24).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(27)))
 }
 
 /// Dark pill with an icon and label beside the Play pill (Library, Trailer).
