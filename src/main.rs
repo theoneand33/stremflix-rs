@@ -1054,11 +1054,14 @@ impl App {
                 };
                 row.page.first(items);
                 row.error = error;
+                self.home_titles_changed();
             }
             Msg::More(src, skip, res) => {
                 let Some(row) = self.rows.iter_mut().find(|r| r.src == src) else { return };
-                if let Some(Err(e)) = row.page.on_page(skip, res) {
-                    report(&mut self.error, format!("loading more of {}: {e:#}", row.title));
+                match row.page.on_page(skip, res) {
+                    Some(Ok(())) => self.home_titles_changed(),
+                    Some(Err(e)) => report(&mut self.error, format!("loading more of {}: {e:#}", row.title)),
+                    None => {}
                 }
             }
             Msg::AddonCatalog(src, res) => {
@@ -2251,6 +2254,26 @@ mod tests {
         header_frame(&mut app, &ctx, vec![]);
         header_frame(&mut app, &ctx, vec![key(egui::Key::Escape)]);
         assert!(!app.search_open);
+    }
+
+    #[test]
+    fn suggestions_refresh_when_a_home_row_replaces_the_same_number_of_titles() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let src = (String::new(), "movie".to_string(), "popular".to_string());
+        app.rows.push(Row { title: "Popular".into(), src: src.clone(), page: Paged::default(), error: None });
+        let row = |name: &str| Msg::Row(src.clone(), Ok(vec![MetaPreview {
+            id: name.into(), kind: "movie".into(), name: name.into(), ..Default::default()
+        }]));
+        app.handle(&ctx, row("Night One"));
+        header_frame(&mut app, &ctx, vec![key(egui::Key::Slash)]);
+        header_frame(&mut app, &ctx, vec![]);
+        header_frame(&mut app, &ctx, vec![egui::Event::Text("night".into())]);
+        app.handle(&ctx, row("Night Two"));
+        header_frame(&mut app, &ctx, vec![]);
+        header_frame(&mut app, &ctx, vec![key(egui::Key::ArrowDown)]);
+        header_frame(&mut app, &ctx, vec![key(egui::Key::Enter)]);
+        assert_eq!(app.loading(), Some("Night Two"));
     }
 
     #[test]

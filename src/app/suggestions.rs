@@ -11,7 +11,7 @@ pub(crate) struct Suggestions {
     _requests: JoinSet<()>,
     replies: Receiver<(Source, Vec<MetaPreview>)>,
     results: Vec<(Source, Vec<MetaPreview>)>,
-    home_count: usize,
+    home_changed: bool,
     items: Vec<MetaPreview>,
     selected: Option<usize>,
 }
@@ -33,17 +33,16 @@ impl Suggestions {
                 }
             }, app.rt.handle());
         }
-        Self { query: query.into(), _requests: requests, replies, results: vec![], home_count: 0, items: vec![], selected: None }
+        Self { query: query.into(), _requests: requests, replies, results: vec![], home_changed: true, items: vec![], selected: None }
     }
 
     fn update(&mut self, rows: &[Row]) {
-        let count = rows.iter().filter_map(|row| row.page.items.as_ref()).map(Vec::len).sum();
         let previous = self.results.len();
         self.results.extend(self.replies.try_iter());
-        if previous == self.results.len() && count == self.home_count {
+        if previous == self.results.len() && !self.home_changed {
             return;
         }
-        self.home_count = count;
+        self.home_changed = false;
         let home = rows.iter().filter_map(|r| Some((&r.src, r.page.items.as_ref()?)));
         let remote = self.results.iter().map(|(src, items)| (src, items));
         let items = ranked(&self.query, home.chain(remote));
@@ -71,6 +70,12 @@ impl Suggestions {
 }
 
 impl App {
+    pub(crate) fn home_titles_changed(&mut self) {
+        if let Some(suggestions) = &mut self.suggestions {
+            suggestions.home_changed = true;
+        }
+    }
+
     pub(crate) fn ui_suggestions(&mut self, ui: &mut egui::Ui, enter: bool) -> Option<MetaPreview> {
         let query = self.search.trim();
         if query.is_empty() {
