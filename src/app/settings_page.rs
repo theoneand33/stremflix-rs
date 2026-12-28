@@ -202,6 +202,15 @@ impl App {
             }
         });
         caption(ui, tr("Hiding a section keeps its data."));
+        let mut choices = vec![(tr("Last used tab"), None)];
+        choices.extend(self.main_tabs().into_iter().map(|(tab, label)| (label, Some(tab))));
+        // Hiding the chosen tab restores the default in the same settings update.
+        let mut startup = self.startup_tab.filter(|tab| self.main_tab_visible(*tab));
+        combo_row(ui, tr("Startup tab"), &mut startup, &choices);
+        if startup != self.startup_tab {
+            self.startup_tab = startup;
+            save.push(STARTUP_TAB.entry(&startup));
+        }
     }
 
     fn settings_profile(&mut self, ui: &mut egui::Ui) {

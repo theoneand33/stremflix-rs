@@ -213,7 +213,7 @@ Settings → Profile creates and picks household profiles; the choice takes effe
 
 Settings → Appearance → Language sets the language of the app: English, Deutsch, Español, Français or Português (Brasil). By default it follows the system. Technical error messages stay English.
 
-The app reopens on the tab you last used. Settings → Network lets you set the HTTP User-Agent and proxy. If the last run did not exit cleanly, the next launch shows a notice. Startup also checks the database and reports corruption; neither blocks startup.
+By default, the app reopens on the last tab you used. In Settings → Appearance → Customize navigation, set Startup tab to Home, Discover or Library. Hiding the chosen tab resets this preference to Last used tab. Settings → Network lets you set the HTTP User-Agent and proxy. If the last run did not exit cleanly, the next launch shows a notice. Startup also checks the database and reports corruption; neither blocks startup.
 
 ### Import from Stremio
 
