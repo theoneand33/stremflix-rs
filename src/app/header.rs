@@ -122,7 +122,7 @@ impl App {
         });
         if let Some((id, target)) = sel_rect {
             let rect = self.pill_rect(&ctx, id, target);
-            ui.painter().set(pill_slot, nav_pill(rect));
+            ui.painter().set(pill_slot, nav_pill(&ctx, rect));
         } else {
             self.pill = None;
         }

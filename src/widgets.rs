@@ -729,16 +729,33 @@ fn shadow(painter: &egui::Painter, rect: egui::Rect, radius: u8) {
     painter.add(shadow.as_shape(rect, radius));
 }
 
+/// A narrow reflection above a neutral wash. Stretch one cached strip across the rounded fill.
+fn glass(ctx: &egui::Context, rect: egui::Rect, fill: Color32) -> egui::Shape {
+    let id = egui::Id::unique("glass-sheen");
+    let sheen = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let pixels = vec![Color32::TRANSPARENT, Color32::from_white_alpha(16)];
+        let tex = ctx.load_texture("glass-sheen", egui::ColorImage::new([1, 2], pixels), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        tex
+    });
+    let radius = (rect.height() * 0.5).ceil() as u8;
+    let shine = egui::epaint::RectShape::filled(rect, radius, Color32::WHITE)
+        .with_texture(sheen.id(), egui::Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
+    let rim = egui::Shape::rect_stroke(rect, radius, egui::Stroke::new(1.0, Color32::from_white_alpha(48)), egui::StrokeKind::Inside);
+    let body = egui::Shape::rect_filled(rect.with_min_y(rect.top() + 1.0), radius, fill);
+    egui::Shape::Vec(vec![rim, body, shine.into()])
+}
+
 /// Translucent, fully rounded backing of the header's nav group and search button.
 pub fn island(painter: &egui::Painter, rect: egui::Rect) {
     let radius = (rect.height() / 2.0) as u8;
     shadow(painter, rect, radius);
-    painter.rect(rect, radius, Color32::from_rgba_unmultiplied(12, 10, 9, 172), egui::Stroke::new(1.0, HAIRLINE), egui::StrokeKind::Inside);
+    painter.add(glass(painter.ctx(), rect, Color32::from_rgba_unmultiplied(9, 8, 10, 205)));
 }
 
-/// Reserve the same width for each tab in either weight so its neighbors stay put.
+const NAV_FONT: egui::FontId = egui::FontId::proportional(13.0);
 pub fn nav_width(ui: &egui::Ui, label: &str) -> f32 {
-    ui.painter().layout_no_wrap(label.into(), egui::FontId::new(13.0, bold()), Color32::WHITE).size().x + 28.0
+    ui.painter().layout_no_wrap(label.into(), NAV_FONT, Color32::WHITE).size().x + 28.0
 }
 
 /// Header nav tab: soft text, or a bright raised pill when current.
@@ -750,14 +767,13 @@ pub fn nav_tab(ui: &mut egui::Ui, label: &str, current: bool) -> egui::Response 
         ui.painter().rect_filled(rect, 17, Color32::from_white_alpha(8));
     }
     focus_ring(ui, &r, 17);
-    let family = if current { bold() } else { egui::FontFamily::Proportional };
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::new(13.0, family), fg);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, NAV_FONT, fg);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The current nav tab's pill; it slides between tabs, so the caller places it under them.
-pub fn nav_pill(rect: egui::Rect) -> egui::Shape {
-    egui::epaint::RectShape::new(rect, 17, Color32::from_rgba_unmultiplied(231, 229, 228, 20), egui::Stroke::new(1.0, HAIRLINE), egui::StrokeKind::Inside).into()
+pub fn nav_pill(ctx: &egui::Context, rect: egui::Rect) -> egui::Shape {
+    glass(ctx, rect, Color32::from_white_alpha(17))
 }
 
 /// Round icon button on an `island`, like the header's search button.
@@ -879,18 +895,16 @@ fn round_icon<'a>(icon: &str) -> egui::Button<'a> {
 
 /// Keep the icon slot fixed while the checkmark fades in.
 pub fn saved_button(ui: &mut egui::Ui, detail: bool, opacity: f32, scale: f32) -> egui::Response {
-    let size = if detail { 16.0 } else { 18.0 };
+    if detail {
+        return paint_dark_pill(ui, icons::CHECK, tr("In library"), opacity, scale);
+    }
+    let size = 18.0;
     let check = egui::Atom::paint(vec2(size, size), move |ui, args| {
         ui.painter().text(args.rect.center(), egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(size * scale, phosphor()), WARM_WHITE.gamma_multiply(opacity));
     });
     with_widgets(ui, |ui| pill_style(ui, DARK_BUTTON, WARM_WHITE), |ui| {
-        if detail {
-            let label = tr("In library");
-            ui.add(egui::Button::new((check, RichText::new(label).size(size).strong().family(bold()))).min_size(vec2(0.0, 46.0)).corner_radius(23).wrap_mode(egui::TextWrapMode::Extend)).accessible_name(label)
-        } else {
-            let label = tr("Remove from library");
-            ui.add(round_content(check)).accessible_name(label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
-        }
+        let label = tr("Remove from library");
+        ui.add(round_content(check)).accessible_name(label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
     })
 }
 
@@ -899,15 +913,23 @@ fn round_content<'a>(content: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
 }
 
 /// Dark pill with an icon and label beside the Play pill (Library, Trailer).
-pub fn dark_pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    pill_button(ui, text, true, 16.0, vec2(0.0, 46.0), DARK_BUTTON, WARM_WHITE)
+pub fn dark_pill(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Response {
+    paint_dark_pill(ui, icon, label, 1.0, 1.0)
 }
 
-/// The dark pill as a widget, to build other controls from, such as a menu button.
-/// Sets the style of every button `ui` adds after it, so call it in a scope of its own.
-pub fn dark_pill_widget<'a>(ui: &mut egui::Ui, text: &str) -> egui::Button<'a> {
-    pill_style(ui, DARK_BUTTON, WARM_WHITE);
-    pill_widget(text, 16.0, vec2(0.0, 46.0))
+fn paint_dark_pill(ui: &mut egui::Ui, icon: &str, label: &str, opacity: f32, scale: f32) -> egui::Response {
+    let text = ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(14.0), WARM_WHITE);
+    let (rect, r) = ui.allocate_exact_size(vec2(text.size().x + 63.0, 47.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let p = ui.painter();
+    p.add(glass(ui.ctx(), rect, Color32::from_rgba_unmultiplied(36, 35, 43, 220)));
+    if r.hovered() {
+        p.rect_filled(rect, 24, Color32::from_white_alpha(18));
+    }
+    focus_ring(ui, &r, 24);
+    p.text(pos2(rect.left() + 28.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::new(15.0 * scale, phosphor()), WARM_WHITE.gamma_multiply(opacity));
+    p.galley(pos2(rect.left() + 43.0, rect.center().y - text.size().y / 2.0), text, WARM_WHITE);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Small outlined chip, such as a genre or the title's type.
@@ -1105,6 +1127,23 @@ pub fn qr_ui(ui: &mut egui::Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selecting_a_tab_keeps_its_label_in_the_same_font() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for selected in [false, true] {
+                nav_tab(ui, "Home", selected);
+            }
+        });
+        out.textures_delta.clear();
+        let fonts: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Home" => Some(&t.galley.job.sections[0].format.font_id.family),
+            _ => None,
+        }).collect();
+        assert_eq!(fonts, vec![&egui::FontFamily::Proportional; 2]);
+    }
 
     #[test]
     fn hovering_a_cut_off_error_shows_all_of_it() {
