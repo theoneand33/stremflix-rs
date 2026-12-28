@@ -93,7 +93,7 @@ impl App {
         let r = if saved {
             saved_button(ui, detail, t, if self.reduce_motion { 1.0 } else { 0.95 + 0.05 * t })
         } else if detail {
-            dark_pill(ui, &format!("{}  {}", icons::PLUS, tr("Library")))
+            dark_pill(ui, icons::PLUS, tr("Library"))
         } else {
             round_button(ui, icons::PLUS, tr("Add to library"))
         };
@@ -846,14 +846,13 @@ impl App {
                     match trailers.as_slice() {
                         [] => {}
                         [t] => {
-                            if dark_pill(ui, &format!("{}  {}", icons::PLAY, tr("Trailer"))).clicked() {
+                            if dark_pill(ui, icons::PLAY, tr("Trailer")).clicked() {
                                 *trailer = Some(t.clone());
                             }
                         }
-                        // Scoped: the pill's style must not carry over to the buttons after it.
-                        many => drop(ui.scope(|ui| {
-                            let button = dark_pill_widget(ui, &format!("{}  {}", icons::PLAY, tr("Trailers")));
-                            let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                        many => {
+                            let r = dark_pill(ui, icons::PLAY, tr("Trailers"));
+                            egui::Popup::menu(&r).show(|ui| {
                                 ui.set_width(200.0);
                                 for (i, t) in many.iter().enumerate() {
                                     let name = match t.title.as_deref() {
@@ -865,8 +864,7 @@ impl App {
                                     }
                                 }
                             });
-                            r.accessible_name(tr("Trailers")); // without the icon's glyph
-                        })),
+                        }
                     }
                     self.list_menu(ui, meta);
                     self.title_queue_menu(ui, meta);
