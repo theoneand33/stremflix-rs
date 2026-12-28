@@ -52,6 +52,9 @@ impl Tab {
 
 /// Tab shown at the last exit; missing or unknown is Home.
 const TAB: Setting<Tab> = Setting::new("tab", || Tab::Home, Tab::from_name, |t| t.name().into());
+/// None restores the last tab, including pages reached through the profile menu.
+const STARTUP_TAB: Setting<Option<Tab>> = Setting::new("startup_tab", || None, |s| Tab::from_name(s).map(Some), |t| t.map_or("", Tab::name).into());
+
 /// Catalog grids have wider gutters than scrolling rows.
 fn page_margin(tab: Tab, width: f32) -> i8 {
     if width < 768.0 {
@@ -418,6 +421,7 @@ struct App {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     tab: Tab,
+    startup_tab: Option<Tab>,
     addons: Vec<(String, Manifest)>,
     addon_url: String,
     /// Last "Check for updates" result per addon URL.
@@ -711,6 +715,7 @@ impl App {
         let queue = download::Queue::load(&db, &data_dir)?;
         let search_history = settings::SEARCH_HISTORY.get(&db)?;
         let tab = TAB.get(&db)?;
+        let startup_tab = STARTUP_TAB.get(&db)?;
         let (tx, rx) = channel();
         let ua = settings::USER_AGENT.get(&db)?;
         stremflix_rs::addon::set_user_agent(&stremflix_rs::addon::valid_user_agent(&ua).unwrap_or_default());
@@ -842,6 +847,7 @@ impl App {
             tx,
             rx,
             tab,
+            startup_tab,
             addon_url: String::new(),
             addon_updates: Vec::new(),
             checking_updates: false,
@@ -885,6 +891,8 @@ impl App {
             media: None,
             media_shown: None,
         };
+        app.startup_tab = startup_tab.filter(|tab| app.main_tab_visible(*tab));
+        app.tab = app.startup_tab.unwrap_or(tab);
         app.reload_addons();
         app.reload_history();
         // Neither check may block startup: a failure here only skips the notice.
@@ -2096,6 +2104,53 @@ mod tests {
         assert!(TAB.get(&app.db).unwrap() == Tab::Home);
         app.db.set_setting(TAB.key, "bogus").unwrap();
         assert!(TAB.get(&app.db).unwrap() == Tab::Home);
+    }
+
+    #[test]
+    fn startup_tab_overrides_last_tab_until_reset() {
+        let (dir, app) = test_app();
+        TAB.set(&app.db, &Tab::Settings).unwrap();
+        drop(app);
+        let reopen = || App::new(dir.path().into(), vec![]).unwrap();
+        let mut app = reopen();
+        assert!(app.tab == Tab::Settings);
+        for choice in [Some(Tab::Library), Some(Tab::Discover), Some(Tab::Home), None] {
+            STARTUP_TAB.set(&app.db, &choice).unwrap();
+            drop(app);
+            app = reopen();
+            assert!(app.tab == choice.unwrap_or(Tab::Settings));
+        }
+    }
+
+    #[test]
+    fn hiding_the_startup_tab_resets_it_even_after_showing_it_again() {
+        let (dir, app) = test_app();
+        STARTUP_TAB.set(&app.db, &Some(Tab::Library)).unwrap();
+        TAB.set(&app.db, &Tab::Discover).unwrap();
+        drop(app);
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
+        assert!(app.tab == Tab::Library);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        click_on(&mut app, &ctx, App::ui_settings, "Show Library");
+        assert!(!app.show_library && app.startup_tab.is_none());
+        click_on(&mut app, &ctx, App::ui_settings, "Show Library");
+        drop(app);
+        let reopened = App::new(dir.path().into(), vec![]).unwrap();
+        assert!(reopened.show_library && reopened.tab == Tab::Discover);
+    }
+
+    #[test]
+    fn startup_tab_ignores_hidden_and_non_navigation_pages() {
+        let (dir, app) = test_app();
+        TAB.set(&app.db, &Tab::Discover).unwrap();
+        settings::SHOW_LIBRARY.set(&app.db, &false).unwrap();
+        for tab in [Tab::Library, Tab::Settings, Tab::Addons] {
+            STARTUP_TAB.set(&app.db, &Some(tab)).unwrap();
+            let reopened = App::new(dir.path().into(), vec![]).unwrap();
+            assert!(reopened.tab == Tab::Discover);
+            assert!(reopened.startup_tab.is_none());
+        }
     }
 
     #[test]

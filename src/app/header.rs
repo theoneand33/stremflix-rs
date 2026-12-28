@@ -6,14 +6,27 @@ use crate::*;
 const HEADER_GAP: f32 = 8.0;
 
 impl App {
+    pub(crate) fn main_tab_visible(&self, tab: Tab) -> bool {
+        match tab {
+            Tab::Home => true,
+            Tab::Discover => self.show_discover,
+            Tab::Library => self.show_library,
+            Tab::Addons | Tab::Settings => false,
+        }
+    }
+
+    pub(crate) fn main_tabs(&self) -> Vec<(Tab, &'static str)> {
+        [(Tab::Home, tr("Home")), (Tab::Discover, tr("Discover")), (Tab::Library, tr("Library"))]
+            .into_iter().filter(|(tab, _)| self.main_tab_visible(*tab)).collect()
+    }
+
     /// A hidden page never shows, even for one frame; a saved tab or an install link may point there.
     /// A locked profile hides Addons.
     pub(crate) fn leave_hidden_tab(&mut self) {
         let hidden = match self.tab {
             Tab::Addons => self.locked(),
-            Tab::Discover => !self.show_discover,
-            Tab::Library => !self.show_library,
-            Tab::Home | Tab::Settings => false,
+            Tab::Settings => false,
+            tab => !self.main_tab_visible(tab),
         };
         if hidden {
             self.tab = Tab::Home;
@@ -56,13 +69,7 @@ impl App {
             ui.min_rect().right()
         }).inner;
         let locked = self.locked();
-        let mut tabs = vec![(Tab::Home, tr("Home"))];
-        if self.show_discover {
-            tabs.push((Tab::Discover, tr("Discover")));
-        }
-        if self.show_library {
-            tabs.push((Tab::Library, tr("Library")));
-        }
+        let tabs = self.main_tabs();
         // Keep the tabs centered when Back or the loading spinner appears.
         let nav_w = tabs.iter().map(|(_, name)| nav_width(ui, name)).sum::<f32>() + 2.0 * (tabs.len() - 1) as f32 + 10.0;
         let right_controls = 32.0 + 10.0 + 2.0 * (HEADER_GAP + 42.0);
