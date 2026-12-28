@@ -6,6 +6,7 @@ edition = "2024"
 rust-version = "1.95"
 
 [dependencies]
+tempfile = "3.27.0"
 anyhow = "1.0.104"
 # Serves the item being cast to the TV; already in the tree through librqbit.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
@@ -78,7 +79,6 @@ tray-icon = { version = "0.26.1", default-features = false }
 [dev-dependencies]
 # Certificate of the fake Chromecast.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
-tempfile = "3.27.0"
 test-addon = { path = "test-addon" }
 
 # smaller debug info: faster linking and smaller target dir; backtraces keep file:line (CARGO_PROFILE_DEV_DEBUG=true for a debugger)

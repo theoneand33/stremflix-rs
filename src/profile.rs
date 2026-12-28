@@ -4,6 +4,8 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+pub const NAME_ERROR: &str = "profile names take up to 32 letters, digits, spaces, - or _";
+
 /// A profile name as typed: trimmed, 1 to 32 letters, digits, spaces, `-` or `_`.
 /// It becomes a folder name, so nothing else passes (no separators, no dots, no Windows device names).
 pub fn valid_name(s: &str) -> Option<&str> {
@@ -31,11 +33,22 @@ pub fn list(root: &Path) -> Vec<String> {
     names
 }
 
-/// Make `name` the profile the next launch opens, creating its folder; `""` is the default profile.
-pub fn switch(root: &Path, name: &str) -> Result<()> {
+/// Validate before using a user-supplied name as a path.
+pub fn prepare(root: &Path, name: &str) -> Result<()> {
     if !name.is_empty() {
-        let name = valid_name(name).filter(|n| *n == name).context("profile names take up to 32 letters, digits, spaces, - or _")?;
+        let name = valid_name(name).filter(|n| *n == name).context(NAME_ERROR)?;
         std::fs::create_dir_all(dir(root, name))?;
     }
-    Ok(std::fs::write(root.join("profile"), name)?)
+    Ok(())
+}
+
+/// Publish the choice atomically. A short write must never reset a locked household to Default.
+pub fn switch(root: &Path, name: &str) -> Result<()> {
+    use std::io::Write;
+    prepare(root, name)?;
+    let mut choice = tempfile::NamedTempFile::new_in(root)?;
+    choice.write_all(name.as_bytes())?;
+    choice.as_file().sync_all()?;
+    choice.persist(root.join("profile"))?;
+    Ok(())
 }

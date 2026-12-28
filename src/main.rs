@@ -28,6 +28,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
+use app::profiles;
 use app::{account::*, auto_download::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, series_playback::PlaybackChoices, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcut_settings::*, shortcuts::*, still_watching::*, streams::*, video::*};
 use widgets::*;
 
@@ -424,9 +425,12 @@ struct App {
     root: PathBuf,
     /// Active profile; empty is the default one.
     profile: String,
-    /// Profile picked in Settings for the next launch, and the name typed for a new one.
+    /// Profile selected in Settings, and the name typed for a new one.
     profile_next: String,
     profile_new: String,
+    transition: Option<profiles::Transition>,
+    /// OS events, deep links and API calls outlive a profile runtime.
+    desktop: Receiver<Msg>,
     /// PIN of a child-safe profile; empty when it is not locked.
     // shortcut: kept as typed in the profile's database, which anyone who can read it can also edit; hash it if the lock must resist that.
     child_pin: String,
@@ -726,11 +730,16 @@ fn fill_deep_linked(sel: &mut MetaPreview, d: &Meta) {
 impl App {
     fn new(root: PathBuf, locales: Vec<String>) -> anyhow::Result<Self> {
         let profile = profile::active(&root);
+        let mut app = Self::prepare_profile(root, profile, locales)?();
+        app.activate_profile(app.db.begin_session().unwrap_or(false));
+        Ok(app)
+    }
+
+    /// Read the database on a worker. Only the returned constructor creates thread-bound UI state.
+    fn prepare_profile(root: PathBuf, profile: String, locales: Vec<String>) -> anyhow::Result<profiles::Prepared> {
         let data_dir = profile::dir(&root, &profile);
         let db = Db::open(&data_dir.join("stremflix-rs.db"))?;
-        // First: loading the rest makes text already.
         let language = settings::LANGUAGE.get(&db)?;
-        stremflix_rs::i18n::set(&language, &locales);
         // One for all profiles: it holds only what addon servers sent.
         let images = ImageCache::new(root.join("images"), stremflix_rs::image_cache::MAX_BYTES);
         let queue = download::Queue::load(&db, &data_dir)?;
@@ -739,44 +748,109 @@ impl App {
         let startup_tab = STARTUP_TAB.get(&db)?;
         let (tx, rx) = channel();
         let ua = settings::USER_AGENT.get(&db)?;
-        stremflix_rs::addon::set_user_agent(&stremflix_rs::addon::valid_user_agent(&ua).unwrap_or_default());
-        let mut app = Self {
-            sub_style: settings::SUB_STYLE.get(&db)?,
-            sub_font: settings::SUB_FONT.get(&db)?,
-            font_entry: settings::SUB_FONT.get(&db)?,
-            switches: settings::switches(&db)?,
-            quality: settings::QUALITY.get(&db)?,
+        let sub_style = settings::SUB_STYLE.get(&db)?;
+        let sub_font = settings::SUB_FONT.get(&db)?;
+        let switches = settings::switches(&db)?;
+        let quality = settings::QUALITY.get(&db)?;
+        let discord_id = settings::DISCORD_ID.get(&db)?;
+        let pins = settings::PINS.get(&db)?;
+        let viewed_titles = settings::VIEWED_TITLES.get(&db)?;
+        let series_keys = settings::SERIES_KEYS.all(&db)?.into_iter().collect();
+        // Tasks mostly wait for the network; decoding and hashing run on blocking threads.
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(4))).enable_all().build()?;
+        let library = db.library_items()?;
+        let library_folders = db.library_folders()?;
+        let saved = db.saved_titles()?;
+        let lists = db.lists()?;
+        let notify_eps = settings::NOTIFY_EPS.get(&db)?;
+        let notified = settings::NOTIFIED_EPS.get(&db)?;
+        let downloads = db.downloads()?;
+        let play_queue = settings::PLAY_QUEUE.get(&db)?;
+        let auto = AutoDownloads::load(&db)?;
+        let account = match settings::STREMIO_AUTH.get(&db)? {
+            Some(_) => Some(Some(settings::STREMIO_EMAIL.get(&db)?).filter(|e| !e.is_empty()).unwrap_or_else(|| "a Stremio account".into())),
+            None => None,
+        };
+        let torrent_dir = settings::TORRENT_DIR.get(&db)?;
+        let torrent_cache = settings::TORRENT_CACHE.get(&db)?;
+        let torrent_profile = settings::TORRENT_PROFILE.get(&db)?;
+        let proxy = [settings::PROXY[0].get(&db)?, settings::PROXY[1].get(&db)?, settings::PROXY[2].get(&db)?, settings::PROXY[3].get(&db)?];
+        let torrent_limits = (settings::TORRENT_DOWN_LIMIT.get(&db)?, settings::TORRENT_UP_LIMIT.get(&db)?);
+        let torrent_seed = SeedLimit { ratio: settings::SEED_RATIO.get(&db)?, secs: settings::SEED_SECS.get(&db)? };
+        let port_entry = Some(settings::TORRENT_PORT.get(&db)?).filter(|p| *p != 0).map(|p| p.to_string()).unwrap_or_default();
+        let torrent_listen = Listen { port: settings::TORRENT_PORT.get(&db)?, forward: settings::TORRENT_FORWARD.get(&db)? };
+        let external_player = settings::EXTERNAL_PLAYER.get(&db)?;
+        let hwdec = settings::HWDEC.get(&db)?;
+        let tuning = settings::tuning(&db)?;
+        let home_order = settings::HOME_ORDER.get(&db)?;
+        let addon_orders = ADDON_ORDER_KINDS.iter().map(|k| Ok((k.to_string(), settings::ADDON_ORDER.get_at(&db, k)?))).collect::<anyhow::Result<_>>()?;
+        let home_hidden = settings::HOME_HIDDEN.get(&db)?;
+        let home_titles = settings::HOME_TITLES.get(&db)?;
+        let light = settings::THEME_LIGHT.get(&db)?;
+        let reduce_motion = settings::REDUCE_MOTION.get(&db)?;
+        let accent = accent_index(&settings::ACCENT.get(&db)?);
+        let autoplay_next = settings::AUTOPLAY_NEXT.get(&db)?;
+        let auto_next_stream = settings::AUTO_NEXT_STREAM.get(&db)?;
+        let introdb = settings::INTRODB.get(&db)?;
+        let tray_on_close = settings::TRAY_ON_CLOSE.get(&db)?;
+        let pause_on_minimize = settings::PAUSE_ON_MINIMIZE.get(&db)?;
+        let player_window = settings::PLAYER_WINDOW.get(&db)?;
+        let show_discover = settings::SHOW_DISCOVER.get(&db)?;
+        let show_library = settings::SHOW_LIBRARY.get(&db)?;
+        let show_calendar = settings::SHOW_CALENDAR.get(&db)?;
+        let volume = settings::VOLUME.get(&db)?;
+        let ui_scale = settings::UI_SCALE.get(&db)?;
+        let default_speed = settings::DEFAULT_SPEED.get(&db)?;
+        let seek_steps = [settings::SEEK_STEP.get(&db)?, settings::SEEK_STEP_SHIFT.get(&db)?];
+        let shortcuts = Shortcuts::load(&db)?;
+        let folder = settings::LAST_FOLDER.get(&db)?;
+        let langs = [settings::ALANG.get(&db)?, settings::SLANG.get(&db)?];
+        let child_pin = settings::CHILD_PIN.get(&db)?;
+        let mut error = match db.quick_check() {
+            Ok(Some(e)) => Some(format!("database check failed: {e}")),
+            Ok(None) => None,
+            Err(e) => Some(format!("database check: {e:#}")),
+        };
+        // Unreadable lists stop a switch, but not a launch: Settings must stay reachable to leave a damaged profile.
+        let addons = db.addons().unwrap_or_else(|e| { report(&mut error, format!("reading addons: {e:#}")); Vec::new() });
+        let recent = db.recent_progress(RECENT_SHOWN).unwrap_or_else(|e| { report(&mut error, format!("reading progress: {e:#}")); Vec::new() });
+        let watched = db.watched(WATCHED_SHOWN).unwrap_or_else(|e| { report(&mut error, format!("reading watched titles: {e:#}")); Vec::new() });
+        Ok(Box::new(move || Self {
+            sub_style,
+            font_entry: sub_font.clone(),
+            sub_font,
+            switches,
+            quality,
             unwatched_only: false,
             storage: Default::default(),
-            discord_id: settings::DISCORD_ID.get(&db)?,
-            discord_input: settings::DISCORD_ID.get(&db)?,
+            discord_input: discord_id.clone(),
+            discord_id,
             presence: Default::default(),
-            pins: settings::PINS.get(&db)?,
-            viewed_titles: settings::VIEWED_TITLES.get(&db)?,
-            series_keys: settings::SERIES_KEYS.all(&db)?.into_iter().collect(),
+            pins,
+            viewed_titles,
+            series_keys,
             attendance: Attendance::default(),
-            // Tasks mostly wait for the network; decoding and hashing run on blocking threads.
-            rt: tokio::runtime::Builder::new_multi_thread().worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(4))).enable_all().build()?,
-            addons: Vec::new(),
-            library: db.library_items()?,
-            library_folders: db.library_folders()?,
-            saved: db.saved_titles()?,
-            lists: db.lists()?,
+            rt,
+            addons,
+            library,
+            library_folders,
+            saved,
+            lists,
             lib_list: None,
             list_name: String::new(),
             folder_picker: Default::default(),
             new_episodes: Vec::new(),
             upcoming: Vec::new(),
             new_eps_gen: 0,
-            notify_eps: settings::NOTIFY_EPS.get(&db)?,
-            notified: settings::NOTIFIED_EPS.get(&db)?,
+            notify_eps,
+            notified,
             notify_check: Instant::now(),
             notice: None,
-            downloads: db.downloads()?,
+            downloads,
             queue,
-            play_queue: settings::PLAY_QUEUE.get(&db)?,
+            play_queue,
             queue_files: QueueFiles::default(),
-            auto: AutoDownloads::load(&db)?,
+            auto,
             lib_sort: LibSort::Added,
             lib_kind: LibKind::All,
             lib_query: String::new(),
@@ -790,27 +864,24 @@ impl App {
             calendar_pending: 0,
             calendar_failed: false,
             lib_select: None,
-            recent: Vec::new(),
-            watched: Vec::new(),
+            recent,
+            watched,
             watched_keys: Default::default(),
             import_path: String::new(),
             login: Default::default(),
-            account: match settings::STREMIO_AUTH.get(&db)? {
-                Some(_) => Some(Some(settings::STREMIO_EMAIL.get(&db)?).filter(|e| !e.is_empty()).unwrap_or_else(|| "a Stremio account".into())),
-                None => None,
-            },
+            account,
             account_busy: false,
             auto_sync: AutoSync::default(),
             account_note: None,
             addon_details: None,
-            torrent_dir: settings::TORRENT_DIR.get(&db)?,
-            torrent_cache: settings::TORRENT_CACHE.get(&db)?,
-            torrent_profile: settings::TORRENT_PROFILE.get(&db)?,
-            proxy: [settings::PROXY[0].get(&db)?, settings::PROXY[1].get(&db)?, settings::PROXY[2].get(&db)?, settings::PROXY[3].get(&db)?],
-            torrent_limits: (settings::TORRENT_DOWN_LIMIT.get(&db)?, settings::TORRENT_UP_LIMIT.get(&db)?),
-            torrent_seed: SeedLimit { ratio: settings::SEED_RATIO.get(&db)?, secs: settings::SEED_SECS.get(&db)? },
-            port_entry: Some(settings::TORRENT_PORT.get(&db)?).filter(|p| *p != 0).map(|p| p.to_string()).unwrap_or_default(),
-            torrent_listen: Listen { port: settings::TORRENT_PORT.get(&db)?, forward: settings::TORRENT_FORWARD.get(&db)? },
+            torrent_dir,
+            torrent_cache,
+            torrent_profile,
+            proxy,
+            torrent_limits,
+            torrent_seed,
+            port_entry,
+            torrent_listen,
             confirm_delete: None,
             confirm_delete_dl: None,
             confirm_uninstall: None,
@@ -818,45 +889,45 @@ impl App {
             data_import: String::new(),
             data_msg: None,
             diag_msg: None,
-            external_player: settings::EXTERNAL_PLAYER.get(&db)?,
-            hwdec: settings::HWDEC.get(&db)?,
-            tuning: settings::tuning(&db)?,
+            external_player,
+            hwdec,
+            tuning,
             shader_entry: String::new(),
-            home_order: settings::HOME_ORDER.get(&db)?,
-            addon_orders: ADDON_ORDER_KINDS.iter().map(|k| Ok((k.to_string(), settings::ADDON_ORDER.get_at(&db, k)?))).collect::<anyhow::Result<_>>()?,
+            home_order,
+            addon_orders,
             addon_order_kind: String::new(),
-            home_hidden: settings::HOME_HIDDEN.get(&db)?,
-            home_titles: settings::HOME_TITLES.get(&db)?,
+            home_hidden,
+            home_titles,
             home_rename: None,
             home_all: Vec::new(),
             language,
             locales,
-            light: settings::THEME_LIGHT.get(&db)?,
-            reduce_motion: settings::REDUCE_MOTION.get(&db)?,
-            accent: accent_index(&settings::ACCENT.get(&db)?),
-            autoplay_next: settings::AUTOPLAY_NEXT.get(&db)?,
-            auto_next_stream: settings::AUTO_NEXT_STREAM.get(&db)?,
-            introdb: settings::INTRODB.get(&db)?,
-            tray_on_close: settings::TRAY_ON_CLOSE.get(&db)?,
-            pause_on_minimize: settings::PAUSE_ON_MINIMIZE.get(&db)?,
-            player_window: settings::PLAYER_WINDOW.get(&db)?,
+            light,
+            reduce_motion,
+            accent,
+            autoplay_next,
+            auto_next_stream,
+            introdb,
+            tray_on_close,
+            pause_on_minimize,
+            player_window,
             mini: false,
             window_out: None,
             waker: Waker::default(),
             gl: None,
-            show_discover: settings::SHOW_DISCOVER.get(&db)?,
-            show_library: settings::SHOW_LIBRARY.get(&db)?,
-            show_calendar: settings::SHOW_CALENDAR.get(&db)?,
+            show_discover,
+            show_library,
+            show_calendar,
             tray: None,
             hidden: false,
             quit: false,
-            volume: settings::VOLUME.get(&db)?,
-            ui_scale: settings::UI_SCALE.get(&db)?,
-            default_speed: settings::DEFAULT_SPEED.get(&db)?,
-            seek_steps: [settings::SEEK_STEP.get(&db)?, settings::SEEK_STEP_SHIFT.get(&db)?],
-            shortcuts: Shortcuts::load(&db)?,
+            volume,
+            ui_scale,
+            default_speed,
+            seek_steps,
+            shortcuts,
             shortcut_edit: None,
-            error: None,
+            error,
             handover: None,
             failed: None,
             file_pick: None,
@@ -864,13 +935,15 @@ impl App {
             listing: vec![],
             update: None,
             installing: false,
-            folder: settings::LAST_FOLDER.get(&db)?,
-            langs: [settings::ALANG.get(&db)?, settings::SLANG.get(&db)?],
+            folder,
+            langs,
             user_agent: ua,
-            child_pin: settings::CHILD_PIN.get(&db)?,
+            child_pin,
             pin_entry: String::new(),
             profile_next: profile.clone(),
             profile_new: String::new(),
+            transition: None,
+            desktop: channel().1,
             profile,
             root,
             db,
@@ -925,29 +998,36 @@ impl App {
             video: None,
             media: None,
             media_shown: None,
-        };
-        app.startup_tab = startup_tab.filter(|tab| app.main_tab_visible(*tab));
-        app.tab = app.startup_tab.unwrap_or(tab);
-        app.reload_addons();
-        app.reload_history();
-        // Neither check may block startup: a failure here only skips the notice.
-        match app.db.quick_check() {
-            Ok(Some(e)) => report(&mut app.error, format!("database check failed: {e}")),
-            Ok(None) => {}
-            Err(e) => eprintln!("database check: {e:#}"),
+        }.loaded()))
+    }
+
+    fn loaded(mut self) -> Self {
+        self.startup_tab = self.startup_tab.filter(|tab| self.main_tab_visible(*tab));
+        self.tab = self.startup_tab.unwrap_or(self.tab);
+        self.child_filter();
+        self.reload_watched_keys();
+        self
+    }
+
+    fn activate_profile(&mut self, crashed: bool) {
+        use stremflix_rs::addon;
+        stremflix_rs::i18n::set(&self.language, &self.locales);
+        addon::set_user_agent(&addon::valid_user_agent(&self.user_agent).unwrap_or_default());
+        let [kind, addr, user, pass] = &self.proxy;
+        addon::set_proxy(addon::proxy_url(kind, addr, user, pass).unwrap_or_else(|e| {
+            report(&mut self.error, format!("proxy setting ignored: {e}"));
+            None
+        }));
+        if crashed {
+            self.notice = Some(tr("Stremflix did not exit cleanly last time. Playback progress is saved every second.").into());
         }
-        if app.db.begin_session().unwrap_or(false) {
-            app.notice = Some(tr("Stremflix did not exit cleanly last time. Playback progress is saved every second.").into());
-        }
-        let [kind, addr, user, pass] = &app.proxy;
-        match stremflix_rs::addon::proxy_url(kind, addr, user, pass) {
-            Ok(Some(p)) => {
-                let _ = stremflix_rs::addon::PROXY.set(p);
-            }
-            Ok(None) => {}
-            Err(e) => report(&mut app.error, format!("proxy setting ignored: {e}")),
-        }
-        Ok(app)
+    }
+
+    fn start_profile(&mut self, ctx: &egui::Context) {
+        apply_theme(ctx, self.light, ACCENTS[self.accent].1);
+        self.build_rows(ctx);
+        self.fetch_recent_posters(ctx);
+        self.sync_account(ctx, false);
     }
 
     fn spawn<F: Future<Output = anyhow::Result<Msg>> + Send + 'static>(&self, ctx: &egui::Context, f: F) {
@@ -1793,14 +1873,22 @@ impl App {
 impl App {
     /// Runs before each `ui`, and alone while the window is hidden, so messages, tray clicks and playback keep going.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let mut news = false;
-        while let Ok(msg) = self.rx.try_recv() {
-            self.handle(ctx, msg);
-            news = true;
-        }
         if ctx.input(|i| i.viewport().close_requested()) && self.tray_on_close && !self.quit && self.tray.as_ref().is_some_and(Tray::is_up) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.show_window(ctx, false);
+        }
+        if self.advance_profile(ctx) {
+            // The switch can still fail: until it commits, playback goes on and its window stays open.
+            if let Some(profiles::Transition::Loading(_)) = self.transition {
+                self.poll_player(ctx);
+                self.show_player_window(ctx);
+            }
+            return;
+        }
+        let mut news = false;
+        while let Ok(msg) = self.desktop.try_recv().or_else(|_| self.rx.try_recv()) {
+            self.handle(ctx, msg);
+            news = true;
         }
         // Also while hidden to the tray: `logic` runs on this wake-up.
         if self.notify_check.elapsed() >= NOTIFY_EVERY {
@@ -1872,6 +1960,10 @@ impl App {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if self.transition.is_some() {
+            ui.centered_and_justified(|ui| ui.label(tr("Loading…")));
+            return;
+        }
         self.poster_frame = ctx.cumulative_frame_nr();
         // Not in `logic`: alone, while the window is hidden, it sees the last frame's input again and again.
         if ctx.input(has_input) {
@@ -1964,13 +2056,15 @@ impl App {
     }
 
     fn on_exit(&mut self) {
-        let _ = WINDOW.set(&self.db, &self.window);
-        let _ = TAB.set(&self.db, &self.tab);
-        self.save_player_window();
-        self.stop_casting_on_exit();
-        self.stop_player();
-        self.sync_before_exit();
-        let _ = self.db.end_session();
+        if let Some(profiles::Transition::Closing(worker, crashed)) = self.transition.take() {
+            let _ = worker.join();
+            // Its notice was not shown yet: keep the marker for the next launch.
+            if !crashed {
+                let _ = self.db.end_session();
+            }
+            return;
+        }
+        self.finish_profile()(&self.rt, &self.db);
     }
 }
 
@@ -2004,9 +2098,12 @@ fn main() -> eframe::Result {
     }
     stremflix_rs::diag::init(&dir);
     let mut app = App::new(dir.clone(), sys_locale::get_locales().collect()).expect("failed to initialise app data");
+    let (desktop, events) = channel();
+    app.desktop = events;
+    let services = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("desktop services");
     let ctx_cell: Arc<std::sync::OnceLock<egui::Context>> = Default::default();
     let sink = {
-        let (tx, cell) = (app.tx.clone(), ctx_cell.clone());
+        let (tx, cell) = (desktop.clone(), ctx_cell.clone());
         move |link: String| {
             let _ = tx.send(Msg::Link(link));
             if let Some(c) = cell.get() {
@@ -2022,7 +2119,7 @@ fn main() -> eframe::Result {
     }
     let api_addr = std::env::var("STREMFLIX_RS_API").unwrap_or_else(|_| api::DEFAULT_ADDR.into());
     if api_addr != "off" {
-        let (tx, cell) = (app.tx.clone(), ctx_cell.clone());
+        let (tx, cell) = (desktop.clone(), ctx_cell.clone());
         let on_call = move |call| {
             let (reply, got) = channel();
             let _ = tx.send(Msg::Api(call, reply));
@@ -2049,38 +2146,38 @@ fn main() -> eframe::Result {
             .with_icon(app_icon()),
         ..Default::default()
     };
+    let services = &services;
     let creator: eframe::AppCreator = Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);
-        apply_theme(&cc.egui_ctx, app.light, ACCENTS[app.accent].1);
         // The fitted scale can differ from the preference changed by the zoom keys.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.gl_proc = cc.get_proc_address.clone();
         app.gl = cc.gl.clone();
-        app.media = media_controls(cc, app.tx.clone());
-        app.build_rows(&cc.egui_ctx);
-        app.fetch_recent_posters(&cc.egui_ctx);
-        app.sync_account(&cc.egui_ctx, false);
-        let client = app.client.clone();
+        app.media = media_controls(cc, desktop.clone());
+        app.start_profile(&cc.egui_ctx);
+        let (client, tx, ctx) = (app.client.clone(), desktop.clone(), cc.egui_ctx.clone());
         // A failed check (offline, rate limit) only logs: it shouldn't show as an error.
-        app.spawn(&cc.egui_ctx, async move {
+        services.spawn(async move {
             stremflix_rs::update::cleanup();
-            Ok(Msg::Update(stremflix_rs::update::check(&client).await.unwrap_or_else(|e| {
+            let found = stremflix_rs::update::check(&client).await.unwrap_or_else(|e| {
                 stremflix_rs::elog!("update check: {e:#}");
                 None
-            })))
+            });
+            let _ = tx.send(Msg::Update(found));
+            wake_main(&ctx);
         });
-        let (tx, ctx) = (app.tx.clone(), cc.egui_ctx.clone());
+        let (tx, ctx) = (desktop.clone(), cc.egui_ctx.clone());
         let images = app.images.clone();
         app.rt.spawn_blocking(move || images.prune());
-        app.tray = tray::spawn(&app.rt, include_bytes!("../assets/icon.png"), move |a| {
+        app.tray = tray::spawn(services, include_bytes!("../assets/icon.png"), move |a| {
             let _ = tx.send(Msg::Tray(a));
             wake_main(&ctx);
         });
         // SIGTERM (logout, shutdown) and Ctrl+C quit like the tray's Quit, so the session ends cleanly and the window is saved.
         #[cfg(unix)]
         {
-            let (tx, ctx) = (app.tx.clone(), cc.egui_ctx.clone());
-            app.rt.spawn(async move {
+            let (tx, ctx) = (desktop.clone(), cc.egui_ctx.clone());
+            services.spawn(async move {
                 use tokio::signal::unix::{SignalKind, signal};
                 let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else { return };
                 let mut next = async || tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} };
@@ -3296,6 +3393,145 @@ mod tests {
                 return m;
             }
         }
+    }
+
+    fn finish_switch(app: &mut App, ctx: &egui::Context) {
+        while app.transition.is_some() {
+            app.complete_phase(ctx);
+        }
+    }
+
+    #[test]
+    fn live_profile_switch_reloads_data_and_retires_only_profile_work() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let (desktop, events) = channel();
+        app.desktop = events;
+        let late = app.tx.clone();
+        let task = app.rt.spawn(std::future::pending::<()>());
+        let items = queue_of_all_kinds(&mut app, dir.path());
+        app.search = "private".into();
+        app.tab = Tab::Library;
+        app.play(&ctx, "movie:old".into(), "Old".into(), "old.mp4".into(), vec![]);
+        app.profile_new = "  Kids ".into();
+        let profile = |app: &mut App, ui: &mut egui::Ui| { app.ui_profile(ui); };
+        click_on(&mut app, &ctx, profile, "Create");
+        finish_switch(&mut app, &ctx);
+        assert_eq!(app.profile, "Kids");
+        assert_eq!(profile::active(dir.path()), "Kids");
+        assert!(app.play_queue.items().is_empty() && app.search.is_empty() && app.tab == Tab::Home);
+        assert_eq!(app.queue.dir(), app.data_dir.join("downloads"));
+        assert!(!dir.path().join("running").exists() && app.data_dir.join("running").exists());
+        assert!(task.is_finished());
+        assert!(late.send(Msg::Error("old result".into())).is_err());
+        assert!(asked(&mut app).is_none());
+        assert!(desktop.send(Msg::Link(String::new())).is_ok());
+        assert!(matches!(app.desktop.try_recv(), Ok(Msg::Link(_))));
+        settings::THEME_LIGHT.set(&app.db, &true).unwrap();
+        app.profile_next.clear();
+        click_on(&mut app, &ctx, profile, "Switch");
+        finish_switch(&mut app, &ctx);
+        assert_eq!(profile::active(dir.path()), "");
+        assert_eq!(app.play_queue.items(), items);
+        assert!(app.tab == Tab::Library && !app.light && app.notice.is_none());
+        app.request_profile(&ctx, "Kids".into());
+        finish_switch(&mut app, &ctx);
+        assert!(app.light && app.notice.is_none());
+    }
+
+    #[test]
+    fn live_profile_switch_requires_unlock_and_rechecks_the_lock_before_commit() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let kids = profile::dir(dir.path(), "Kids");
+        let db = Db::open(&kids.join("stremflix-rs.db")).unwrap();
+        settings::CHILD_PIN.set(&db, &"321".into()).unwrap();
+        app.request_profile(&ctx, "Kids".into());
+        finish_switch(&mut app, &ctx);
+        assert!(app.locked());
+        let profile = |app: &mut App, ui: &mut egui::Ui| { app.ui_profile(ui); };
+        app.pin_entry = "123".into();
+        let controls = click_on(&mut app, &ctx, profile, "Unlock");
+        assert!(!controls.contains_key("Switch") && !controls.contains_key("Create"));
+        app.request_profile(&ctx, String::new());
+        assert!(app.transition.is_none() && app.locked());
+        app.pin_entry = "321".into();
+        click_on(&mut app, &ctx, profile, "Unlock");
+        app.request_profile(&ctx, String::new());
+        assert!(app.transition.is_some());
+        app.set_child_pin(&ctx, "456".into());
+        finish_switch(&mut app, &ctx);
+        assert_eq!(profile::active(dir.path()), "Kids");
+        assert!(app.locked() && app.profile == "Kids");
+    }
+
+    #[test]
+    fn failed_live_profile_switch_keeps_the_session_and_startup_choice() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        app.request_profile(&ctx, "Current".into());
+        finish_switch(&mut app, &ctx);
+        let old = app.tx.clone();
+        profile::prepare(dir.path(), "Broken").unwrap();
+        std::fs::write(profile::dir(dir.path(), "Broken").join("stremflix-rs.db"), b"invalid database").unwrap();
+        for name in ["Broken", "../invalid"] {
+            app.request_profile(&ctx, name.into());
+            finish_switch(&mut app, &ctx);
+            assert!(app.error.take().is_some());
+            assert_eq!(profile::active(dir.path()), "Current");
+        }
+        let marker = dir.path().join("profile");
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        app.request_profile(&ctx, String::new());
+        finish_switch(&mut app, &ctx);
+        assert!(app.error.is_some() && app.profile == "Current");
+        assert!(app.data_dir.join("running").exists() && !dir.path().join("running").exists());
+        assert!(old.send(Msg::Error("still connected".into())).is_ok());
+    }
+
+    #[test]
+    fn a_profile_switch_keeps_the_update_offer_and_waits_for_an_install() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        app.update = Some(("https://x.example/release".into(), None));
+        app.installing = true;
+        app.request_profile(&ctx, "Kids".into());
+        finish_switch(&mut app, &ctx);
+        assert!(app.error.take().is_some() && app.profile.is_empty() && app.update.is_some());
+        app.installing = false;
+        app.request_profile(&ctx, "Kids".into());
+        finish_switch(&mut app, &ctx);
+        assert!(app.profile == "Kids" && app.update.is_some());
+    }
+
+    #[test]
+    fn a_profile_switch_does_not_wait_for_a_long_scan() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let (release, scan) = channel::<()>();
+        let task = app.rt.spawn_blocking(move || scan.recv_timeout(Duration::from_secs(60)));
+        app.request_profile(&ctx, "Kids".into());
+        finish_switch(&mut app, &ctx);
+        assert!(app.profile == "Kids" && !task.is_finished());
+        drop(release);
+    }
+
+    #[test]
+    fn unreadable_history_blocks_a_switch_but_not_a_launch() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let path = profile::dir(dir.path(), "Damaged").join("stremflix-rs.db");
+        profile::prepare(dir.path(), "Damaged").unwrap();
+        drop(Db::open(&path).unwrap());
+        rusqlite::Connection::open(&path).unwrap().execute_batch("ALTER TABLE watched RENAME COLUMN episodes TO lost").unwrap();
+        app.request_profile(&ctx, "Damaged".into());
+        finish_switch(&mut app, &ctx);
+        assert!(app.error.is_some() && app.profile.is_empty());
+        drop(app);
+        profile::switch(dir.path(), "Damaged").unwrap();
+        let app = App::new(dir.path().into(), vec![]).unwrap();
+        assert!(app.error.is_some() && app.profile == "Damaged" && app.watched.is_empty());
     }
 
     #[test]

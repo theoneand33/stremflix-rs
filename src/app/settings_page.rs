@@ -19,24 +19,24 @@ impl App {
             return self.locked();
         }
         let names = profile::list(&self.root);
-        let choices: Vec<(String, String)> = std::iter::once(String::new()).chain(names).map(|n| (shown(&n), n)).collect();
-        let choices: Vec<(&str, String)> = choices.iter().map(|(l, n)| (l.as_str(), n.clone())).collect();
-        let mut switch = combo_row(ui, tr("Profile"), &mut self.profile_next, &choices);
-        if form_row(ui, tr("New profile"), &mut self.profile_new, tr("Name"), tr("Create"), Some(tr("A profile has its own addons, library, progress and settings")), false) {
-            self.profile_next = self.profile_new.trim().to_string();
-            switch = true;
-        }
-        if switch {
-            match profile::switch(&self.root, &self.profile_next) {
-                Ok(()) => self.profile_new.clear(),
-                Err(e) => {
-                    report(&mut self.error, format!("switching profile: {e:#}"));
-                    self.profile_next = self.profile.clone();
+        let switch = field_row(ui, tr("Profile"), |ui, _| {
+            ui.spacing_mut().combo_width = 160.0;
+            dropdown(ui, "profiles", tr("Profile"), shown(&self.profile_next), |ui| {
+                for name in std::iter::once(String::new()).chain(names) {
+                    let label = shown(&name);
+                    ui.selectable_value(&mut self.profile_next, name, label);
                 }
-            }
+            });
+            small_button_enabled(ui, tr("Switch"), self.profile_next != self.profile).clicked()
+        });
+        if switch {
+            self.request_profile(ui.ctx(), self.profile_next.clone());
         }
-        if self.profile_next != self.profile {
-            caption(ui, trf!("Restart the app to open {profile}.", profile = shown(&self.profile_next)));
+        if form_row(ui, tr("New profile"), &mut self.profile_new, tr("Name"), tr("Create"), Some(tr("A profile has its own addons, library, progress and settings")), false) {
+            match profile::valid_name(&self.profile_new) {
+                Some(name) => self.request_profile(ui.ctx(), name.to_owned()),
+                None => report(&mut self.error, profile::NAME_ERROR),
+            }
         }
         if pin_row(ui, &mut self.pin_entry, tr("Lock")) {
             let pin = std::mem::take(&mut self.pin_entry);
@@ -50,10 +50,6 @@ impl App {
     pub(crate) fn set_child_pin(&mut self, ctx: &egui::Context, pin: String) {
         if let Err(e) = settings::CHILD_PIN.set(&self.db, &pin) {
             return report(&mut self.error, format!("saving the PIN: {e:#}"));
-        }
-        // Also undo a switch that was picked but not started: a locked profile can only be left by its PIN.
-        if !pin.is_empty() && let Err(e) = profile::switch(&self.root, &self.profile) {
-            report(&mut self.error, format!("switching profile: {e:#}"));
         }
         self.profile_next = self.profile.clone();
         self.child_pin = pin;

@@ -731,7 +731,7 @@ pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
 fn net_options(source: &str, headers: &[(String, String)], demuxer: Option<&str>) -> Vec<(String, String)> {
     let mut opts = ua_and_headers(crate::addon::user_agent(), headers);
     // ffmpeg has no SOCKS support, so only an HTTP proxy reaches mpv; the local torrent stream stays direct.
-    if let Some(p) = crate::addon::PROXY.get().filter(|p| p.scheme() == "http" && !is_local(source)) {
+    if let Some(p) = crate::addon::proxy().filter(|p| p.scheme() == "http" && !is_local(source)) {
         opts.push(("http-proxy".into(), p.to_string()));
     }
     opts.extend(demuxer.map(|f| ("demuxer-lavf-format".to_string(), f.to_string())));

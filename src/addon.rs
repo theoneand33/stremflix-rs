@@ -939,8 +939,16 @@ mod user_agent_tests {
     }
 }
 
-/// Proxy from Settings, set once at startup: changes apply on restart. Never log it: it can hold credentials.
-pub static PROXY: std::sync::OnceLock<Url> = std::sync::OnceLock::new();
+/// Replaced only between profile runtimes. Never log it: it can hold credentials.
+static PROXY: std::sync::RwLock<Option<Url>> = std::sync::RwLock::new(None);
+
+pub fn set_proxy(url: Option<Url>) {
+    *PROXY.write().unwrap() = url;
+}
+
+pub fn proxy() -> Option<Url> {
+    PROXY.read().unwrap().clone()
+}
 
 /// Proxy URL for `kind` ("" = off, "http", "socks5") and `addr` (`host:port`), with credentials percent-encoded.
 /// Errors never echo the input, which may hold a password.
@@ -971,7 +979,7 @@ pub fn proxy_url(kind: &str, addr: &str, user: &str, pass: &str) -> std::result:
 
 /// `b` routed through [`PROXY`], except loopback (the local torrent stream, local addons).
 pub fn with_proxy(b: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
-    let Some(url) = PROXY.get() else { return Ok(b) };
+    let Some(url) = proxy() else { return Ok(b) };
     let p = reqwest::Proxy::all(url.as_str()).map_err(|_| anyhow::anyhow!("invalid proxy setting"))?;
     Ok(b.proxy(p.no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"))))
 }

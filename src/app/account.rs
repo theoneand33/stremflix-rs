@@ -172,12 +172,15 @@ impl App {
     }
 
     /// Send the last changes (the position of what was playing) before quitting, within [`ON_EXIT`].
-    pub(crate) fn sync_before_exit(&mut self) {
+    pub(crate) fn final_sync(&self) -> Option<Account> {
         let unsent = self.db.take_changed() || self.auto_sync.changed.is_some() || self.account_busy;
-        let Some(account) = self.account().filter(|_| unsent && !self.locked()) else { return };
-        let res = Upload::read(&self.db).and_then(|up| {
-            let synced = self.rt.block_on(async { tokio::time::timeout(ON_EXIT, account.sync(&up)).await })??;
-            synced.save(&self.db)
+        self.account().filter(|_| unsent && !self.locked())
+    }
+
+    pub(crate) fn sync_before_exit(rt: &tokio::runtime::Runtime, db: &Db, account: Account) {
+        let res = Upload::read(db).and_then(|up| {
+            let synced = rt.block_on(async { tokio::time::timeout(ON_EXIT, account.sync(&up)).await })??;
+            synced.save(db)
         });
         if let Err(e) = res {
             stremflix_rs::elog!("Stremio account sync on quit: {e:#}");

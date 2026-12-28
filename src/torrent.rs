@@ -216,7 +216,7 @@ impl TorrentEngine {
         let _ = std::fs::remove_dir_all(&download_dir);
         std::fs::create_dir_all(&download_dir)?;
         // librqbit only speaks SOCKS5: peers and HTTP trackers go through it; DHT and UDP trackers don't.
-        let proxy = crate::addon::PROXY.get().filter(|p| p.scheme() == "socks5h");
+        let proxy = crate::addon::proxy().filter(|p| p.scheme() == "socks5h");
         let options = |listen: Option<ListenerOptions>| {
             let mut opts = SessionOptions { persistence: None, fastresume: false, peer_limit: o.profile.peer_limit(), listen, ..Default::default() };
             opts.ratelimits.download_bps = std::num::NonZeroU32::new(o.limits.0);
@@ -224,7 +224,7 @@ impl TorrentEngine {
             if !o.dht {
                 opts.dht = None;
             }
-            opts.connect = proxy.map(|p| librqbit::ConnectionOptions { proxy_url: Some(p.to_string()), ..Default::default() });
+            opts.connect = proxy.as_ref().map(|p| librqbit::ConnectionOptions { proxy_url: Some(p.to_string()), ..Default::default() });
             opts
         };
         // Peers connecting straight to this computer would go around the proxy.

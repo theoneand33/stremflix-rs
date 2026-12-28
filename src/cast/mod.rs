@@ -95,7 +95,7 @@ impl Item {
             return Err("This HLS playlist can't be cast: the TV can't open it from this computer");
         }
         // The device opens a playlist's segments by itself, so nothing here can add headers or a proxy to them.
-        if item.is_playlist() && (!item.headers.is_empty() || crate::addon::PROXY.get().is_some()) {
+        if item.is_playlist() && (!item.headers.is_empty() || crate::addon::proxy().is_some()) {
             return Err("This HLS stream can't be cast: the TV would have to open it without your proxy or the headers it needs");
         }
         Ok(item)
