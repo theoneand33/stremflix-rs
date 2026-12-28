@@ -284,9 +284,9 @@ impl App {
         }
         // The player covers the main window, so its page moves on with it.
         if !on_page {
+            self.open_series_of(&o);
             self.selected = Some((o.meta.clone(), vec![], vec![]));
             self.episode = o.episode.clone();
-            self.open_series_of(&o);
         }
         let autoplay = Autoplay::Next(binge, sleep);
         match found.filter(|_| local.is_none()) {
@@ -300,7 +300,8 @@ impl App {
 
     /// Show the series of `o` in the main window, whatever it showed.
     pub(crate) fn open_series_of(&mut self, o: &Origin) {
-        (self.tab, self.search_page) = (Tab::Home, None);
+        self.remember_title_before(&o.meta);
+        self.tab = Tab::Home;
         self.season = o.episode.as_ref().and_then(|v| v.season);
         self.episodes = o.episodes.clone();
     }

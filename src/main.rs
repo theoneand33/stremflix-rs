@@ -432,7 +432,7 @@ struct App {
     /// Addon catalog picked in the Addons tab (addon URL, type, catalog id) and its addons (`None` while loading).
     browse: Option<(AddonCatalogSrc, Option<Vec<AddonEntry>>)>,
     rows: Vec<Row>,
-    /// Set while the search results page is up (it lives on Home, under any open title).
+    /// The visible search results page on Home.
     search_page: Option<SearchPage>,
     discover: Discover,
     selected: Option<(MetaPreview, Vec<Stream>, Subs)>,
@@ -515,6 +515,9 @@ struct App {
     library_section: app::library_page::LibrarySection,
     delete_list: Option<i64>,
     browse_origin: Option<Tab>,
+    previous_pages: Vec<app::navigation::PreviousPage>,
+    /// A new movie's details can arrive while the previous title is still visible.
+    incoming_details: Option<Meta>,
     calendar_pending: usize,
     calendar_failed: bool,
     /// Saved titles picked for a bulk action; `None` while not selecting.
@@ -755,6 +758,8 @@ impl App {
             library_section: Default::default(),
             delete_list: None,
             browse_origin: None,
+            previous_pages: Vec::new(),
+            incoming_details: None,
             calendar_pending: 0,
             calendar_failed: false,
             lib_select: None,
@@ -1017,15 +1022,16 @@ impl App {
                 self.addon_updates = res;
             }
             Msg::Search(query, src, res) => {
-                // Ignore replies for a search that was replaced or closed since the request.
-                let Some(page) = self.search_page.as_mut().filter(|p| p.query == query) else { return };
+                // A search beneath a title can still receive results.
+                let Some(page) = self.search_results_mut(&query) else { return };
                 let Some(row) = page.rows.iter_mut().find(|r| r.src == src && r.page.items.is_none()) else { return };
                 row.page.first(res.unwrap_or_else(|e| {
                     page.failed.push(e);
                     Vec::new()
                 }));
                 if page.failed.len() == page.rows.len() {
-                    report(&mut self.error, format!("search failed: {}", page.failed.join("; ")));
+                    let message = format!("search failed: {}", page.failed.join("; "));
+                    report(&mut self.error, message);
                 }
             }
             Msg::Row(src, res) => {
@@ -1085,6 +1091,10 @@ impl App {
                 }
                 self.opening = None;
                 if episode.is_none() {
+                    self.remember_title_before(&meta);
+                    if let Some(details) = self.incoming_details.take().filter(|d| d.kind == meta.kind && d.id == meta.id) {
+                        self.set_details(details);
+                    }
                     self.episodes.clear();
                     self.scroll_top = true;
                 }
@@ -1149,6 +1159,7 @@ impl App {
                 // A Continue Watching entry only knows the episode title.
                 let meta = MetaPreview { name: m.name.clone(), poster: meta.poster.or(m.poster.clone()), ..meta };
                 self.backfill_saved_facts(&m);
+                self.remember_title_before(&meta);
                 self.set_details(m);
                 sort_episodes(&mut videos);
                 self.apply_imported_watched(&meta, &videos);
@@ -1264,7 +1275,13 @@ impl App {
                         fill_deep_linked(sel, &m);
                     }
                     self.backfill_saved_facts(&m);
-                    self.set_details(m);
+                    if self.selected.as_ref().is_some_and(|(sel, ..)| sel.kind != m.kind || sel.id != m.id) {
+                        self.incoming_details = Some(m);
+                    } else {
+                        self.set_details(m);
+                    }
+                } else {
+                    self.finish_saved_details(m);
                 }
             }
             Msg::RecentPoster(key, url) => {
@@ -1862,7 +1879,7 @@ impl App {
             let kind = (self.tab == Tab::Discover).then_some(self.discover.kind.as_str());
             let folder = (self.library_section == app::library_page::LibrarySection::Saved).then_some(self.lib_list);
             let library = (self.tab == Tab::Library).then_some((self.library_section, folder));
-            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), kind, library, self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some())).auto_shrink(false).show(ui, |ui| {
+            let page = egui::ScrollArea::vertical().id_salt((self.tab.name(), kind, library, self.tab == Tab::Home && self.selected.is_some(), self.search_page.is_some(), self.previous_pages.len())).auto_shrink(false).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: margin, right: margin, top: 0, bottom: 32 }).show(ui, |ui| {
                     if !banner {
                         ui.add_space(HEADER_H + 8.0);
@@ -3427,13 +3444,65 @@ mod tests {
     fn back_closes_the_title_then_the_search_page() {
         let (_dir, mut app) = test_app();
         let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
-        app.tab = Tab::Home;
-        app.selected = Some((m, vec![], vec![]));
-        app.search_page = Some(SearchPage { query: "q".into(), rows: vec![], failed: vec![] });
+        app.go_tab(Tab::Discover);
+        app.enter_search(SearchPage { query: "q".into(), rows: vec![], failed: vec![] });
+        app.handle(&Default::default(), Msg::Streams(m, None, vec![], vec![], Autoplay::Off, app.nav));
         app.go_back();
         assert!(app.selected.is_none() && app.search_page.is_some());
         app.go_back();
-        assert!(app.search_page.is_none());
+        assert!(app.search_page.is_none() && app.tab == Tab::Discover);
+    }
+
+    #[test]
+    fn back_keeps_movie_details_that_arrive_during_or_after_search() {
+        let ctx = egui::Context::default();
+        for before_back in [true, false] {
+            let (_dir, mut app) = test_app();
+            let movie = MetaPreview { kind: "movie".into(), id: "m".into(), name: "m".into(), ..Default::default() };
+            app.open_meta(&ctx, movie.clone(), false);
+            app.handle(&ctx, Msg::Streams(movie, None, vec![], vec![], Autoplay::Off, app.nav));
+            app.enter_search(SearchPage { query: "q".into(), rows: vec![], failed: vec![] });
+            let reply = Msg::Details(stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"m","type":"movie","name":"Movie"}}"#).unwrap());
+            if before_back {
+                app.handle(&ctx, reply);
+                app.go_back();
+            } else {
+                app.go_back();
+                app.handle(&ctx, reply);
+            }
+            assert_eq!(app.selected_details().unwrap().name, "Movie");
+            assert_eq!(app.selected.as_ref().unwrap().0.name, "Movie");
+        }
+    }
+
+    #[test]
+    fn back_retraces_titles_episode_streams_and_series() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        app.go_tab(Tab::Library);
+        app.enter_title();
+        let show = MetaPreview { kind: "series".into(), id: "s".into(), name: "Show".into(), ..Default::default() };
+        let full = stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"s","type":"series","name":"Show","videos":[{"id":"s:2:1","season":2,"episode":1}]}}"#).unwrap();
+        app.handle(&ctx, Msg::Episodes(show.clone(), full, app.nav));
+        let episode = app.episodes[0].clone();
+        app.handle(&ctx, Msg::Streams(show.clone(), Some(episode.clone()), vec![Stream::default()], vec![], Autoplay::Off, app.nav));
+        let movie = MetaPreview { kind: "movie".into(), id: "m".into(), ..Default::default() };
+        app.details_want = Some((movie.kind.clone(), movie.id.clone()));
+        app.handle(&ctx, Msg::Details(stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"m","type":"movie","name":"Movie"}}"#).unwrap()));
+        app.handle(&ctx, Msg::Streams(movie, None, vec![], vec![], Autoplay::Off, app.nav));
+        assert_eq!(app.selected_details().unwrap().id, "m");
+        app.go_back();
+        assert_eq!(app.selected_details().unwrap().id, "s");
+        assert!(app.episode.as_ref() == Some(&episode));
+        assert_eq!(app.selected.as_ref().unwrap().1.len(), 1);
+        let nav = app.nav;
+        app.go_back();
+        app.handle(&ctx, Msg::Streams(show, Some(episode), vec![], vec![], Autoplay::Off, nav));
+        assert!(app.episode.is_none() && app.selected.as_ref().unwrap().1.is_empty());
+        assert_eq!(app.season, Some(2));
+        assert_eq!(app.episodes.len(), 1);
+        app.go_back();
+        assert!(app.tab == Tab::Library && app.selected.is_none());
     }
 
     #[test]

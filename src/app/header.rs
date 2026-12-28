@@ -55,7 +55,7 @@ impl App {
                 ui.add_space(2.0);
                 ui.label(RichText::new("Stremflix").size(16.0).family(bold()).color(ui.visuals().strong_text_color()));
             }
-            if self.selected.is_some() && self.tab == Tab::Home {
+            if self.tab == Tab::Home && (self.selected.is_some() || self.search_page.is_some()) {
                 ui.add_space(14.0);
                 if island_button(ui, icons::ARROW_LEFT, tr("Back to browse")).clicked() {
                     self.go_back();
@@ -281,6 +281,7 @@ impl App {
         if tab == Tab::Home && self.tab == Tab::Home && self.selected.is_some() {
             self.close_details();
         }
+        self.previous_pages.clear();
         self.browse_origin = None;
         self.tab = tab;
         self.search_page = None;
@@ -291,18 +292,11 @@ impl App {
         if self.file_pick.is_some() {
             self.clear_file_pick();
         } else if self.cancel_opening() {
-            if let Some(tab) = self.browse_origin.take() {
+            if self.selected.is_none() && self.search_page.is_none() && let Some(tab) = self.browse_origin.take() {
                 self.tab = tab;
             }
         } else if self.tab == Tab::Home {
-            if self.selected.is_some() {
-                let origin = self.browse_origin.take();
-                self.close_details();
-                self.scroll_top = false;
-                self.tab = origin.unwrap_or(Tab::Home);
-            } else {
-                self.search_page = None;
-            }
+            self.back_one_page();
         }
     }
 }
