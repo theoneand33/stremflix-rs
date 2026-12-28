@@ -464,6 +464,7 @@ struct App {
     search_history: Vec<String>,
     /// The search palette is up.
     search_open: bool,
+    suggestions: Option<app::suggestions::Suggestions>,
     /// Fetched images by URL, or `CARD_KEY` + URL for card-sized ones; a missing key has not been requested.
     posters: HashMap<String, Poster>,
     /// Frame being drawn, stamped on the posters it uses.
@@ -885,6 +886,7 @@ impl App {
             search: String::new(),
             search_history,
             search_open: false,
+            suggestions: None,
             posters: HashMap::new(),
             poster_frame: 0,
             page_frame: 0,
@@ -2249,6 +2251,30 @@ mod tests {
         header_frame(&mut app, &ctx, vec![]);
         header_frame(&mut app, &ctx, vec![key(egui::Key::Escape)]);
         assert!(!app.search_open);
+    }
+
+    #[test]
+    fn suggestions_follow_edits_and_open_only_on_selection() {
+        let (_dir, mut app) = test_app();
+        app.tab = Tab::Discover;
+        let ctx = egui::Context::default();
+        let mut page = Paged::default();
+        page.first(vec![MetaPreview { id: "a".into(), kind: "movie".into(), name: "Night Train".into(), ..Default::default() }]);
+        app.rows.push(Row { title: "Local".into(), src: Default::default(), page, error: None });
+        header_frame(&mut app, &ctx, vec![key(egui::Key::Slash)]);
+        header_frame(&mut app, &ctx, vec![]);
+        header_frame(&mut app, &ctx, vec![egui::Event::Text("ni".into())]);
+        header_frame(&mut app, &ctx, vec![key(egui::Key::ArrowDown)]);
+        header_frame(&mut app, &ctx, vec![egui::Event::Text("gh".into())]);
+        assert!(app.search_history.is_empty() && app.search_page.is_none());
+        header_frame(&mut app, &ctx, vec![key(egui::Key::ArrowDown)]);
+        header_frame(&mut app, &ctx, vec![key(egui::Key::Enter)]);
+        assert!(!app.search_open && app.suggestions.is_none() && app.search_page.is_none());
+        assert_eq!(app.search_history, ["Night Train"]);
+        assert_eq!(app.loading(), Some("Night Train"));
+        assert!(app.tab == Tab::Home);
+        app.go_back();
+        assert!(app.tab == Tab::Discover);
     }
 
     #[test]

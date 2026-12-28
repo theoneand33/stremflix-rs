@@ -815,11 +815,7 @@ impl App {
             vignette(&painter, bleed, bg);
         }
         let (strong, soft, weak) = (ui.visuals().strong_text_color(), ui.visuals().text_color(), ui.visuals().weak_text_color());
-        let kind = match meta.kind.as_str() {
-            "movie" => tr("Movie"),
-            "series" => tr("Series"),
-            k => k,
-        };
+        let kind = title_kind(&meta.kind);
         let in_lib = self.saved.iter().any(|t| t.key == key::item(&meta.kind, &meta.id));
         // Play: the only stream right away, else the title's streams; Choose source: always the streams.
         let (mut do_play, mut choose) = (false, false);

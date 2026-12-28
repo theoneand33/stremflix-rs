@@ -162,6 +162,14 @@ pub(crate) fn append_page(items: &mut Vec<MetaPreview>, page: Vec<MetaPreview>) 
     items.len() > before
 }
 
+pub(crate) fn title_kind(kind: &str) -> &str {
+    match kind {
+        "movie" => tr("Movie"),
+        "series" => tr("Series"),
+        k => k,
+    }
+}
+
 pub(crate) fn kind_label(kind: &str) -> &str {
     match kind {
         "movie" => tr("Movies"),
