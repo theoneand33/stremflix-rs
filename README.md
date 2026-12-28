@@ -65,6 +65,10 @@ Library separates Saved titles, Calendar, Downloads and Local files. Saved title
 
 Saved titles shows folders first, followed by posters. Existing lists become top-level folders. Open a folder to create another inside it, and use the breadcrumbs to return to any parent. Enter a name and choose **New folder** or **Rename**. Deleting a folder requires confirmation and removes its subfolders too. All titles stay saved.
 
+Drag a folder onto another folder to move it there with all its titles and subfolders. Drop it on a breadcrumb to move it up, or on **All saved** to return it to the top level. A matching folder name at the destination blocks the move.
+
+Drag a saved title onto another title to create **New folder** in the current view, or onto a folder to add it there. Dragging a selected title carries the whole selection, including hidden titles. Dropping onto another selected title does nothing. Titles keep their existing folder memberships. Press **Esc** to cancel a drag.
+
 Choose **Select** to pick titles, or **Select all** for every title shown. Changing filters keeps hidden selections and shows their count. Enter a name and choose **New folder from selection** to copy those titles into a folder. **Merge into group** collapses two or more selected titles behind a single card in the current view. Deleting the group reveals them again.
 
 **Add to Folder** on a title or selection opens a picker. Use › to browse inside a folder, check or uncheck a destination to change membership, or create a folder there with the selected titles. **Remove from folder** keeps titles saved. **Remove from library** removes them everywhere after confirmation. **Done** leaves selection.

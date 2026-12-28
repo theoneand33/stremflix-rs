@@ -467,6 +467,31 @@ fn addons_stored_before_the_adult_flag_are_unrated() {
 }
 
 #[test]
+fn moving_a_folder_preserves_its_subtree_and_rejects_cycles_and_name_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    let db = Db::open(&path).unwrap();
+    let root = db.create_list("Root").unwrap();
+    let branch = db.create_list("Weekend").unwrap();
+    let movie = SavedTitle { key: "movie:tt1".into(), title: "One".into(), kind: "movie".into(), poster: None, year: None, rating: None, last_watched: None };
+    let child = db.create_folder(Some(branch), "Night", &[movie], true).unwrap();
+    let conflict = db.create_folder(Some(root), "WEEKEND", &[], false).unwrap();
+    assert!(db.move_folder(branch, Some(root)).is_err());
+    db.delete_list(conflict).unwrap();
+    db.move_folder(branch, Some(root)).unwrap();
+    assert!(db.move_folder(root, Some(child)).is_err());
+    assert!(db.move_folder(branch, Some(branch)).is_err());
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    let folders = db.lists().unwrap();
+    assert!(folders.iter().any(|f| f.id == root && f.parent.is_none()));
+    assert!(folders.iter().any(|f| f.id == branch && f.parent == Some(root)));
+    assert!(folders.iter().any(|f| f.id == child && f.parent == Some(branch) && f.grouped && f.keys.contains("movie:tt1")));
+    db.move_folder(branch, None).unwrap();
+    assert!(db.lists().unwrap().iter().any(|f| f.id == branch && f.parent.is_none()));
+}
+
+#[test]
 fn old_lists_become_root_folders_and_deletion_only_removes_the_subtree() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");

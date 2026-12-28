@@ -54,7 +54,7 @@ impl LibKind {
 }
 
 /// Titles picked in the Library tab for a bulk action. They stay picked when a filter hides them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Selection {
     /// Saved-title keys.
     keys: HashSet<String>,

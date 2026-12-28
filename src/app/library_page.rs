@@ -2,6 +2,54 @@
 
 use crate::*;
 
+pub(super) enum LibraryDrag {
+    Titles(Selection),
+    Folder(i64),
+}
+
+enum Destination<'a> {
+    Folder(i64),
+    Title(&'a str),
+}
+
+impl Destination<'_> {
+    fn action(&self, drag: &LibraryDrag) -> Option<&'static str> {
+        match (self, drag) {
+            (Self::Folder(id), LibraryDrag::Folder(source)) if id != source => Some(tr("Move here")),
+            (Self::Folder(_), LibraryDrag::Titles(_)) => Some(tr("Add to Folder")),
+            (Self::Title(key), LibraryDrag::Titles(titles)) if !titles.contains(key) => Some(tr("New folder")),
+            _ => None,
+        }
+    }
+
+    fn drop_target(&self, ui: &egui::Ui, r: &egui::Response, rect: egui::Rect) -> bool {
+        let drag = egui::DragAndDrop::payload::<LibraryDrag>(ui.ctx());
+        let label = drag.as_deref().and_then(|d| self.action(d));
+        let active = r.contains_pointer() && label.is_some();
+        let opacity = ui.ctx().animate_bool_with_time_and_easing(r.id.with("drop"), active, 0.15, egui::emath::easing::cubic_out);
+        if opacity > 0.0 {
+            let mut painter = ui.painter().clone();
+            painter.set_opacity(opacity);
+            painter.rect_stroke(rect, 12, (3.0, accent(ui.ctx())), egui::StrokeKind::Inside);
+            let Some(label) = label else { return false };
+            let galley = painter.layout(label.into(), egui::FontId::proportional(14.0), egui::Color32::WHITE, rect.width() - 32.0);
+            let badge = egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 53.0), galley.size() + vec2(24.0, 12.0));
+            painter.rect_filled(badge, 16, egui::Color32::BLACK);
+            painter.galley(badge.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
+        }
+        label.is_some() && released_on(r)
+    }
+}
+
+pub(super) fn released_on(r: &egui::Response) -> bool {
+    // A later pointer move in the same frame can already be over a different card.
+    let release = r.ctx.input(|i| i.events.iter().find_map(|event| match event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+        _ => None,
+    }));
+    release.is_some_and(|pos| r.interact_rect.contains(pos) && r.ctx.layer_id_at(pos) == Some(r.layer_id))
+}
+
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub(crate) enum LibrarySection {
     #[default]
@@ -12,6 +60,26 @@ pub(crate) enum LibrarySection {
 }
 
 impl App {
+    fn drop_titles(&mut self, destination: Destination<'_>, dragged: &Selection) {
+        let mut titles = dragged.titles(&self.saved);
+        match destination {
+            Destination::Folder(id) => self.change_members(id, &titles, true),
+            Destination::Title(key) => {
+                let Some(target) = self.saved.iter().find(|t| t.key == key) else { return };
+                titles.push(target.clone());
+                let base = tr("New folder");
+                let mut name = base.to_owned();
+                let mut number = 2;
+                while self.lists.iter().any(|f| f.parent == self.lib_list && unicase::eq(&name, &f.name)) {
+                    name = format!("{base} {number}");
+                    number += 1;
+                }
+                let res = self.db.create_folder(self.lib_list, &name, &titles, false);
+                self.lists_changed(res.map(|_| ()));
+            }
+        }
+    }
+
     /// Queue stream `source` (http URL or magnet) for the downloads folder as `d`; it starts when a slot is free.
     /// `hint` (a file name or URL path) gives the file extension.
     pub(crate) fn download(&mut self, ctx: &egui::Context, d: Download, source: String, headers: Vec<(String, String)>, hint: Option<String>) {
@@ -241,6 +309,7 @@ impl App {
         }
         let mut enter = None;
         let mut toggle = None;
+        let mut drop_on = None;
         let folders: Vec<_> = self.lists.iter().filter(|f| f.parent == self.lib_list).collect();
         let (columns, size) = grid_card_size(ui.available_width());
         let slot = size * GROW + vec2(0.0, CAPTION_H);
@@ -256,7 +325,15 @@ impl App {
             let origin = grid.min + vec2((i % columns) as f32 * step.x, (i / columns) as f32 * step.y);
             ui.scope_builder(UiBuilder::new().max_rect(egui::Rect::from_min_size(origin, slot)), |ui| {
                 if let Some(folder) = folders.get(i) {
-                    if self.folder_card(ui, folder, size, &mut want) {
+                    let (r, rect) = self.folder_card(ui, folder, size, &mut want);
+                    let r = r.interact(egui::Sense::drag());
+                    if r.drag_started_by(egui::PointerButton::Primary) {
+                        r.dnd_set_drag_payload(LibraryDrag::Folder(folder.id));
+                    }
+                    let destination = Destination::Folder(folder.id);
+                    if destination.drop_target(ui, &r, rect) {
+                        drop_on = Some(destination);
+                    } else if r.clicked() {
                         enter = Some(folder.id);
                     }
                     return;
@@ -264,14 +341,24 @@ impl App {
                 let index = i - folders.len();
                 let (m, key) = (&items[index], &shown[index]);
                 let (r, rect) = card(ui, size, &m.name);
+                let r = r.interact(egui::Sense::drag());
+                if r.drag_started_by(egui::PointerButton::Primary) {
+                    let mut titles = self.lib_select.as_ref().filter(|sel| sel.contains(key)).cloned().unwrap_or_default();
+                    titles.add([key.clone()]);
+                    r.dnd_set_drag_payload(LibraryDrag::Titles(titles));
+                }
                 self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
                 meta_caption(ui, &r, rect, m);
+                let destination = Destination::Title(key);
+                if destination.drop_target(ui, &r, rect) {
+                    drop_on = Some(destination);
+                }
                 if let Some(sel) = &self.lib_select {
                     card_check(ui, &r, rect, &m.name, sel.contains(key));
                     if r.clicked() {
                         toggle = Some(key);
                     }
-                } else {
+                } else if !egui::DragAndDrop::has_payload_of_type::<LibraryDrag>(&ctx) {
                     if card_play(ui, &r, rect, &m.name) {
                         quick = Some(m.clone());
                     }
@@ -280,6 +367,21 @@ impl App {
                     }
                 }
             });
+        }
+        if egui::DragAndDrop::has_payload_of_type::<LibraryDrag>(&ctx) {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if let Some(destination) = drop_on
+            && let Some(drag) = egui::DragAndDrop::take_payload::<LibraryDrag>(&ctx)
+        {
+            match drag.as_ref() {
+                LibraryDrag::Titles(titles) => self.drop_titles(destination, titles),
+                LibraryDrag::Folder(id) => {
+                    if let Destination::Folder(parent) = destination {
+                        self.move_folder(*id, Some(parent));
+                    }
+                }
+            }
         }
         if let (Some(key), Some(sel)) = (toggle, &mut self.lib_select) {
             sel.toggle(key);
