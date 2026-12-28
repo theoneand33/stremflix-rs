@@ -113,6 +113,8 @@ impl App {
 
     /// Rebuild home rows from installed catalogs: generic Trending/Popular rows first, then the rest.
     pub(crate) fn build_rows(&mut self, ctx: &egui::Context) {
+        // A rebuild may also replace the searchable addons and their in-flight replies.
+        self.suggestions = None;
         self.new_episodes.clear();
         self.upcoming.clear();
         let cats: Vec<(&String, &String, &CatalogDef)> = self
@@ -648,6 +650,7 @@ impl App {
         for src in retry {
             if let Some(row) = self.rows.iter_mut().find(|r| r.src == src) {
                 (row.page, row.error) = (Paged::new(row.page.skippable), None);
+                self.home_titles_changed();
             }
             self.fetch_row(&ctx, src);
         }
@@ -815,11 +818,7 @@ impl App {
             vignette(&painter, bleed, bg);
         }
         let (strong, soft, weak) = (ui.visuals().strong_text_color(), ui.visuals().text_color(), ui.visuals().weak_text_color());
-        let kind = match meta.kind.as_str() {
-            "movie" => tr("Movie"),
-            "series" => tr("Series"),
-            k => k,
-        };
+        let kind = title_kind(&meta.kind);
         let in_lib = self.saved.iter().any(|t| t.key == key::item(&meta.kind, &meta.id));
         // Play: the only stream right away, else the title's streams; Choose source: always the streams.
         let (mut do_play, mut choose) = (false, false);

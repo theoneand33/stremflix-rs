@@ -148,7 +148,7 @@ impl App {
         });
     }
 
-    /// Search as a centered command palette over the dimmed page: query field, then recent searches.
+    /// Search as a centered command palette over the dimmed page: recent searches or matching titles.
     pub(crate) fn ui_search_palette(&mut self, ctx: &egui::Context) {
         if !self.search_open {
             return;
@@ -159,6 +159,10 @@ impl App {
         let fill = if style.visuals.dark_mode { Color32::from_rgb(20, 18, 17) } else { style.visuals.window_fill };
         let frame = egui::Frame::popup(&style).fill(fill).corner_radius(16).inner_margin(0)
             .shadow(egui::epaint::Shadow { offset: [0, 15], blur: 52, spread: 0, color: Color32::from_black_alpha(140) });
+        if let Some(suggestions) = &mut self.suggestions {
+            suggestions.navigate(ctx);
+        }
+        let mut open = None;
         let (mut run, mut del, mut clear) = (None, None, false);
         let resp = egui::Modal::new(id).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 32.0).min(576.0));
@@ -183,13 +187,11 @@ impl App {
             ui.painter().hline(ui.max_rect().x_range(), line, egui::Stroke::new(1.0, HAIRLINE));
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 10)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                open = self.ui_suggestions(ui, run.is_some());
                 if !self.search.trim().is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(18.0);
-                        muted(ui, tr("Press Enter to search"));
-                        ui.add_space(18.0);
-                    });
-                } else if self.search_history.is_empty() {
+                    return;
+                }
+                if self.search_history.is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(28.0);
                         muted(ui, tr("Start typing to search..."));
@@ -227,12 +229,20 @@ impl App {
             }
             self.save_search_history();
         }
-        if let Some(q) = run {
+        if let Some(meta) = open {
+            self.remember_search(&meta.name);
+            self.enter_title();
+            self.open_meta(ctx, meta, false);
+            self.search_open = false;
+        } else if let Some(q) = run {
             self.search = q;
             self.search(ctx);
             self.search_open = false;
         } else if resp.should_close() {
             self.search_open = false;
+        }
+        if !self.search_open {
+            self.suggestions = None;
         }
     }
 

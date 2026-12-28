@@ -374,6 +374,7 @@ impl App {
                 let order = &self.home_all;
                 self.rows.sort_by_key(|r| order.iter().position(|(k, _)| *k == row_key(&r.src)));
                 self.rows.retain(|r| !self.home_hidden.contains(&row_key(&r.src)));
+                self.home_titles_changed();
             }
         }
     }
