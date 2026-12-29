@@ -2738,6 +2738,47 @@ mod tests {
     }
 
     #[test]
+    fn dragged_card_follows_the_pointer_until_release_or_escape() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        app.reduce_motion = true; // Full drag size from the first frame.
+        for name in ["Alpha", "Beta"] {
+            app.toggle_saved(&MetaPreview { id: name.to_lowercase(), kind: "movie".into(), name: name.into(), ..Default::default() });
+        }
+        app.db.create_list("Outer").unwrap();
+        app.reload_saved();
+        // Bounds of what is painted in the drag layer after a frame.
+        let held = |app: &mut App, events| {
+            let mut bounds = egui::Rect::NOTHING;
+            page_frame(&ctx, events, |ui| {
+                app.ui_library(ui);
+                let layer = app::library_page::LibraryDrag::layer();
+                bounds = ui.ctx().graphics(|g| g.get(layer).map_or(egui::Rect::NOTHING, |l| l.all_entries().fold(egui::Rect::NOTHING, |b, s| b | s.shape.visual_bounding_rect())));
+            });
+            bounds
+        };
+        for card in ["Alpha", "Outer"] {
+            let release = start_library_drag(&mut app, &ctx, card, "All saved");
+            let (a, b) = (pos2(200.0, 900.0), pos2(431.0, 1057.0));
+            let first = held(&mut app, vec![egui::Event::PointerMoved(a)]);
+            let second = held(&mut app, vec![egui::Event::PointerMoved(b)]);
+            assert!(first.contains(a) && second.contains(b), "{card}: {first:?} {second:?}");
+            assert!(((second.min - first.min) - (b - a)).length() < 0.1, "{card} moves exactly as far as the pointer");
+            assert!((second.size() - first.size()).length() < 0.1);
+            let end = if card == "Alpha" { key(egui::Key::Escape) } else { egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE } };
+            held(&mut app, vec![end]);
+            assert!(!held(&mut app, vec![release]).is_positive(), "{card} is put down");
+        }
+        // Grabbed by the caption, which the card in hand leaves out: still under the pointer.
+        let caption = page_frame(&ctx, vec![], |ui| app.ui_library(ui))["Alpha"] + vec2(0.0, (grid_card_size(800.0).1.y * GROW + CAPTION_H) / 2.0 - 20.0);
+        let press = egui::Event::PointerButton { pos: caption, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+        held(&mut app, vec![egui::Event::PointerMoved(caption), press]);
+        let at = pos2(431.0, 1057.0);
+        held(&mut app, vec![egui::Event::PointerMoved(at)]);
+        assert!(held(&mut app, vec![]).contains(at));
+    }
+
+    #[test]
     fn drag_folders_into_siblings_and_back_to_ancestors() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();

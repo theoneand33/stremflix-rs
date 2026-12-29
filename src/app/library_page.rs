@@ -1,10 +1,55 @@
 //! The Library tab: saved titles and folders, downloads, local folders, calendar.
 
+use super::motion::Transition;
 use crate::*;
 
-pub(super) enum LibraryDrag {
-    Titles(Selection),
+/// Size of the card in hand, relative to its size in the grid: small enough to see the drop target around it.
+const DRAG_SCALE: f32 = 0.5;
+
+pub(crate) enum Dragged {
+    /// Every title that moves, and the one under the pointer, whose poster stands for them all.
+    Titles(Selection, MetaPreview),
     Folder(i64),
+}
+
+pub(crate) struct LibraryDrag {
+    pub(super) item: Dragged,
+    /// Card size when it was picked up, and where on it the pointer pressed.
+    size: egui::Vec2,
+    grab: egui::Vec2,
+}
+
+impl LibraryDrag {
+    fn start(r: &egui::Response, rect: egui::Rect, item: Dragged) {
+        // The drag starts a few pixels after the press; hold the card where it was pressed, or by its edge for a press on the caption.
+        let press = r.ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
+        r.dnd_set_drag_payload(Self { item, size: rect.size(), grab: rect.clamp(press) - rect.min });
+        Self::pick_up().start(&r.ctx);
+    }
+
+    fn pick_up() -> Transition {
+        let id = Self::layer().id;
+        Transition::new(id, id)
+    }
+
+    /// Only painted to, never an `Area`: the card in hand must not hide the drop target from the pointer.
+    pub(crate) fn layer() -> egui::LayerId {
+        egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("library drag"))
+    }
+
+    fn carries_folder(&self, folder: i64) -> bool {
+        matches!(self.item, Dragged::Folder(id) if id == folder)
+    }
+
+    fn carries_title(&self, key: &str) -> bool {
+        matches!(&self.item, Dragged::Titles(titles, _) if titles.contains(key))
+    }
+}
+
+/// Dims a card while it is dragged. Keyed by the item, so the fade survives the grid reflowing after a drop.
+fn dim_dragged(ui: &mut egui::Ui, item: impl std::hash::Hash + std::fmt::Debug, dragged: bool) {
+    let t = ui.ctx().animate_bool_with_time_and_easing(egui::Id::unique(("library dragged", item)), dragged, 0.15, super::motion::ease_out);
+    ui.multiply_opacity(1.0 - 0.6 * t);
 }
 
 enum Destination<'a> {
@@ -14,10 +59,10 @@ enum Destination<'a> {
 
 impl Destination<'_> {
     fn action(&self, drag: &LibraryDrag) -> Option<&'static str> {
-        match (self, drag) {
-            (Self::Folder(id), LibraryDrag::Folder(source)) if id != source => Some(tr("Move here")),
-            (Self::Folder(_), LibraryDrag::Titles(_)) => Some(tr("Add to Folder")),
-            (Self::Title(key), LibraryDrag::Titles(titles)) if !titles.contains(key) => Some(tr("New folder")),
+        match (self, &drag.item) {
+            (Self::Folder(id), Dragged::Folder(source)) if id != source => Some(tr("Move here")),
+            (Self::Folder(_), Dragged::Titles(..)) => Some(tr("Add to Folder")),
+            (Self::Title(key), Dragged::Titles(titles, _)) if !titles.contains(key) => Some(tr("New folder")),
             _ => None,
         }
     }
@@ -28,7 +73,7 @@ impl Destination<'_> {
         let active = r.contains_pointer() && label.is_some();
         let opacity = ui.ctx().animate_bool_with_time_and_easing(r.id.with("drop"), active, 0.15, egui::emath::easing::cubic_out);
         if opacity > 0.0 {
-            let mut painter = ui.painter().clone();
+            let mut painter = above_drag(ui.painter(), r.id);
             painter.set_opacity(opacity);
             painter.rect_stroke(rect, 12, (3.0, accent(ui.ctx())), egui::StrokeKind::Inside);
             let Some(label) = label else { return false };
@@ -39,6 +84,12 @@ impl Destination<'_> {
         }
         label.is_some() && released_on(r)
     }
+}
+
+/// `painter` for drop feedback: above the card in hand, which would cover it, but still out of the page header.
+pub(super) fn above_drag(painter: &egui::Painter, target: egui::Id) -> egui::Painter {
+    let below_header = painter.clip_rect().top().max(painter.ctx().content_rect().top() + HEADER_H);
+    painter.with_clip_rect(painter.clip_rect().with_min_y(below_header)).with_layer_id(egui::LayerId::new(egui::Order::Tooltip, target.with("drop")))
 }
 
 pub(super) fn released_on(r: &egui::Response) -> bool {
@@ -329,6 +380,7 @@ impl App {
         let step = slot + vec2(8.0, 4.0);
         let total = folders.len() + items.len();
         let rows = total.div_ceil(columns);
+        let drag = egui::DragAndDrop::payload::<LibraryDrag>(&ctx);
         let (_, grid) = ui.allocate_space(vec2(ui.available_width(), (rows as f32 * step.y - 4.0).max(0.0)));
         // Keep a spare row on either side for Tab. Count skipped slots so widget IDs stay stable.
         let first = (((ui.clip_rect().top() - grid.top()) / step.y).floor() as usize).saturating_sub(1).min(rows);
@@ -338,10 +390,11 @@ impl App {
             let origin = grid.min + vec2((i % columns) as f32 * step.x, (i / columns) as f32 * step.y);
             ui.scope_builder(UiBuilder::new().max_rect(egui::Rect::from_min_size(origin, slot)), |ui| {
                 if let Some(folder) = folders.get(i) {
+                    dim_dragged(ui, folder.id, drag.as_ref().is_some_and(|d| d.carries_folder(folder.id)));
                     let (r, rect) = self.folder_card(ui, folder, size, &mut want);
                     let r = r.interact(egui::Sense::drag());
                     if r.drag_started_by(egui::PointerButton::Primary) {
-                        r.dnd_set_drag_payload(LibraryDrag::Folder(folder.id));
+                        LibraryDrag::start(&r, rect, Dragged::Folder(folder.id));
                     }
                     let destination = Destination::Folder(folder.id);
                     if destination.drop_target(ui, &r, rect) {
@@ -353,12 +406,13 @@ impl App {
                 }
                 let index = i - folders.len();
                 let (m, key) = (&items[index], &shown[index]);
+                dim_dragged(ui, key, drag.as_ref().is_some_and(|d| d.carries_title(key)));
                 let (r, rect) = card(ui, size, &m.name);
                 let r = r.interact(egui::Sense::drag());
                 if r.drag_started_by(egui::PointerButton::Primary) {
                     let mut titles = self.lib_select.as_ref().filter(|sel| sel.contains(key)).cloned().unwrap_or_default();
                     titles.add([key.clone()]);
-                    r.dnd_set_drag_payload(LibraryDrag::Titles(titles));
+                    LibraryDrag::start(&r, rect, Dragged::Titles(titles, m.clone()));
                 }
                 self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
                 meta_caption(ui, &r, rect, m);
@@ -393,15 +447,16 @@ impl App {
         if let Some(destination) = drop_on
             && let Some(drag) = egui::DragAndDrop::take_payload::<LibraryDrag>(&ctx)
         {
-            match drag.as_ref() {
-                LibraryDrag::Titles(titles) => self.drop_titles(destination, titles),
-                LibraryDrag::Folder(id) => {
+            match &drag.item {
+                Dragged::Titles(titles, _) => self.drop_titles(destination, titles),
+                Dragged::Folder(id) => {
                     if let Destination::Folder(parent) = destination {
                         self.move_folder(*id, Some(parent));
                     }
                 }
             }
         }
+        self.paint_library_drag(ui, &mut want);
         if let (Some(key), Some(sel)) = (toggle, &mut self.lib_select) {
             sel.toggle(key);
         }
@@ -418,6 +473,40 @@ impl App {
         }
         if let Some(m) = quick {
             self.quick_play(&ctx, m);
+        }
+    }
+
+    /// The card in hand, held under the pointer at the point it was grabbed.
+    fn paint_library_drag(&self, ui: &mut egui::Ui, want: &mut Vec<String>) {
+        let ctx = ui.ctx().clone();
+        let Some(drag) = egui::DragAndDrop::payload::<LibraryDrag>(&ctx) else { return };
+        let Some(pointer) = ctx.pointer_interact_pos() else { return };
+        // The position tracks the pointer exactly; only the size eases.
+        let t = if self.reduce_motion { 1.0 } else { LibraryDrag::pick_up().progress(&ctx, 0.15).unwrap_or(1.0) };
+        let scale = egui::lerp(1.0..=DRAG_SCALE, t);
+        let layer = LibraryDrag::layer();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, drag.size);
+        // A child that allocates nothing: the page must not grow under the drag.
+        let mut ui = ui.new_child(UiBuilder::new().layer_id(layer).max_rect(rect));
+        ui.set_clip_rect(egui::Rect::EVERYTHING);
+        shadow(ui.painter(), rect, 12);
+        let count = match &drag.item {
+            Dragged::Titles(titles, m) => {
+                self.paint_poster_art(&ui, rect, &m.poster, &m.name, want);
+                self.saved.iter().filter(|t| titles.contains(&t.key)).count()
+            }
+            Dragged::Folder(id) => {
+                if let Some(folder) = self.lists.iter().find(|f| f.id == *id) {
+                    self.paint_folder(&ui, rect, folder, want);
+                }
+                1
+            }
+        };
+        let to_pointer = egui::emath::TSTransform::new(pointer.to_vec2() - drag.grab * scale, scale);
+        ctx.transform_layer_shapes(layer, to_pointer);
+        if count > 1 {
+            // After the transform, so the number stays full size; at the bottom, clear of the drop label.
+            count_badge(&ui, (to_pointer * rect).right_bottom(), count, 1.0);
         }
     }
 
