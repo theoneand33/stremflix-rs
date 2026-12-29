@@ -202,6 +202,7 @@ impl App {
         }
         let Some(p) = &mut self.player else { return };
         let st = &p.player.state;
+        p.watch_clock.observe(Instant::now(), st, self.switches.watch_stats && !p.key.starts_with(TRAILER), p.on_tv);
         let ended = at_end(st.pos, st.dur, st.paused, st.eof);
         if self.sleep.is_some_and(|s| s.due(ended)) {
             self.sleep = None;
@@ -214,7 +215,7 @@ impl App {
             return;
         }
         self.timer_paused = timer_pause_step(self.timer_paused, st.paused);
-        let went_back = st.pos < st.dur * 0.9;
+        let went_back = st.dur > 0.0 && !watched_at(st.pos, st.dur);
         // The queue goes first, also with autoplay off: the user built it.
         let due = autoplay_due(true, self.timer_paused, p.auto_pause, ended) && !p.looping();
         let next_due = self.autoplay_next && due;

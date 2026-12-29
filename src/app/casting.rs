@@ -86,6 +86,7 @@ impl Playing {
         } else {
             self.player.seek(to, relative)?;
         }
+        self.watch_clock.discontinuity();
         self.undo_seek = Some(from);
         Ok(())
     }
@@ -269,6 +270,24 @@ mod tests {
         assert!(!at_end(st.pos, st.dur, st.paused, st.eof), "paused by the viewer near the end");
         overlay(&mut st, &cast::Status { dur: 0.0, ..tv(Phase::Buffering, 5.0) });
         assert!(st.buffering && !st.paused && st.dur == 100.0, "keeps the length mpv knew");
+    }
+
+    #[test]
+    fn a_tv_finishing_between_updates_counts_the_last_interval_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let mut totals = app::watch_stats::Totals::default();
+        let mut clock = app::watch_stats::Clock::default();
+        let key = key::item("series", "show:1:1");
+        let mut st = player::State::default();
+        let start = Instant::now();
+        for (sec, phase, pos) in [(0, Phase::Playing, 8.0), (2, Phase::Finished, 10.0), (3, Phase::Finished, 10.0)] {
+            overlay(&mut st, &cast::Status { paused: phase == Phase::Finished, phase, pos, dur: 10.0, volume: None, muted: false });
+            clock.observe(start + Duration::from_secs(sec), &st, true, true);
+        }
+        clock.save(&db, &mut totals, &key).unwrap();
+        assert_eq!(settings::WATCH_MS.get(&db).unwrap(), 2000);
+        assert!(settings::COUNTED_TITLE.get_at(&db, &key).unwrap());
     }
 
     #[test]

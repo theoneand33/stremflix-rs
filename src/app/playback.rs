@@ -47,10 +47,14 @@ pub(crate) fn preload_due(pos: f64, dur: f64) -> bool {
     dur > 60.0 && dur - pos <= 120.0
 }
 
+pub(crate) fn watched_at(pos: f64, dur: f64) -> bool {
+    dur > 0.0 && pos >= dur * 0.9
+}
+
 /// mpv's `keep-open` pauses on the last frame at end of file. That frame can sit well before the declared
 /// duration, so trust `eof`; the 90% floor keeps a stream that died mid-episode from skipping to the next one.
 pub(crate) fn at_end(pos: f64, dur: f64, paused: bool, eof: bool) -> bool {
-    paused && eof && dur > 0.0 && pos >= dur * 0.9
+    paused && eof && watched_at(pos, dur)
 }
 
 /// Where a video starts: where the stream it replaces stopped, else its saved position unless that is the very start or end.

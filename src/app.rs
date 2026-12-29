@@ -33,6 +33,7 @@ pub(crate) mod settings_page;
 pub(crate) mod shortcut_settings;
 pub(crate) mod shortcuts;
 pub(crate) mod still_watching;
+pub(crate) mod watch_stats;
 pub(crate) mod stream_picker;
 pub(crate) mod streams;
 pub(crate) mod suggestions;
