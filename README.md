@@ -95,9 +95,11 @@ Settings → Customize Home also controls watched and recently viewed titles. **
 
 Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row, and the arrow beside it starts over from the beginning; so does the arrow beside Play on a started title's page.
 
-In **Streams**, filter by resolution, maximum size (decimal GB), and minimum seeders. **Sort by** orders all addons together, with ties in their original order and unknown values last. Choose **Unknown** to see streams with missing or conflicting values. **Reset** restores every stream in the initial order, including any preferred resolution. These controls apply only to the current picker and leave autoplay unchanged.
+On a title's page, **Play** starts the only stream; when there are several it opens a pop-up to choose one, and when there are none the pop-up says whether an addon that provides streams is missing. For a series, Play names the episode it starts: the one in progress, else the next unwatched. The arrow beside Play opens the pop-up even when Play wouldn't need to ask.
 
-For series, pick a season and episode. ⏭ in the player opens the next episode, or the next item of the [queue](#queue). If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
+In **Streams** and in the pop-up, filter by resolution, maximum size (decimal GB), and minimum seeders. **Sort by** orders all addons together, with ties in their original order and unknown values last. Choose **Unknown** to see streams with missing or conflicting values. **Reset** restores every stream in the initial order, including any preferred resolution. These controls apply only to the current picker and leave autoplay unchanged.
+
+For series, pick a season and episode. ⏭ in the player opens the next episode, or the next item of the [queue](#queue). If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or asks in the pop-up.
 
 ### Queue
 

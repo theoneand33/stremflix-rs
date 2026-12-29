@@ -85,8 +85,19 @@ enum OnEpisodes {
     Pick(String),
     /// Resume this saved episode with its stream (Continue Watching play button).
     Resume(Progress),
-    /// Resume the series' episode in progress, else start the next one (card play button).
-    Next,
+    /// Resume the series' episode in progress, else start the next one.
+    Next(Start),
+}
+
+/// How the next episode of a series gets its stream.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// The top one (card play button).
+    Top,
+    /// The one of the last binge group or the only one, else the user picks (Play on the title).
+    Ask,
+    /// The user picks (Choose source).
+    Choose,
 }
 
 enum Msg {
@@ -474,6 +485,8 @@ struct App {
     scroll_top: bool,
     /// Scroll the stream picker into view on the next frame.
     show_streams: bool,
+    /// Play's pop-up is open, or opens once the title being loaded arrives.
+    choosing: bool,
     stream_picker: app::stream_picker::Picker,
     magnet: String,
     search: String,
@@ -976,6 +989,7 @@ impl App {
             details_want: None,
             scroll_top: false,
             show_streams: false,
+            choosing: false,
             stream_picker: Default::default(),
             magnet: String::new(),
             search: String::new(),
@@ -1224,7 +1238,7 @@ impl App {
                 // `Only` autoplays when there's no choice to make; otherwise show the stream picker.
                 if autoplay == Autoplay::Off {
                     // An episode opened by a link: its streams are below the banner.
-                    // A movie opens at the top, unless "Choose source" already asked for its streams.
+                    // A movie opens at the top.
                     self.show_streams |= self.episode.is_some();
                 } else {
                     match (src, self.play_key()) {
@@ -1234,7 +1248,9 @@ impl App {
                             self.start_play(ctx, Request { key, title, source, subs, sleep, origin, nav, attempt: Attempt::default() });
                         }
                         _ => {
-                            self.show_streams = true;
+                            // The pop-up asks; under it, an episode's page is at its streams.
+                            self.show_streams |= self.episode.is_some();
+                            self.choosing = true;
                             self.end_page_handover();
                         }
                     }
@@ -1248,6 +1264,7 @@ impl App {
                 self.end_lookup(nav);
                 if nav == self.nav {
                     self.opening = None;
+                    self.choosing = false;
                     report(&mut self.error, e);
                     self.drop_page_handover();
                 }
@@ -1285,37 +1302,19 @@ impl App {
                 self.selected = Some((meta.clone(), Vec::new(), Vec::new()));
                 self.scroll_top = true;
                 let Some((_, show)) = self.pending.take().filter(|(id, _)| *id == meta.id) else { return };
-                let pick = matches!(show, OnEpisodes::Pick(_));
-                let v = match show {
+                match show {
                     OnEpisodes::Mark(on) => {
                         let keys: Vec<_> = self.episodes.iter().map(key).collect();
-                        return self.set_watched_many(&keys, on);
+                        self.set_watched_many(&keys, on);
                     }
-                    OnEpisodes::Pick(id) => self.episodes.iter().find(|v| v.id == id),
-                    show => {
-                        // Resume the chosen entry, else the series' episode in progress, with its stream; else start the next one.
-                        let resume = match show {
-                            OnEpisodes::Resume(p) => Some(p),
-                            _ => self.recent.iter().find(|p| self.episodes.iter().any(|v| key(v) == p.key)).cloned(),
-                        };
-                        if let Some(p) = resume {
-                            let episode = self.episodes.iter().find(|v| key(v) == p.key);
-                            if let Some(source) = self.resume_source(&p) {
-                                self.episode = episode.cloned();
-                                self.season = self.episode.as_ref().and_then(|v| v.season);
-                                return self.play(ctx, p.key, p.title, source, vec![]);
-                            }
-                            // An unstarted episode needs its own stream.
-                            episode
-                        } else {
-                            start_episode(&self.episodes, |v| self.watched_keys.contains(&key(v)))
-                        }
+                    OnEpisodes::Pick(id) => {
+                        let Some(v) = self.episodes.iter().find(|v| v.id == id).cloned() else { return };
+                        self.season = v.season;
+                        self.open_streams(ctx, meta, Some(v), Autoplay::Off);
                     }
-                };
-                let Some(v) = v.cloned() else { return };
-                self.season = v.season;
-                let autoplay = if pick { Autoplay::Off } else { Autoplay::Top(self.saved_binge(&meta)) };
-                self.open_streams(ctx, meta, Some(v), autoplay);
+                    OnEpisodes::Resume(p) => self.play_series(ctx, Some(p), Start::Top),
+                    OnEpisodes::Next(start) => self.play_series(ctx, None, start),
+                }
             }
             Msg::Tray(tray::Action::Toggle) => self.show_window(ctx, self.hidden),
             Msg::Tray(tray::Action::PlayPause) => {
@@ -1991,6 +1990,7 @@ impl App {
             // The player has its own keys; don't carry a stale focus into the first page shown after it.
             self.had_focus = false;
             self.ui_player(ui);
+            Self::skip_source_dialog(&ctx);
             // Errors from the player's own controls (an external player that won't start) show while it plays.
             self.ui_toasts(&ctx, true);
             return;
@@ -2004,7 +2004,7 @@ impl App {
         // Not a key repeat: holding Escape to leave the player must not also close the page under it. An open dropdown takes Escape for itself.
         let esc = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. });
         let back = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1) || (!self.had_focus && i.events.iter().any(esc)));
-        if back && !self.search_open && self.failed.is_none() && !egui::Popup::is_any_open(&ctx) {
+        if back && !self.search_open && self.failed.is_none() && !self.source_dialog_open() && !egui::Popup::is_any_open(&ctx) {
             self.go_back();
         }
         // The search page lives on Home; any other tab (also set by links) closes it.
@@ -2046,6 +2046,7 @@ impl App {
         }
         self.ui_toasts(&ctx, false);
         self.ui_search_palette(&ctx);
+        self.ui_source_dialog(&ctx);
         self.ui_failed(&ctx);
         self.had_focus = ctx.memory(|m| m.focused().is_some());
     }
@@ -3237,10 +3238,10 @@ mod tests {
         assert!(app.pending.is_none() && app.error.is_none(), "{:?}", app.error);
         assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.key == "series:tt1:1:1")));
         // A stale failure leaves the current request alone; opening a series page that fails still reports the error.
-        app.pending = Some(("tt3".into(), OnEpisodes::Next));
+        app.pending = Some(("tt3".into(), OnEpisodes::Next(Start::Top)));
         app.handle(&ctx, Msg::NoEpisodes("tt3".into(), "no episodes for old".into(), app.nav - 1));
         app.handle(&ctx, Msg::NoEpisodes("tt2".into(), "no episodes for S".into(), app.nav));
-        assert!(matches!(&app.pending, Some((id, OnEpisodes::Next)) if id == "tt3"));
+        assert!(matches!(&app.pending, Some((id, OnEpisodes::Next(Start::Top))) if id == "tt3"));
         assert!(app.error.is_some());
     }
 
@@ -3600,7 +3601,7 @@ mod tests {
         assert!(app.play_next_queued(&ctx));
         let found = looked_up(&mut app);
         app.handle(&ctx, found);
-        assert!(app.show_streams && asked(&mut app).is_none());
+        assert!(app.choosing && asked(&mut app).is_none());
         assert_eq!(app.selected.as_ref().map(|(m, ..)| m.id.as_str()), Some("m"));
         assert!(app.play_queue.contains("movie:m"));
         app.queue_act(&ctx, QueueAct::Remove("movie:m".into()));
@@ -4120,14 +4121,14 @@ mod tests {
         assert_eq!(played(&mut app), Some(None));
         app.play(&ctx, "movie:a".into(), "a".into(), "https://x.example/a".into(), vec![]);
         assert_eq!(played(&mut app), Some(None));
-        // No stream to autoplay: the picker shows and nothing carries the timer.
+        // No stream to autoplay: the pop-up shows and nothing carries the timer.
         let nav = app.nav;
         app.handle(&ctx, Msg::Streams(m, None, vec![], vec![], Autoplay::Next(None, Some(sleep)), nav));
-        assert!(app.show_streams && played(&mut app).is_none());
+        assert!(app.choosing && played(&mut app).is_none());
     }
 
     #[test]
-    fn episode_links_and_choose_source_scroll_to_the_streams_but_a_plain_movie_does_not() {
+    fn episode_links_scroll_to_the_streams_and_choose_source_opens_the_pop_up() {
         let ctx = egui::Context::default();
         let m = |kind: &str| MetaPreview { id: "a".into(), kind: kind.into(), name: "a".into(), ..Default::default() };
         let v: Video = serde_json::from_str(r#"{"id":"a:1:1","season":1,"episode":1}"#).unwrap();
@@ -4137,7 +4138,7 @@ mod tests {
             app.handle(&ctx, Msg::Streams(m(kind), episode, vec![], vec![], Autoplay::Off, nav));
             assert_eq!(app.show_streams, scrolls, "{kind}");
         }
-        // The Home banner's "Choose source" opens the movie; the reply must not undo the scroll it asked for.
+        // The Home banner's "Choose source" opens the movie; the reply must not undo what it asked for.
         let (_dir, mut app) = test_app();
         add_dead_addon(&mut app, false);
         app.build_rows(&ctx);
@@ -4146,7 +4147,7 @@ mod tests {
         assert!(app.loading().is_some(), "the movie is opening");
         let nav = app.nav;
         app.handle(&ctx, Msg::Streams(m("movie"), None, vec![], vec![], Autoplay::Off, nav));
-        assert!(app.show_streams);
+        assert!(app.choosing);
     }
 
     #[test]

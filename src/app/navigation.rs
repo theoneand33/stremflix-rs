@@ -269,6 +269,7 @@ impl App {
         }
         self.incoming_details = None;
         self.failed = None;
+        self.choosing = false;
         self.pending = None;
         self.opening = None;
         self.nav += 1;
@@ -346,7 +347,7 @@ impl App {
         self.tab = Tab::Home;
     }
 
-    /// Series load their episode list; anything else loads streams for its own id.
+    /// Series load their episode list; anything else loads streams for its own id. `autoplay`: Play was pressed.
     pub(crate) fn open_meta(&mut self, ctx: &egui::Context, meta: MetaPreview, autoplay: bool) {
         // Something will likely play next: have libmpv ready by then.
         self.rt.spawn_blocking(player::load_mpv);
@@ -358,6 +359,9 @@ impl App {
         let addons = self.addons_for("meta", &meta.kind, &meta.id);
         let nav = self.begin_nav();
         self.opening = Some((nav, meta.name.clone()));
+        if autoplay {
+            self.pending = Some((meta.id.clone(), OnEpisodes::Next(Start::Ask)));
+        }
         self.spawn(ctx, async move {
             match client.first_meta(&addons, &meta.kind, &meta.id, |m| !m.videos.is_empty()).await {
                 Ok(m) => Ok(Msg::Episodes(meta, m, nav)),
@@ -367,6 +371,45 @@ impl App {
                 }
             }
         });
+    }
+
+    /// The episode Play starts on the open series, with its progress: the one in progress, else the next unwatched.
+    pub(crate) fn next_up(&self) -> Option<(&Video, Option<&Progress>)> {
+        let (meta, ..) = self.selected.as_ref()?;
+        let key = |v: &Video| key::item(&meta.kind, &v.id);
+        // Compares ids without building a key per episode: this runs every frame.
+        let started = self.recent.iter().find_map(|p| {
+            let (_, id) = key::split(&p.key).filter(|(kind, _)| *kind == meta.kind)?;
+            Some((self.episodes.iter().find(|v| v.id == id)?, Some(p)))
+        });
+        started.or_else(|| Some((start_episode(&self.episodes, |v| self.watched_keys.contains(&key(v)))?, None)))
+    }
+
+    /// Play the open series: `resume`, else what is next up. One in progress goes on with its saved stream.
+    pub(crate) fn play_series(&mut self, ctx: &egui::Context, resume: Option<Progress>, start: Start) {
+        let Some(meta) = self.selected.as_ref().map(|(m, ..)| m.clone()) else { return };
+        let (episode, progress) = match resume {
+            Some(p) => (self.episodes.iter().find(|v| key::item(&meta.kind, &v.id) == p.key).cloned(), Some(p)),
+            None => self.next_up().map_or((None, None), |(v, p)| (Some(v.clone()), p.cloned())),
+        };
+        if start != Start::Choose
+            && let Some(p) = progress
+            && let Some(source) = self.resume_source(&p)
+        {
+            self.season = episode.as_ref().and_then(|v| v.season);
+            self.episode = episode;
+            return self.play(ctx, p.key, p.title, source, vec![]);
+        }
+        // An unstarted episode needs its own stream.
+        let Some(v) = episode else { return };
+        self.season = v.season;
+        let autoplay = match start {
+            Start::Top => Autoplay::Top(self.saved_binge(&meta)),
+            Start::Ask => Autoplay::Next(self.saved_binge(&meta), None),
+            Start::Choose => Autoplay::Off,
+        };
+        self.open_streams(ctx, meta, Some(v), autoplay);
+        self.choosing = start == Start::Choose;
     }
 
     /// Card play button: resume the title (or a series' episode in progress) with its last stream,
@@ -381,7 +424,7 @@ impl App {
         if meta.kind == "series" {
             let id = meta.id.clone();
             self.open_meta(ctx, meta, false);
-            self.pending = Some((id, OnEpisodes::Next));
+            self.pending = Some((id, OnEpisodes::Next(Start::Top)));
             return;
         }
         self.fetch_details(ctx, &meta);

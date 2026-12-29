@@ -302,13 +302,13 @@ impl App {
             return self.ui_search(ui);
         }
         let ctx = ui.ctx().clone();
-        let (mut want, mut open, mut play, mut quick, mut resume) = (Vec::new(), None, None, None, None);
+        let (mut want, mut open, mut quick, mut resume) = (Vec::new(), None, None, None);
         let mut remove: Option<String> = None;
         let mut cont = None;
         let mut over = None;
         let mut trailer = None;
         match self.featured() {
-            Some(meta) => self.ui_hero(ui, &meta, &mut want, &mut open, &mut play, &mut over, &mut trailer),
+            Some(meta) => self.ui_hero(ui, &meta, &mut want, &mut open, &mut over, &mut trailer),
             // History can fill Home even without a catalog.
             None if self.rows.is_empty() && (!self.recent.is_empty() || (!self.switches.hide_watched && !self.watched.is_empty()) || !self.new_episodes.is_empty()) => {}
             None if self.rows.is_empty() => {
@@ -384,10 +384,10 @@ impl App {
         let mut fresh_click: Option<(MetaPreview, String)> = None;
         let mut toggle: Option<(String, bool)> = None;
         let mut bulk: Option<(Vec<String>, bool)> = None;
-        let (mut save, mut auto, mut find) = (None, None, false);
+        let (mut stream, mut auto) = (None, None);
         let mut queue = None;
         // Movies show their streams; a series shows them once an episode is picked.
-        if let Some((_, streams, subs)) = &self.selected
+        if let Some((.., subs)) = &self.selected
             && let Some(key) = self.play_key()
             && (self.episodes.is_empty() || self.episode.is_some())
         {
@@ -405,47 +405,7 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", key.1, if subs.len() == 1 { tr("1 subtitle track").into() } else { trf!("{n} subtitle tracks", n = subs.len()) })).size(15.0).color(ui.visuals().weak_text_color())).truncate());
             });
             ui.add_space(8.0);
-            let file = self.episode.as_ref().and_then(|_| self.local_file(&key.0));
-            if let Some(path) = &file
-                && list_row(ui, 1, tr("Downloaded file").into(), path.clone(), 0.0).clicked()
-            {
-                play = Some((key.0.clone(), key.1.clone(), path.clone(), subs.clone()));
-            }
-            // Played from its file, the episode's streams were not asked for.
-            if streams.is_empty() && file.is_some() {
-                find = small_button(ui, tr("Show streams")).clicked();
-            } else if streams.is_empty() {
-                muted(ui, tr("No streams found."));
-            }
-            let mut previous = None;
-            for (i, index) in self.stream_picker.show(ui, streams).into_iter().enumerate() {
-                let s = &streams[index];
-                if previous.replace(&s.addon) != Some(&s.addon) && !s.addon.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(&s.addon).size(17.0).family(bold()).color(ui.visuals().weak_text_color()));
-                }
-                let request = download_request(s);
-                let r = stream_row(ui, i + 1, s, if request.is_some() { EPISODE_BUTTON.x + 12.0 } else { 0.0 });
-                if let Some((src, headers, hint)) = request {
-                    // Overlaid like the episode rows' "Mark watched".
-                    let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
-                    let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, tr("Download"))).inner;
-                    ui.advance_cursor_after_rect(r.rect);
-                    if dl.clicked() {
-                        let d = download_of(&key.0, key.1.clone(), self.selected.as_ref().map(|(m, ..)| m));
-                        save = Some((d, src, headers, hint, s.hints.binge_group.clone()));
-                        continue;
-                    }
-                }
-                if r.clicked() {
-                    match (s.source(), &s.external_url) {
-                        (Some(src), _) => play = Some((key.0.clone(), key.1.clone(), src, subs.clone())),
-                        // `external_url` is http(s) only (checked in `parse_streams`).
-                        (None, Some(u)) => ctx.open_url(egui::OpenUrl::new_tab(u)),
-                        (None, None) => {}
-                    }
-                }
-            }
+            stream = self.ui_streams(ui);
         }
         if let Some((meta, ..)) = &self.selected
             && !self.episodes.is_empty()
@@ -684,12 +644,8 @@ impl App {
         if let Some((m, keep)) = auto {
             self.set_auto(&ctx, &m, keep);
         }
-        if find && let Some((m, ..)) = self.selected.clone() {
-            self.open_streams(&ctx, m, self.episode.clone(), Autoplay::Off);
-        }
-        if let Some((d, src, headers, hint, group)) = save {
-            self.follow_download(&d, group);
-            self.download_stream(&ctx, d, src, headers, hint);
+        if let Some(act) = stream {
+            self.stream_act(&ctx, act);
         }
         if let Some((m, autoplay)) = open {
             self.open_meta(&ctx, m, autoplay);
@@ -702,9 +658,6 @@ impl App {
             let sid = m.id.clone();
             self.open_meta(&ctx, m, false);
             self.pending = Some((sid, OnEpisodes::Pick(id)));
-        }
-        if let Some((k, t, s, subs)) = play {
-            self.play(&ctx, k, t, s, subs);
         }
         if let Some(m) = quick {
             self.quick_play(&ctx, m);
@@ -767,7 +720,6 @@ impl App {
         meta: &MetaPreview,
         want: &mut Vec<String>,
         open: &mut Option<(MetaPreview, bool)>,
-        play: &mut Option<(String, String, String, Subs)>,
         over: &mut Option<Progress>,
         trailer: &mut Option<Stream>,
     ) {
@@ -820,7 +772,6 @@ impl App {
         let (strong, soft, weak) = (ui.visuals().strong_text_color(), ui.visuals().text_color(), ui.visuals().weak_text_color());
         let kind = title_kind(&meta.kind);
         let in_lib = self.saved.iter().any(|t| t.key == key::item(&meta.kind, &meta.id));
-        // Play: the only stream right away, else the title's streams; Choose source: always the streams.
         let (mut do_play, mut choose) = (false, false);
         let capped = |text: &str, font: egui::FontId, color, width, rows| {
             let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
@@ -833,7 +784,10 @@ impl App {
             ui.scope_builder(UiBuilder::new().max_rect(col).layout(Layout::bottom_up(Align::LEFT)), |ui| {
                 ui.allocate_ui_with_layout(vec2(col_w, 47.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
+                    let next = self.episode.as_ref().or_else(|| self.next_up().map(|(v, _)| v));
+                    // A narrow window has no room for the episode beside the other buttons.
+                    let label = next.filter(|_| col_w >= 640.0).and_then(|v| Some(trf!("Play S{season}E{episode}", season = v.season?, episode = v.episode?)));
+                    let (main, arrow) = split_button(ui, label.as_deref().unwrap_or(tr("Play")), tr("Choose source"));
                     (do_play, choose) = (main.clicked(), arrow.clicked());
                     let started = self.play_key().and_then(|(k, _)| self.db.progress(&k).ok().flatten()).filter(|p| p.position > 0.0);
                     if let Some(p) = started
@@ -935,19 +889,14 @@ impl App {
         }
         // Bottom-up content ends above the bottom fade. Keep the next row below the full banner.
         ui.advance_cursor_after_rect(rect);
-        if do_play {
-            match &self.selected {
-                Some((m, streams, subs)) if m == meta => match (self.episode.as_ref().and_then(|v| self.local_file(&title_key(m, Some(v)).0)).or_else(|| only_source(streams)), self.play_key()) {
-                    (Some(src), Some((k, t))) => *play = Some((k, t, src, subs.clone())),
-                    _ => self.show_streams = true,
-                },
-                _ => *open = Some((meta.clone(), true)),
-            }
-        }
-        if choose {
-            self.show_streams = true;
-            if !detail {
-                *open = Some((meta.clone(), false));
+        if do_play || choose {
+            let ctx = ui.ctx().clone();
+            if self.selected.as_ref().is_some_and(|(m, ..)| m == meta) {
+                self.press_play(&ctx, choose);
+            } else if choose {
+                self.poster_action(&ctx, meta.clone(), super::poster_menu::Action::Choose);
+            } else {
+                *open = Some((meta.clone(), true));
             }
         }
     }
