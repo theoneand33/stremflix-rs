@@ -137,7 +137,10 @@ impl App {
         // Errors are ignored: without a D-Bus session every call fails, and the failure was logged at startup.
         // shortcut: the position is sent only with these changes, so a seek leaves the OS's interpolated position stale until the next pause/play.
         let _ = match &shown {
-            None => mc.set_playback(souvlaki::MediaPlayback::Stopped),
+            None => {
+                let _ = mc.set_metadata(Default::default());
+                mc.set_playback(souvlaki::MediaPlayback::Stopped)
+            }
             Some((title, paused, dur)) => {
                 let duration = (*dur > 0).then(|| Duration::from_secs(*dur));
                 let _ = mc.set_metadata(souvlaki::MediaMetadata { title: Some(title), duration, ..Default::default() });

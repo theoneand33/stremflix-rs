@@ -196,10 +196,8 @@ impl App {
     }
 
     /// Stop the TV before the process, and with it the file server, goes away.
-    pub(crate) fn stop_casting_on_exit(&mut self) {
-        if let Some(tv) = self.cast.session.take() {
-            let _ = self.rt.block_on(async { tokio::time::timeout(ON_EXIT, tv.stop()).await });
-        }
+    pub(crate) fn stop_casting_on_exit(rt: &tokio::runtime::Runtime, tv: Session) {
+        let _ = rt.block_on(async { tokio::time::timeout(ON_EXIT, tv.stop()).await });
     }
 
     /// Give the open file to the TV once mpv knows what it is, and take over what the TV reports.
