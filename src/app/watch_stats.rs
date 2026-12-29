@@ -41,7 +41,7 @@ impl Clock {
         self.previous = None;
     }
 
-    pub(crate) fn observe(&mut self, now: Instant, state: &player::State, enabled: bool) {
+    pub(crate) fn observe(&mut self, now: Instant, state: &player::State, enabled: bool, on_tv: bool) {
         if !enabled || (state.paused && !state.eof) || state.buffering || state.seeking || !state.pos.is_finite() {
             self.discontinuity();
             return;
@@ -58,9 +58,15 @@ impl Clock {
         let Some((then, pos)) = previous else { return };
         let elapsed = now.duration_since(then);
         let advance = state.pos - pos;
-        // Discard stalls, backwards jumps and seeks completed between polls. Allow for
-        // whole-second TV positions. Only the monotonic clock contributes to the total.
-        if elapsed > Duration::from_secs(3) || advance <= 0.0 || advance > elapsed.as_secs_f64() * state.speed.max(1.0) + 1.0 {
+        // A TV report can round the extrapolated position back to a whole second.
+        // Accept that correction around normal playback. Explicit seeks reset the clock.
+        let seconds = elapsed.as_secs_f64();
+        let progressing = if on_tv {
+            advance != 0.0 && (advance - seconds).abs() <= 1.0
+        } else {
+            advance > 0.0 && advance <= seconds * state.speed.max(1.0) + 1.0
+        };
+        if elapsed > Duration::from_secs(3) || !progressing {
             return;
         }
         self.pending += elapsed;
@@ -150,10 +156,26 @@ mod tests {
             state.paused = mode == "pause";
             state.seeking = mode == "seek";
             state.buffering = mode == "buffer";
-            clock.observe(start + Duration::from_secs(sec), &state, mode != "off");
+            clock.observe(start + Duration::from_secs(sec), &state, mode != "off", false);
             clock.save(&db, &mut totals, &key).unwrap();
         }
         assert_eq!(Totals::load(&db).unwrap(), Totals { ms: 3000, movies: 0, episodes: 0 });
+    }
+
+    #[test]
+    fn tv_position_corrections_preserve_time_but_seeks_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let mut totals = Totals::default();
+        let mut clock = Clock::default();
+        let start = Instant::now();
+        // A correction, a repeated position and a backwards seek at half-second intervals.
+        for (i, pos) in [10.55, 11.05, 11.0, 11.5, 11.5, 12.5, 4.0, 4.5].into_iter().enumerate() {
+            let state = player::State { pos, dur: 100.0, ..Default::default() };
+            clock.observe(start + Duration::from_millis(i as u64 * 500), &state, true, true);
+        }
+        clock.save(&db, &mut totals, &key::item("movie", "tv")).unwrap();
+        assert_eq!(totals.ms, 3000);
     }
 
     #[test]
@@ -162,17 +184,17 @@ mod tests {
         let db = Db::open(&dir.path().join("test.db")).unwrap();
         let mut totals = Totals::default();
         for key in [key::item("movie", "a"), key::item("movie", "a"), key::item("series", "a:1:1"),
-                    key::item("series", "a:1:2"), key::file("film.mp4")] {
+                    key::item("series", "a:1:2"), key::file("film.mp4"), key::item("anime", "b")] {
             let mut clock = Clock::default();
             let start = Instant::now();
             for i in 0..=2 {
                 let state = player::State { pos: 89.75 + i as f64 * 0.25, dur: 100.0, ..Default::default() };
-                clock.observe(start + Duration::from_millis(i * 250), &state, true);
+                clock.observe(start + Duration::from_millis(i * 250), &state, true, false);
             }
             clock.save(&db, &mut totals, &key).unwrap();
             clock.save(&db, &mut totals, &key).unwrap();
         }
-        assert_eq!(totals, Totals { ms: 2500, movies: 1, episodes: 2 });
+        assert_eq!(totals, Totals { ms: 3000, movies: 1, episodes: 2 });
         assert_eq!(Totals::load(&db).unwrap(), totals);
         let export = db.export_json().unwrap();
         assert!(!export.contains(settings::WATCH_MS.key) && !export.contains(settings::COUNTED_TITLE.key));

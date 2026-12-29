@@ -89,7 +89,7 @@ Settings → Customize Home also controls watched and recently viewed titles. **
 
 ### Playing
 
-**Settings → Watch statistics** shows time spent watching and distinct movies and episodes watched. Tracking starts off for each profile. Turn it on to measure active playback in the built-in player, including casting. Pauses, buffering, seeks, trailers and earlier resume positions add no time. Playback must cross 90% to count a movie or episode. Replays add time, and local files and raw magnets contribute time only. Turning tracking off preserves the totals. They stay in the profile on this device, outside account sync and exports.
+**Settings → Watch statistics** shows time spent watching and distinct movies and episodes watched. Tracking starts off for each profile. Turn it on to measure active playback in the built-in player, including casting. Pauses, buffering, seeks, trailers and earlier resume positions add no time. Playback must cross 90% to count a movie or episode. The counts use the addon types `movie` and `series`, respectively. Other addon types (such as `anime`), local files and raw magnets contribute time only. Replays add time without increasing the counts. Turning tracking off preserves the totals. They stay in the profile on this device, outside account sync and exports.
 
 Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row, and the arrow beside it starts over from the beginning; so does the arrow beside Play on a started title's page.
 

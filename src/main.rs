@@ -3422,7 +3422,7 @@ mod tests {
         let now = Instant::now();
         for i in 0..=1 {
             let state = player::State { pos: 89.0 + i as f64, dur: 100.0, ..Default::default() };
-            clock.observe(now + Duration::from_secs(i), &state, app.switches.watch_stats);
+            clock.observe(now + Duration::from_secs(i), &state, app.switches.watch_stats, false);
         }
         clock.save(&app.db, &mut app.watch_totals, &key::item("movie", "a")).unwrap();
         let saved = app::watch_stats::Totals::load(&app.db).unwrap();

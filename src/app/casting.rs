@@ -283,7 +283,7 @@ mod tests {
         let start = Instant::now();
         for (sec, phase, pos) in [(0, Phase::Playing, 8.0), (2, Phase::Finished, 10.0), (3, Phase::Finished, 10.0)] {
             overlay(&mut st, &cast::Status { paused: phase == Phase::Finished, phase, pos, dur: 10.0, volume: None, muted: false });
-            clock.observe(start + Duration::from_secs(sec), &st, true);
+            clock.observe(start + Duration::from_secs(sec), &st, true, true);
         }
         clock.save(&db, &mut totals, &key).unwrap();
         assert_eq!(settings::WATCH_MS.get(&db).unwrap(), 2000);

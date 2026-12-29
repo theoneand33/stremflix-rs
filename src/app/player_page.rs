@@ -202,7 +202,7 @@ impl App {
         }
         let Some(p) = &mut self.player else { return };
         let st = &p.player.state;
-        p.watch_clock.observe(Instant::now(), st, self.switches.watch_stats && !p.key.starts_with(TRAILER));
+        p.watch_clock.observe(Instant::now(), st, self.switches.watch_stats && !p.key.starts_with(TRAILER), p.on_tv);
         let ended = at_end(st.pos, st.dur, st.paused, st.eof);
         if self.sleep.is_some_and(|s| s.due(ended)) {
             self.sleep = None;
