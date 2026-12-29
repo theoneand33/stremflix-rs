@@ -142,15 +142,13 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.set_min_height(32.0);
                         let field = ui.visuals().panel_fill;
-                        let r = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut picker.name)
-                                    .hint_text(tr("New folder"))
-                                    .char_limit(60)
-                                    .desired_width(ui.available_width() - 88.0)
-                                    .margin(egui::Margin::symmetric(10, 7))
-                                    .background_color(field),
-                            )
+                        let edit = egui::TextEdit::singleline(&mut picker.name)
+                            .hint_text(tr("New folder"))
+                            .char_limit(60)
+                            .desired_width(ui.available_width() - 88.0)
+                            .margin(egui::Margin::symmetric(10, 7))
+                            .background_color(field);
+                        let r = text_field(ui, edit)
                             .accessible_name(tr("New folder name"));
                         let named = !picker.name.trim().is_empty();
                         small_button_enabled(ui, tr("Create"), named).clicked() || (named && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -226,8 +224,7 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
-            let edit = ui
-                .add(egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("Folder name")).char_limit(60).desired_width(160.0))
+            let edit = text_field(ui, egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("Folder name")).char_limit(60).desired_width(160.0))
                 .accessible_name(tr("Folder name"));
             let named = !self.list_name.trim().is_empty();
             let selected = self.lib_select.as_ref().map_or(0, |s| self.saved.iter().filter(|t| s.contains(&t.key)).count());

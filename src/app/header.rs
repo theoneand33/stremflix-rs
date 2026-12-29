@@ -173,7 +173,7 @@ impl App {
                     ui.set_min_height(28.0);
                     ui.label(RichText::new(icons::MAGNIFYING_GLASS).family(phosphor()).size(18.0).color(weak));
                     let edit = egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search titles, people, genres…")).frame(egui::Frame::NONE).font(egui::FontId::proportional(16.0)).desired_width(ui.available_width() - 52.0);
-                    let r = ui.add(edit).accessible_name(tr("Search"));
+                    let r = text_field(ui, edit).accessible_name(tr("Search"));
                     // Checked before focus is taken back below, which would clear `lost_focus`.
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty() {
                         run = Some(self.search.clone());

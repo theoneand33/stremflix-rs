@@ -557,6 +557,99 @@ pub fn dropdown<'a, R>(
     egui::InnerResponse { response: r.response.accessible_name(name), ..r }
 }
 
+/// What the right-click menu of a text field remembers while it is open.
+#[derive(Clone, Copy, Default)]
+struct FieldMenu {
+    /// Where it opened; `None` while closed.
+    at: Option<egui::Pos2>,
+    /// The selection it acts on: egui drops the field's own on a right press, and when the menu takes the focus.
+    range: Option<egui::text::CCursorRange>,
+}
+
+/// Every `TextEdit` of the app goes through this or [`password_field`]: egui's has no right-click Cut, Copy and Paste.
+/// `edit` must keep its automatic id.
+pub fn text_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
+    field_with_menu(ui, edit, true)
+}
+
+/// A [`text_field`] with its text masked; the menu won't copy it.
+pub fn password_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
+    field_with_menu(ui, edit.password(true), false)
+}
+
+fn field_with_menu(ui: &mut egui::Ui, edit: egui::TextEdit, copyable: bool) -> egui::Response {
+    use egui::{PointerButton::Secondary, ViewportCommand, containers::menu, text_edit::TextEditState};
+    let ctx = ui.ctx().clone();
+    let selection = |id| TextEditState::load(&ctx, id).and_then(|s| s.cursor.char_range());
+    let select = |id, range| {
+        let mut state = TextEditState::load(&ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(range);
+        state.store(&ctx, id);
+    };
+    let id = ui.next_auto_id();
+    let before = selection(id).filter(|r| !r.is_empty());
+    let r = ui.add(edit);
+    debug_assert_eq!(r.id, id, "a text field keeps its automatic id");
+    let key = r.id.with("field_menu");
+    let mut field: FieldMenu = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+    let (pressed, held, released, pos) = ctx.input(|i| (i.pointer.button_pressed(Secondary), i.pointer.button_down(Secondary), i.pointer.button_released(Secondary), i.pointer.interact_pos()));
+    if pressed && r.contains_pointer() {
+        field.range = before.or_else(|| selection(r.id));
+    } else if r.has_focus() && !held && !released {
+        field.range = selection(r.id);
+    }
+    if r.is_pointer_button_down_on() && held || r.clicked_by(Secondary) {
+        select(r.id, field.range);
+    }
+    let asked = r.secondary_clicked();
+    if asked {
+        field.at = pos;
+    } else if ctx.read_response(egui::Popup::default_response_id(&r)).is_none() {
+        // The page or popup around the field went away with the menu open, and is back.
+        field.at = None;
+    }
+    // Taken here, or Escape would also close the dialog or popup around the field.
+    if field.at.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        field.at = None;
+        r.request_focus();
+    }
+    if let Some(at) = field.at {
+        let mut open = true;
+        let popup = egui::Popup::menu(&r).open_bool(&mut open).at_position(at);
+        let id = popup.get_id();
+        let layer = egui::LayerId::new(egui::PopupKind::Menu.order(), id);
+        if ui.layer_id().order == layer.order {
+            // The field is in a popup or dialog, and the click that opens the menu raises that one too.
+            ctx.set_sublayer(ui.layer_id(), layer);
+        }
+        popup.show(|ui| {
+            ui.spacing_mut().button_padding = vec2(12.0, 7.0);
+            ui.set_min_width(120.0);
+            let selected = copyable && field.range.is_some_and(|r| !r.is_empty());
+            for (label, enabled, command) in [(tr("Cut"), selected, ViewportCommand::RequestCut), (tr("Copy"), selected, ViewportCommand::RequestCopy), (tr("Paste"), true, ViewportCommand::RequestPaste)] {
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    // The command comes back as an event in the next frame, for the focused field.
+                    select(r.id, field.range);
+                    r.request_focus();
+                    ctx.send_viewport_cmd(command);
+                    ui.close(); // a press of Enter doesn't
+                    ctx.request_repaint();
+                }
+            }
+        });
+        // In a popup, count as its submenu, or a click here would close it as a click outside.
+        if menu::is_in_menu(ui) {
+            menu::MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+        }
+        // Another right click closes the menu where it was and opens it where it is.
+        if !open && !asked {
+            field.at = None;
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(key, field));
+    r
+}
+
 /// Labeled text field and its action button on one centered line.
 /// True when the button is pressed, or Enter in the field, with non-blank text (any text if `allow_blank`).
 /// `tip`: hover text of the button.
@@ -565,7 +658,7 @@ pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, a
         // The button's text, its padding and the gap before it.
         let button = ui.painter().layout_no_wrap(action.to_owned(), egui::FontId::new(14.0, bold()), Color32::WHITE).size().x + 40.0;
         let width = field_width(ui, button);
-        let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width)).labelled_by(l);
+        let r = text_field(ui, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width)).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let valid = allow_blank || !text.trim().is_empty();
         let b = ui.add_enabled_ui(valid, |ui| primary_button(ui, action)).inner;
@@ -1127,6 +1220,7 @@ pub fn qr_ui(ui: &mut egui::Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn selecting_a_tab_keeps_its_label_in_the_same_font() {
@@ -1143,6 +1237,137 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(fonts, vec![&egui::FontFamily::Proportional; 2]);
+    }
+
+    /// Runs a field at the top left through `events`, a frame each, answering clipboard commands like eframe with "PASTED"; what was asked for,
+    /// and where the last frame drew each text.
+    fn drive_field(ctx: &egui::Context, text: &mut String, secret: bool, frames: Vec<Vec<egui::Event>>) -> (Vec<egui::ViewportCommand>, HashMap<String, egui::Pos2>) {
+        let (mut asked, mut answers, mut drawn) = (vec![], vec![], HashMap::new());
+        for mut events in frames.into_iter().chain([vec![], vec![]]) {
+            events.append(&mut answers);
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let edit = egui::TextEdit::singleline(text).desired_width(300.0);
+                _ = if secret { password_field(ui, edit) } else { text_field(ui, edit) };
+            });
+            out.textures_delta.clear();
+            drawn = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+                _ => None,
+            }).collect();
+            for command in out.viewport_output.into_values().flat_map(|v| v.commands) {
+                answers.push(match command {
+                    egui::ViewportCommand::RequestCut => egui::Event::Cut,
+                    egui::ViewportCommand::RequestCopy => egui::Event::Copy,
+                    egui::ViewportCommand::RequestPaste => egui::Event::Paste("PASTED".into()),
+                    _ => continue,
+                });
+                asked.push(command);
+            }
+        }
+        (asked, drawn)
+    }
+
+    fn click(at: egui::Pos2, button: egui::PointerButton) -> Vec<Vec<egui::Event>> {
+        let press = |pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+        vec![vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]]
+    }
+
+    /// Selects all of a focused field, right-clicks it and picks `item`. `quick`: press and release fall in one frame.
+    fn pick(item: &str, text: &mut String, secret: bool, quick: bool) -> Vec<egui::ViewportCommand> {
+        use egui::PointerButton::{Primary, Secondary};
+        let ctx = egui::Context::default();
+        let at = pos2(20.0, 12.0);
+        let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        let mut frames = click(at, Primary);
+        frames.push(vec![all]);
+        let right = click(at, Secondary);
+        frames.extend(if quick { vec![right.concat()] } else { right });
+        let (_, menu) = drive_field(&ctx, text, secret, frames);
+        drive_field(&ctx, text, secret, click(menu[item], Primary)).0
+    }
+
+    #[test]
+    fn the_right_click_menu_acts_on_the_selection() {
+        use egui::ViewportCommand::{RequestCopy, RequestCut, RequestPaste};
+        for (item, command, left) in [("Cut", RequestCut, ""), ("Copy", RequestCopy, "some words"), ("Paste", RequestPaste, "PASTED")] {
+            for quick in [false, true] {
+                let mut text = "some words".to_string();
+                assert_eq!(pick(item, &mut text, false, quick), [command.clone()]);
+                assert_eq!(text, left);
+            }
+        }
+    }
+
+    #[test]
+    fn a_password_can_be_pasted_but_not_copied() {
+        for (item, asked, left) in [("Cut", 0, "secret"), ("Copy", 0, "secret"), ("Paste", 1, "PASTED")] {
+            let mut text = "secret".to_string();
+            assert_eq!(pick(item, &mut text, true, false).len(), asked);
+            assert_eq!(text, left);
+        }
+    }
+
+    #[test]
+    fn pasting_works_in_a_field_that_was_not_focused() {
+        use egui::PointerButton::{Primary, Secondary};
+        let (ctx, mut text) = (egui::Context::default(), String::new());
+        let (_, menu) = drive_field(&ctx, &mut text, false, click(pos2(20.0, 12.0), Secondary));
+        drive_field(&ctx, &mut text, false, click(menu["Paste"], Primary));
+        assert_eq!(text, "PASTED");
+    }
+
+    #[test]
+    fn a_menu_left_open_in_a_popup_does_not_come_back_with_it() {
+        use egui::PointerButton::{Primary, Secondary};
+        let (ctx, mut text, mut shown) = (egui::Context::default(), String::new(), HashMap::new());
+        let mut run = |events: Vec<egui::Event>, open: Option<bool>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let button = ui.button("Open");
+                let mut popup = egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                if let Some(open) = open {
+                    popup = popup.open_memory(egui::SetOpenCommand::Bool(open));
+                }
+                shown.remove("field");
+                popup.show(|ui| {
+                    shown.insert("field".to_string(), text_field(ui, egui::TextEdit::singleline(&mut text)).rect.center());
+                    ui.allocate_space(vec2(200.0, 150.0)); // the menu opens over the popup
+                });
+            });
+            out.textures_delta.clear();
+            shown.remove("Paste");
+            shown.extend(out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Paste" => Some(("Paste".to_string(), t.visual_bounding_rect().center())),
+                _ => None,
+            }));
+            let pasted = out.viewport_output.into_values().flat_map(|v| v.commands).any(|c| c == egui::ViewportCommand::RequestPaste);
+            (shown.clone(), pasted)
+        };
+        run(vec![], Some(true));
+        let field = run(vec![], None).0["field"];
+        for events in click(field, Secondary) {
+            run(events, None);
+        }
+        assert!(run(vec![], None).0.contains_key("Paste"));
+        run(vec![], Some(false));
+        run(vec![], None);
+        run(vec![], Some(true));
+        assert!(!run(vec![], None).0.contains_key("Paste"), "the menu closed with the popup");
+        // Twice: the second right click moves the menu.
+        for at in [field, field - vec2(40.0, 0.0)] {
+            // Press and release within one frame, which also raises the popup.
+            run(click(at, Secondary).concat(), None);
+        }
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        run(vec![escape], None);
+        let left = run(vec![], None).0;
+        assert!(!left.contains_key("Paste") && left.contains_key("field"), "Escape closes the menu only");
+        run(click(field, Secondary).concat(), None);
+        let at = run(vec![], None).0["Paste"];
+        let pasted = click(at, Primary).into_iter().filter(|e| run(e.clone(), None).1).count();
+        assert_eq!(pasted, 1);
+        assert!(run(vec![], None).0.contains_key("field"), "the popup stays open");
     }
 
     #[test]

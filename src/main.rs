@@ -705,7 +705,7 @@ fn data_dir() -> PathBuf {
 /// Password field for a child-safe PIN and its button; true when pressed (or Enter) with a PIN typed.
 fn pin_row(ui: &mut egui::Ui, pin: &mut String, action: &str) -> bool {
     field_row(ui, tr("Child-safe PIN"), |ui, l| {
-        let r = ui.add(egui::TextEdit::singleline(pin).password(true).desired_width(200.0)).labelled_by(l);
+        let r = password_field(ui, egui::TextEdit::singleline(pin).desired_width(200.0)).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         (small_button(ui, action).clicked() || enter) && !pin.is_empty()
     })

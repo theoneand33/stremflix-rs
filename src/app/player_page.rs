@@ -971,7 +971,7 @@ impl App {
                                     }
                                     if p.panel.sub_open {
                                         ui.add_space(4.0);
-                                        let r = ui.add(egui::TextEdit::singleline(&mut p.panel.sub_path).hint_text("/path/to/subtitles.srt").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).accessible_name(tr("Path of the subtitle file"));
+                                        let r = text_field(ui, egui::TextEdit::singleline(&mut p.panel.sub_path).hint_text("/path/to/subtitles.srt").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).accessible_name(tr("Path of the subtitle file"));
                                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                         caption(ui, tr("Or drop the file on the player"));
                                         if small_button(ui, tr("Load")).clicked() || enter {
@@ -985,7 +985,7 @@ impl App {
                                         search_req = s.open && s.results.is_empty() && !s.busy;
                                     }
                                     if s.open {
-                                        ui.add(egui::TextEdit::singleline(&mut s.filter).hint_text(tr("Filter by language or addon")).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).accessible_name(tr("Filter subtitles"));
+                                        text_field(ui, egui::TextEdit::singleline(&mut s.filter).hint_text(tr("Filter by language or addon")).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).accessible_name(tr("Filter subtitles"));
                                         let hits = filter_subs(&s.results, &s.filter);
                                         let note = if s.busy { tr("Searching...") } else if hits.is_empty() { tr("No subtitles found") } else { "" };
                                         if !note.is_empty() {
@@ -1037,7 +1037,7 @@ impl App {
                                 let (i, lang) = if kind == "audio" { (0, &settings::ALANG) } else { (1, &settings::SLANG) };
                                 menu_heading(ui, tr("Preferred languages"));
                                 let valid = valid_langs(&self.langs[i]);
-                                let r = ui.add(egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+                                let r = text_field(ui, egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
                                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, if kind == "audio" { tr("Preferred audio languages") } else { tr("Preferred subtitle languages") }));
                                 if let Some(v) = &valid
                                     && r.changed()
@@ -1061,7 +1061,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.set_min_height(32.0);
                                     let width = ui.available_width() - 80.0;
-                                    let r = ui.add(egui::TextEdit::singleline(&mut p.panel.jump).hint_text("1:23:45").desired_width(width).margin(vec2(8.0, 6.0))).accessible_name(tr("Jump to a time"));
+                                    let r = text_field(ui, egui::TextEdit::singleline(&mut p.panel.jump).hint_text("1:23:45").desired_width(width).margin(vec2(8.0, 6.0))).accessible_name(tr("Jump to a time"));
                                     if std::mem::take(&mut p.panel.focus_jump) {
                                         r.request_focus();
                                         // The panel may still be scrolled down from before.

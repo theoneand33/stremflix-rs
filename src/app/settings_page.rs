@@ -254,11 +254,11 @@ impl App {
         } else {
             let mut go = false;
             field_row(ui, tr("Email"), |ui, l| {
-                ui.add(egui::TextEdit::singleline(&mut self.login.0).desired_width(260.0)).labelled_by(l);
+                text_field(ui, egui::TextEdit::singleline(&mut self.login.0).desired_width(260.0)).labelled_by(l);
             });
             field_row(ui, tr("Password"), |ui, l| {
                 let width = field_width(ui, 100.0).min(260.0); // room for the button, or the spinner while it is busy
-                let r = ui.add(egui::TextEdit::singleline(&mut self.login.1).password(true).desired_width(width)).labelled_by(l);
+                let r = password_field(ui, egui::TextEdit::singleline(&mut self.login.1).desired_width(width)).labelled_by(l);
                 go = ui.add_enabled_ui(!self.account_busy, |ui| primary_button(ui, tr("Sign in"))).inner.clicked()
                     || !self.account_busy && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if self.account_busy {
@@ -326,7 +326,7 @@ impl App {
                 };
                 let width = field_width(ui, 160.0).min(280.0); // room for Save and Cancel
                 let field = egui::TextEdit::singleline(&mut edit.text).hint_text(default).desired_width(width);
-                let r = ui.add(field).accessible_name(tr("Row title"));
+                let r = text_field(ui, field).accessible_name(tr("Row title"));
                 if !std::mem::replace(&mut edit.focused, true) {
                     r.request_focus();
                 }
@@ -553,7 +553,7 @@ impl App {
         for (i, setting, label) in [(0, &settings::ALANG, tr("Audio")), (1, &settings::SLANG, tr("Subtitles"))] {
             field_row(ui, label, |ui, l| {
                 let width = field_width(ui, 0.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(width)).labelled_by(l);
+                let r = text_field(ui, egui::TextEdit::singleline(&mut self.langs[i]).hint_text("en,eng").desired_width(width)).labelled_by(l);
                 match valid_langs(&self.langs[i]) {
                     Some(v) if r.changed() => {
                         // As in the player: a subtitle language preference turns subtitles back on after a remembered "Off".
@@ -676,7 +676,7 @@ impl App {
     fn settings_network(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
         field_row(ui, "User-Agent", |ui, l| {
             let width = field_width(ui, 0.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.user_agent).hint_text("stremflix-rs").desired_width(width)).labelled_by(l);
+            let r = text_field(ui, egui::TextEdit::singleline(&mut self.user_agent).hint_text("stremflix-rs").desired_width(width)).labelled_by(l);
             match stremflix_rs::addon::valid_user_agent(&self.user_agent) {
                 Some(v) if r.changed() => {
                     stremflix_rs::addon::set_user_agent(&v);
@@ -694,13 +694,13 @@ impl App {
         let mut apply = false;
         if !self.proxy[0].is_empty() {
             field_row(ui, tr("Address"), |ui, l| {
-                ui.add(egui::TextEdit::singleline(&mut self.proxy[1]).hint_text("host:port").desired_width(260.0)).labelled_by(l);
+                text_field(ui, egui::TextEdit::singleline(&mut self.proxy[1]).hint_text("host:port").desired_width(260.0)).labelled_by(l);
             });
             field_row(ui, tr("Username"), |ui, l| {
-                ui.add(egui::TextEdit::singleline(&mut self.proxy[2]).hint_text("optional").desired_width(260.0)).labelled_by(l);
+                text_field(ui, egui::TextEdit::singleline(&mut self.proxy[2]).hint_text("optional").desired_width(260.0)).labelled_by(l);
             });
             field_row(ui, tr("Password"), |ui, l| {
-                ui.add(egui::TextEdit::singleline(&mut self.proxy[3]).password(true).desired_width(260.0)).labelled_by(l);
+                password_field(ui, egui::TextEdit::singleline(&mut self.proxy[3]).desired_width(260.0)).labelled_by(l);
             });
         }
         let [kind, addr, user, pass] = &self.proxy;
