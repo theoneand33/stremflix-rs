@@ -119,6 +119,28 @@ pub const SUB_SMART: Setting<bool> = flag("sub_smart", || false);
 /// Preferred audio / subtitle languages (mpv `alang` / `slang`), already validated.
 pub const ALANG: Setting<String> = text("alang");
 pub const SLANG: Setting<String> = text("slang");
+/// Only explicit choices, keyed by the parent title in this profile's database.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct SeriesPlayback {
+    pub audio: Option<TrackChoice>,
+    pub subtitles: Option<SubtitleChoice>,
+    pub speed: Option<f64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum SubtitleChoice {
+    Off,
+    Track(TrackChoice),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct TrackChoice {
+    pub lang: Option<String>,
+    pub title: Option<String>,
+    pub forced: bool,
+}
+
+pub const SERIES_PLAYBACK: Setting<SeriesPlayback> = Setting::new("series_playback", SeriesPlayback::default, |s| serde_json::from_str(s).ok(), |v| serde_json::to_string(v).unwrap_or_default());
 pub const DEFAULT_SPEED: Setting<f64> = Setting::new("default_speed", || 1.0, |s| s.parse().ok().filter(|v| SPEEDS.contains(v)), |v| v.to_string());
 pub const VOLUME: Setting<f64> = Setting::new("volume", || 100.0, |s| s.parse().ok().filter(|v| (0.0..=VOLUME_MAX).contains(v)), |v| v.to_string());
 pub const SEEK_STEP_RANGE: std::ops::RangeInclusive<u32> = 1..=600;
@@ -143,6 +165,7 @@ pub const BOOST: Setting<u32> = Setting::new("audio_boost", || 0, |s| s.parse().
 pub const SHADERS: Setting<Vec<String>> = keys("shaders");
 pub const AUTOPLAY_NEXT: Setting<bool> = flag("autoplay_next", || true);
 /// Opt-in switches, read together as [`Switches`].
+pub const REMEMBER_SERIES: Setting<bool> = flag("remember_series", || false);
 pub const AUTO_SKIP: Setting<bool> = flag("auto_skip", || false);
 pub const STILL_WATCHING: Setting<bool> = flag("still_watching", || false);
 pub const TIME_LEFT: Setting<bool> = flag("time_left", || false);
@@ -273,6 +296,7 @@ pub fn subs_off(db: &Db) -> Result<bool> {
 /// Playback and browsing options that start off.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Switches {
+    pub remember_series: bool,
     /// Skip intros and recaps without the button.
     pub auto_skip: bool,
     /// Ask after several episodes played by themselves.
@@ -298,6 +322,7 @@ pub struct Switches {
 
 pub fn switches(db: &Db) -> Result<Switches> {
     Ok(Switches {
+        remember_series: REMEMBER_SERIES.get(db)?,
         auto_skip: AUTO_SKIP.get(db)?,
         still_watching: STILL_WATCHING.get(db)?,
         time_left: TIME_LEFT.get(db)?,
@@ -445,10 +470,10 @@ mod tests {
     fn switches_are_off_until_turned_on() {
         let (_d, db) = db();
         assert_eq!(switches(&db).unwrap(), Switches::default());
-        for s in [&AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS, &REWIND_RESUME, &EARLY_CURSOR, &CINEMA, &HIDE_WATCHED, &VIEWED, &POSTER_MENU, &LIBRARY_PROGRESS, &BOOKMARKS, &DUAL_SUBS, &STORAGE, &DISCORD] {
+        for s in [&REMEMBER_SERIES, &AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS, &REWIND_RESUME, &EARLY_CURSOR, &CINEMA, &HIDE_WATCHED, &VIEWED, &POSTER_MENU, &LIBRARY_PROGRESS, &BOOKMARKS, &DUAL_SUBS, &STORAGE, &DISCORD] {
             s.set(&db, &true).unwrap();
         }
-        assert_eq!(switches(&db).unwrap(), Switches { auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true, rewind_resume: true, early_cursor: true, cinema: true, hide_watched: true, viewed: true, poster_menu: true, library_progress: true, bookmarks: true, dual_subs: true, storage: true, discord: true });
+        assert_eq!(switches(&db).unwrap(), Switches { remember_series: true, auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true, rewind_resume: true, early_cursor: true, cinema: true, hide_watched: true, viewed: true, poster_menu: true, library_progress: true, bookmarks: true, dual_subs: true, storage: true, discord: true });
     }
 
     #[test]

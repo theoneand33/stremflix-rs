@@ -21,6 +21,7 @@ pub(crate) mod library_page;
 pub(crate) mod motion;
 pub(crate) mod navigation;
 pub(crate) mod playback;
+pub(crate) mod series_playback;
 pub(crate) mod player_page;
 pub(crate) mod player_window;
 pub(crate) mod posters;

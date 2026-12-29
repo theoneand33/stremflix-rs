@@ -4,6 +4,12 @@ use crate::*;
 use stremflix_rs::play_queue::What;
 
 impl Playing {
+    fn add_sub(&mut self, source: &str, lang: &str) -> anyhow::Result<()> {
+        self.player.add_sub(source, lang)?;
+        self.choices.expect_subtitle(source);
+        Ok(())
+    }
+
     /// Spans the Skip button is for: from the addon, chapter names, then TheIntroDB.
     fn skip_spans(&self) -> impl Iterator<Item = Skip> {
         let st = &self.player.state;
@@ -15,7 +21,7 @@ impl Playing {
         let file = ctx.input(|i| i.raw.dropped_files.iter().find(|f| player::is_subtitle(f.path())).map(|f| f.path().to_string_lossy().into_owned()));
         match file {
             Some(_) if casting => anyhow::bail!(tr("stop casting to add subtitles")),
-            Some(f) => self.player.add_sub(&f, ""),
+            Some(f) => self.add_sub(&f, ""),
             None => Ok(()),
         }
     }
@@ -151,6 +157,18 @@ impl App {
             }
             self.stop_player();
             return;
+        }
+        if let Err(e) = p.choices.observe_subtitle(&self.db, &p.player.state.tracks) {
+            report(&mut self.error, format!("saving the subtitle choice: {e:#}"));
+        }
+        if p.choices.pending() && p.player.ready() {
+            for (prop, id) in ["aid", "sid"].into_iter().zip(p.choices.take_tracks(&p.player.state.tracks)) {
+                if let Some(id) = id
+                    && let Err(e) = p.player.command(&["set", prop, &id.to_string()])
+                {
+                    report(&mut self.error, format!("restoring series tracks: {e:#}"));
+                }
+            }
         }
         // Only now: a stream that fails to open leaves its item queued.
         if p.from_queue && p.player.ready() {
@@ -877,16 +895,16 @@ impl App {
                                 menu_heading(ui, tr("Track"));
                                 let tracks: Vec<_> = st.tracks.iter().filter(|t| t.kind == kind).collect();
                                 let off = !tracks.iter().any(|t| t.selected);
-                                let entries: Vec<_> = (kind == "sub").then_some((None, tr("Off"), None, off)).into_iter().chain(tracks.iter().filter(|t| !t.secondary).map(|t| (Some(t.id), t.label.as_str(), t.lang.as_deref(), t.selected))).collect();
+                                let entries: Vec<_> = (kind == "sub").then_some((None, tr("Off"), off)).into_iter().chain(tracks.iter().filter(|t| !t.secondary).map(|t| (Some(*t), t.label.as_str(), t.selected))).collect();
                                 if entries.is_empty() {
                                     caption(ui, tr("No tracks"));
                                 }
                                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                                    for (id, label, lang, sel) in entries {
+                                    for (track, label, sel) in entries {
                                         if menu_row(ui, label, sel).clicked() {
-                                            let v = id.map_or("no".to_string(), |i| i.to_string());
+                                            let v = track.map_or("no".to_string(), |t| t.id.to_string());
                                             cmd(&["set", prop, &v]);
-                                            if let Err(e) = remember_track(&self.db, &mut self.langs, kind, id.is_none(), lang) {
+                                            if let Err(e) = p.choices.save_track(&self.db, &mut self.langs, kind, track) {
                                                 report(&mut self.error, format!("saving the track choice: {e:#}"));
                                             }
                                         }
@@ -1072,10 +1090,8 @@ impl App {
                                     for sp in SPEEDS {
                                         if pill(ui, &format!("{sp}x"), (st.speed - sp).abs() < 0.01, egui::Role::RadioButton).clicked() {
                                             cmd(&["set", "speed", &sp.to_string()]);
-                                            // Also the starting speed of the next video, like the Default speed setting.
-                                            self.default_speed = sp;
-                                            if let Err(e) = settings::DEFAULT_SPEED.set(&self.db, &sp) {
-                                                report(&mut self.error, format!("saving default_speed: {e:#}"));
+                                            if let Err(e) = p.choices.save_speed(&self.db, &mut self.default_speed, sp) {
+                                                report(&mut self.error, format!("saving playback speed: {e:#}"));
                                             }
                                         }
                                     }
@@ -1326,7 +1342,7 @@ impl App {
         }
         if let Some(typed) = load_sub {
             match subtitle_path(&typed) {
-                Ok(path) => match p.player.add_sub(&path, "") {
+                Ok(path) => match p.add_sub(&path, "") {
                     Ok(()) => (p.panel.sub_open, p.panel.sub_path) = (false, String::new()),
                     Err(e) => report(&mut self.error, e),
                 },
@@ -1384,7 +1400,7 @@ impl App {
                     let res = async { download::save_subtitle(&dir, &title, &f.lang, &client.subtitle_file(&f.url).await?).await }.await;
                     Ok(Msg::SubSaved(res.map_err(|e| format!("{e:#}"))))
                 });
-            } else if let Err(e) = p.player.add_sub(&f.url, &f.lang) {
+            } else if let Err(e) = p.add_sub(&f.url, &f.lang) {
                 report(&mut self.error, e);
             }
         }

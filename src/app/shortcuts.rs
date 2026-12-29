@@ -95,9 +95,7 @@ impl App {
             Quick::Speed(dir) => {
                 let speed = next_speed(st.speed, dir);
                 flash = Some(format!("{speed}x"));
-                // Kept for the next video, like the panel's choice.
-                self.default_speed = speed;
-                p.player.command(&["set", "speed", &speed.to_string()]).and_then(|()| settings::DEFAULT_SPEED.set(&self.db, &speed))
+                p.player.command(&["set", "speed", &speed.to_string()]).and_then(|()| p.choices.save_speed(&self.db, &mut self.default_speed, speed))
             }
             Quick::SubDelay(tenths) => {
                 p.delays = player::Delays { sub: p.delays.sub + f64::from(tenths) * 0.1, ..p.delays }.clamped();
@@ -110,9 +108,9 @@ impl App {
                     Ok(())
                 }
                 Some(t) => {
-                    let (id, label, lang) = (t.map_or("no".into(), |t| t.id.to_string()), t.map_or(tr("Off"), |t| t.label.as_str()), t.and_then(|t| t.lang.as_deref()));
+                    let (id, label) = (t.map_or("no".into(), |t| t.id.to_string()), t.map_or(tr("Off"), |t| t.label.as_str()));
                     flash = Some(if kind == "sub" { trf!("Subtitles: {track}", track = label) } else { trf!("Audio: {track}", track = label) });
-                    p.player.command(&["set", if kind == "sub" { "sid" } else { "aid" }, &id]).and_then(|()| remember_track(&self.db, &mut self.langs, kind, t.is_none(), lang))
+                    p.player.command(&["set", if kind == "sub" { "sid" } else { "aid" }, &id]).and_then(|()| p.choices.save_track(&self.db, &mut self.langs, kind, t))
                 }
             },
         };
