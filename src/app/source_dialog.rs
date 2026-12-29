@@ -158,7 +158,10 @@ impl App {
         ctx.request_repaint();
         match act {
             Act::Close => {}
-            Act::Addons => self.go_tab(Tab::Addons),
+            Act::Addons => {
+                self.store.open = true;
+                self.go_tab(Tab::Addons);
+            }
             Act::Retry => self.look_up(ctx, Autoplay::Only),
             Act::Stream(act) => {
                 let find = matches!(act, StreamAct::Find);
@@ -321,7 +324,7 @@ mod tests {
         let seen = settled(&mut app, &ctx);
         assert!(seen.contains_key("Nothing to play yet") && !seen.contains_key("Retry"), "no addon to ask again: {seen:?}");
         click(&mut app, &ctx, "Get addons");
-        assert!(app.tab == Tab::Addons && !app.choosing);
+        assert!(app.tab == Tab::Addons && app.store.open && !app.choosing);
     }
 
     #[test]
