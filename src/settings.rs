@@ -97,6 +97,9 @@ pub const LIBRARY_PROGRESS: Setting<bool> = flag("library_progress", || false);
 pub const BOOKMARKS: Setting<bool> = flag("bookmarks", || false);
 pub const DUAL_SUBS: Setting<bool> = flag("dual_subs", || false);
 pub const STORAGE: Setting<bool> = flag("storage", || false);
+pub const WATCH_STATS: Setting<bool> = flag("watch_stats", || false);
+pub const WATCH_MS: Setting<u64> = number!("watch_ms", u64, 0);
+pub const COUNTED_TITLE: Setting<bool> = flag("counted_title", || false);
 pub const DISCORD: Setting<bool> = flag("discord", || false);
 pub const QUALITY: Setting<String> = text("preferred_quality");
 pub const DISCORD_ID: Setting<String> = text("discord_id");
@@ -317,6 +320,7 @@ pub struct Switches {
     pub bookmarks: bool,
     pub dual_subs: bool,
     pub storage: bool,
+    pub watch_stats: bool,
     pub discord: bool,
 }
 
@@ -338,6 +342,7 @@ pub fn switches(db: &Db) -> Result<Switches> {
         bookmarks: BOOKMARKS.get(db)?,
         dual_subs: DUAL_SUBS.get(db)?,
         storage: STORAGE.get(db)?,
+        watch_stats: WATCH_STATS.get(db)?,
         discord: DISCORD.get(db)?,
     })
 }
@@ -470,10 +475,10 @@ mod tests {
     fn switches_are_off_until_turned_on() {
         let (_d, db) = db();
         assert_eq!(switches(&db).unwrap(), Switches::default());
-        for s in [&REMEMBER_SERIES, &AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS, &REWIND_RESUME, &EARLY_CURSOR, &CINEMA, &HIDE_WATCHED, &VIEWED, &POSTER_MENU, &LIBRARY_PROGRESS, &BOOKMARKS, &DUAL_SUBS, &STORAGE, &DISCORD] {
+        for s in [&REMEMBER_SERIES, &AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS, &REWIND_RESUME, &EARLY_CURSOR, &CINEMA, &HIDE_WATCHED, &VIEWED, &POSTER_MENU, &LIBRARY_PROGRESS, &BOOKMARKS, &DUAL_SUBS, &STORAGE, &WATCH_STATS, &DISCORD] {
             s.set(&db, &true).unwrap();
         }
-        assert_eq!(switches(&db).unwrap(), Switches { remember_series: true, auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true, rewind_resume: true, early_cursor: true, cinema: true, hide_watched: true, viewed: true, poster_menu: true, library_progress: true, bookmarks: true, dual_subs: true, storage: true, discord: true });
+        assert_eq!(switches(&db).unwrap(), Switches { remember_series: true, auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true, rewind_resume: true, early_cursor: true, cinema: true, hide_watched: true, viewed: true, poster_menu: true, library_progress: true, bookmarks: true, dual_subs: true, storage: true, watch_stats: true, discord: true });
     }
 
     #[test]

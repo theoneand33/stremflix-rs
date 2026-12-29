@@ -107,6 +107,7 @@ impl App {
             match section {
                 Section::Appearance => self.settings_appearance(ui, &mut save),
                 Section::Profile => self.settings_profile(ui),
+                Section::Statistics => self.settings_statistics(ui),
                 Section::Home => self.settings_home(ui, &mut save),
                 Section::Player => self.settings_player(ui, &mut save),
                 Section::Shortcuts => self.settings_shortcuts(ui),
@@ -810,13 +811,14 @@ impl App {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Section {
-    Appearance, Profile, Home, Player, Shortcuts, Subtitles, Languages, Torrents, Downloads, Network, Data,
+    Appearance, Profile, Statistics, Home, Player, Shortcuts, Subtitles, Languages, Torrents, Downloads, Network, Data,
 }
 
 impl Section {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Appearance,
         Self::Profile,
+        Self::Statistics,
         Self::Home,
         Self::Player,
         Self::Shortcuts,
@@ -832,6 +834,7 @@ impl Section {
         match self {
             Self::Appearance => tr("Appearance"),
             Self::Profile => tr("Profile"),
+            Self::Statistics => tr("Watch statistics"),
             Self::Home => tr("Customize Home"),
             Self::Player => tr("Player"),
             Self::Shortcuts => tr("Keyboard shortcuts"),
@@ -848,6 +851,7 @@ impl Section {
         match self {
             Self::Appearance => "\u{e6c8}",
             Self::Profile => "\u{e4c4}",
+            Self::Statistics => "\u{e150}",
             Self::Home => "\u{e2c2}",
             Self::Player => icons::PLAY,
             Self::Shortcuts => "\u{e2d8}",

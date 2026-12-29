@@ -304,6 +304,7 @@ struct PanelState {
 }
 
 struct Playing {
+    watch_clock: app::watch_stats::Clock,
     choices: PlaybackChoices,
     player: Player,
     delays: player::Delays,
@@ -407,6 +408,7 @@ struct App {
     /// Settings > Player: the font name being typed.
     font_entry: String,
     switches: settings::Switches,
+    watch_totals: app::watch_stats::Totals,
     quality: String,
     unwatched_only: bool,
     storage: app::storage::Storage,
@@ -751,6 +753,7 @@ impl App {
         let sub_style = settings::SUB_STYLE.get(&db)?;
         let sub_font = settings::SUB_FONT.get(&db)?;
         let switches = settings::switches(&db)?;
+        let watch_totals = app::watch_stats::Totals::load(&db)?;
         let quality = settings::QUALITY.get(&db)?;
         let discord_id = settings::DISCORD_ID.get(&db)?;
         let pins = settings::PINS.get(&db)?;
@@ -820,6 +823,7 @@ impl App {
             font_entry: sub_font.clone(),
             sub_font,
             switches,
+            watch_totals,
             quality,
             unwatched_only: false,
             storage: Default::default(),
@@ -1647,7 +1651,7 @@ impl App {
                         let from_queue = self.play_queue.contains(&key);
                         let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
                         let flash = (!attempt.failed.is_empty()).then(|| (tr("Playing another stream").into(), ctx.input(|i| i.time) + 4.0));
-                        let p = Playing { player, choices, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + CONTROLS_SECONDS, control_focus: None, menu: None, scrub: None, undo_seek: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, hold_key: HeldKey::default(), after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { watch_clock: Default::default(), player, choices, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + CONTROLS_SECONDS, control_focus: None, menu: None, scrub: None, undo_seek: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, hold_key: HeldKey::default(), after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {
@@ -1710,9 +1714,13 @@ impl App {
 
     fn save_progress(&mut self) {
         // Trailers never enter Continue Watching or the watched list.
-        if let Some(p) = self.player.as_ref().filter(|p| !p.key.starts_with(TRAILER)) {
+        if let Some(p) = self.player.as_mut().filter(|p| !p.key.starts_with(TRAILER)) {
+            if let Err(e) = p.watch_clock.save(&self.db, &mut self.watch_totals, &p.key) {
+                report(&mut self.error, format!("saving watch statistics: {e:#}"));
+            }
             let prog = Progress { key: p.key.clone(), title: p.title.clone(), source: p.source.clone(), position: p.pos, duration: p.dur, poster: p.poster.clone() };
-            self.record_progress(prog, p.next.clone());
+            let next = p.next.clone();
+            self.record_progress(prog, next);
         }
     }
 
@@ -1727,7 +1735,7 @@ impl App {
 
     /// Past 90% the title counts as watched and loses its resume point; before that its position is saved.
     fn record_progress(&mut self, p: Progress, next: Option<(String, Progress)>) {
-        if p.duration > 0.0 && p.position >= p.duration * 0.9 {
+        if watched_at(p.position, p.duration) {
             // Also for a rewatch of a watched title, so its resume point leaves Continue Watching.
             if !self.watched_keys.contains(&p.key) || self.recent.iter().any(|r| r.key == p.key) {
                 if let Some((series, next)) = next.filter(|(_, n)| !self.watched_keys.contains(&n.key)) {
@@ -2907,12 +2915,12 @@ mod tests {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
         install_fonts(&ctx);
-        for name in ["Customize Home", "Hide watched titles on Home and Discover", "Show recently viewed titles",
+        for name in ["Watch statistics", "Track watch statistics", "Customize Home", "Hide watched titles on Home and Discover", "Show recently viewed titles",
                      "Player", "Rewind 5 seconds when resuming", "Hide cursor after 1 second", "Cinema mode", "Pause when minimized"] {
             click_on(&mut app, &ctx, App::ui_settings, name);
         }
         let saved = settings::switches(&app.db).unwrap();
-        assert!(saved.hide_watched && saved.viewed && saved.rewind_resume && saved.early_cursor && saved.cinema);
+        assert!(saved.watch_stats && saved.hide_watched && saved.viewed && saved.rewind_resume && saved.early_cursor && saved.cinema);
         assert!(settings::PAUSE_ON_MINIMIZE.get(&app.db).unwrap());
     }
 
@@ -3401,6 +3409,36 @@ mod tests {
         while app.transition.is_some() {
             app.complete_phase(ctx);
         }
+    }
+
+    #[test]
+    fn watch_statistics_follow_the_active_profile() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        click_on(&mut app, &ctx, App::ui_settings, "Watch statistics");
+        click_on(&mut app, &ctx, App::ui_settings, "Track watch statistics");
+        let mut clock = app::watch_stats::Clock::default();
+        let now = Instant::now();
+        for i in 0..=1 {
+            let state = player::State { pos: 89.0 + i as f64, dur: 100.0, ..Default::default() };
+            clock.observe(now + Duration::from_secs(i), &state, app.switches.watch_stats);
+        }
+        clock.save(&app.db, &mut app.watch_totals, &key::item("movie", "a")).unwrap();
+        let saved = app::watch_stats::Totals::load(&app.db).unwrap();
+        assert_ne!(saved, Default::default());
+        app.request_profile(&ctx, "Other".into());
+        finish_switch(&mut app, &ctx);
+        assert!(!app.switches.watch_stats);
+        assert_eq!(app.watch_totals, Default::default());
+        app.request_profile(&ctx, String::new());
+        finish_switch(&mut app, &ctx);
+        assert!(app.switches.watch_stats);
+        assert_eq!(app.watch_totals, saved);
+        click_on(&mut app, &ctx, App::ui_settings, "Watch statistics");
+        click_on(&mut app, &ctx, App::ui_settings, "Track watch statistics");
+        assert!(!settings::WATCH_STATS.get(&app.db).unwrap());
+        assert_eq!(app::watch_stats::Totals::load(&app.db).unwrap(), saved);
     }
 
     #[test]
@@ -4149,7 +4187,7 @@ mod tests {
         check(&mut app, "addons", App::ui_addons, width);
         // Exercise both the compact navigation and the minimum sidebar width.
         for (section, control) in [
-            ("Appearance", "UI scale"), ("Profile", "Email"), ("Customize Home", "Cancel"),
+            ("Appearance", "UI scale"), ("Profile", "Email"), ("Watch statistics", "Track watch statistics"), ("Customize Home", "Cancel"),
             ("Player", "External player"), ("Keyboard shortcuts", "Reset all"), ("Subtitles", "Subtitle size"), ("Languages", "Audio"),
             ("Torrents", "Cache size"), ("Downloads", "Delete watched episodes"), ("Network", "Address"), ("Data", "Import file"),
         ] {
