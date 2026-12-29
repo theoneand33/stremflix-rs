@@ -141,7 +141,9 @@ impl App {
         let backdrop = Color32::from_black_alpha((170.0 * t) as u8);
         let act = if open {
             let card = egui::Modal::new(id).area(area).frame(egui::Frame::NONE).backdrop_color(backdrop).show(ctx, |ui| self.source_card(ui, t));
-            let close = card.should_close().then_some(Act::Close);
+            // The mouse's Back button too: the page leaves it to the pop-up.
+            let back = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1));
+            let close = (card.should_close() || back).then_some(Act::Close);
             card.inner.or(close)
         } else {
             // On its way out it is only a picture: the page under it takes clicks at once.
@@ -215,7 +217,8 @@ impl App {
             return act;
         }
         let max = (screen.y * 0.85 - 130.0).max(160.0);
-        egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
+        // Own offset per title and episode.
+        egui::ScrollArea::vertical().id_salt(&key).max_height(max).auto_shrink([false, true]).show(ui, |ui| {
             // As tall as the whole list, so filtering it doesn't move the filters from under the pointer.
             ui.set_min_height((48.0 + 88.0 * count as f32).min(max));
             self.ui_streams(ui)
@@ -284,6 +287,11 @@ mod tests {
         assert!(!app.show_streams, "the page stays where it is");
         click(&mut app, &ctx, "Close");
         assert!(!settled(&mut app, &ctx).contains_key("Choose a source"));
+        click(&mut app, &ctx, "Play");
+        settled(&mut app, &ctx);
+        frame(&mut app, &ctx, vec![egui::Event::PointerButton { pos: pos2(1.0, 1.0), button: egui::PointerButton::Extra1, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        assert!(!app.choosing, "the mouse's Back button closes it");
+        frame(&mut app, &ctx, vec![egui::Event::PointerButton { pos: pos2(1.0, 1.0), button: egui::PointerButton::Extra1, pressed: false, modifiers: egui::Modifiers::NONE }]);
         click(&mut app, &ctx, "Choose source");
         // The covered page lists the same streams, so look only at the pop-up.
         let pop_up = |app: &mut App, events| page_frame(&ctx, events, |ui| app.ui_source_dialog(&ui.ctx().clone()));
