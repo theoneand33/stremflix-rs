@@ -49,6 +49,10 @@ impl App {
     pub(crate) fn complete_phase(&mut self, ctx: &egui::Context) {
         match self.transition.take().unwrap() {
             Transition::Loading(worker) => {
+                // Finished work, such as a download or an addon install, is saved to the profile it belongs to.
+                while let Ok(msg) = self.rx.try_recv() {
+                    self.handle(ctx, msg);
+                }
                 let result = worker.join().map_err(|_| anyhow::anyhow!("profile loader stopped"))
                     .and_then(|loaded| loaded)
                     .and_then(|make| self.replace_profile(make()));
