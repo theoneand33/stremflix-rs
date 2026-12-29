@@ -1,6 +1,6 @@
 //! Navigation, membership picker and poster covers for saved-title folders.
 use crate::*;
-use super::library_page::{LibraryDrag, released_on};
+use super::library_page::{Dragged, LibraryDrag, above_drag, released_on};
 
 #[derive(Default)]
 pub(crate) struct FolderPicker {
@@ -9,7 +9,7 @@ pub(crate) struct FolderPicker {
 }
 
 /// Walk upward iteratively so the path has no depth limit.
-fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut ancestor: impl FnMut(&egui::Response, Option<i64>)) -> Option<i64> {
+fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut ancestor: impl FnMut(&egui::Response, Option<i64>, &str)) -> Option<i64> {
     let mut path = Vec::new();
     let mut at = current;
     while let Some(folder) = folders.iter().find(|f| Some(f.id) == at) {
@@ -21,7 +21,7 @@ fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut an
         let mut crumb = |ui: &mut egui::Ui, id, name: &str| {
             let r = ui.selectable_label(current == id, name);
             if current != id {
-                ancestor(&r, id);
+                ancestor(&r, id, name);
             }
             if r.clicked() {
                 next = id;
@@ -204,11 +204,14 @@ impl App {
     pub(crate) fn folder_controls(&mut self, ui: &mut egui::Ui) {
         let mut moved = None;
         let painter = ui.painter().clone();
-        let next = breadcrumbs(ui, &self.lists, self.lib_list, |r, parent| {
+        let next = breadcrumbs(ui, &self.lists, self.lib_list, |r, parent, name| {
             let drag = egui::DragAndDrop::payload::<LibraryDrag>(&r.ctx);
-            if let Some(LibraryDrag::Folder(id)) = drag.as_deref() {
+            if let Some(Dragged::Folder(id)) = drag.as_deref().map(|d| &d.item) {
                 if r.contains_pointer() {
-                    painter.rect_stroke(r.rect, 6, (2.0, accent(&r.ctx)), egui::StrokeKind::Inside);
+                    // The card in hand covers the crumb, so its name is painted again above.
+                    let painter = above_drag(&painter, r.id);
+                    painter.rect(r.rect, 6, egui::Color32::BLACK, (2.0, accent(&r.ctx)), egui::StrokeKind::Inside);
+                    painter.text(r.rect.center(), egui::Align2::CENTER_CENTER, name, egui::TextStyle::Button.resolve(&r.ctx.global_style()), egui::Color32::WHITE);
                 }
                 if released_on(r) {
                     moved = Some((*id, parent));
@@ -269,37 +272,42 @@ impl App {
     pub(crate) fn folder_card(&self, ui: &mut egui::Ui, folder: &List, size: egui::Vec2, want: &mut Vec<String>) -> (egui::Response, egui::Rect) {
         let (r, rect) = card(ui, size, &folder.name);
         if ui.is_rect_visible(r.rect) {
-            let posters: Vec<_> =
-                self.saved.iter().filter(|t| folder.keys.contains(&t.key) && t.poster.is_some()).take(4).filter_map(|t| self.card_image(&t.poster, want)).collect();
-            if posters.is_empty() {
-                card_text(ui, rect, &folder.name);
-            } else {
-                ui.painter().rect_filled(rect, 12, RAISED);
-            }
-            let area = rect.shrink(5.0);
-            for (i, &texture) in posters.iter().enumerate() {
-                let mut tile = area;
-                if posters.len() > 1 {
-                    if i % 2 == 0 {
-                        tile.max.x = area.center().x - 1.5;
-                    } else {
-                        tile.min.x = area.center().x + 1.5;
-                    }
-                    if i + 2 < posters.len() {
-                        tile.max.y = area.center().y - 1.5;
-                    }
-                    if i >= 2 {
-                        tile.min.y = area.center().y + 1.5;
-                    }
-                }
-                egui::Image::from_texture(texture).uv(cover_uv(tile, texture.size)).corner_radius(8).paint_at(ui, tile);
-            }
-            card_edge(ui, rect);
-            card_badge(ui, rect, if folder.grouped { tr("Group") } else { tr("Folder") });
+            self.paint_folder(ui, rect, folder, want);
             let folders = self.lists.iter().filter(|f| f.parent == Some(folder.id)).count();
             let titles = folder.keys.len();
             card_caption(ui, &r, &folder.name, &trf!("Folders {folders} · Titles {titles}", folders, titles));
         }
         (r.on_hover_text(&folder.name), rect)
+    }
+
+    /// Up to four posters from the folder in `rect`, or its name if there are none.
+    pub(super) fn paint_folder(&self, ui: &egui::Ui, rect: egui::Rect, folder: &List, want: &mut Vec<String>) {
+        let posters: Vec<_> =
+            self.saved.iter().filter(|t| folder.keys.contains(&t.key) && t.poster.is_some()).take(4).filter_map(|t| self.card_image(&t.poster, want)).collect();
+        if posters.is_empty() {
+            card_text(ui, rect, &folder.name);
+        } else {
+            ui.painter().rect_filled(rect, 12, RAISED);
+        }
+        let area = rect.shrink(5.0);
+        for (i, &texture) in posters.iter().enumerate() {
+            let mut tile = area;
+            if posters.len() > 1 {
+                if i % 2 == 0 {
+                    tile.max.x = area.center().x - 1.5;
+                } else {
+                    tile.min.x = area.center().x + 1.5;
+                }
+                if i + 2 < posters.len() {
+                    tile.max.y = area.center().y - 1.5;
+                }
+                if i >= 2 {
+                    tile.min.y = area.center().y + 1.5;
+                }
+            }
+            egui::Image::from_texture(texture).uv(cover_uv(tile, texture.size)).corner_radius(8).paint_at(ui, tile);
+        }
+        card_edge(ui, rect);
+        card_badge(ui, rect, if folder.grouped { tr("Group") } else { tr("Folder") });
     }
 }

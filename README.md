@@ -75,7 +75,7 @@ Saved titles shows folders first, followed by posters. Existing lists become top
 
 Drag a folder onto another folder to move it there with all its titles and subfolders. Drop it on a breadcrumb to move it up, or on **All saved** to return it to the top level. A matching folder name at the destination blocks the move.
 
-Drag a saved title onto another title to create **New folder** in the current view, or onto a folder to add it there. Dragging a selected title carries the whole selection, including hidden titles. Dropping onto another selected title does nothing. Titles keep their existing folder memberships. Press **Esc** to cancel a drag.
+Drag a saved title onto another title to create **New folder** in the current view, or onto a folder to add it there. Dragging a selected title carries the whole selection, including hidden titles. Dropping onto another selected title does nothing. Titles keep their existing folder memberships. The card you drag follows the pointer at half size, with a count when it carries several titles. Press **Esc** to cancel a drag.
 
 Choose **Select** to pick titles, or **Select all** for every title shown. Changing filters keeps hidden selections and shows their count. Enter a name and choose **New folder from selection** to copy those titles into a folder. **Merge into group** collapses two or more selected titles behind a single card in the current view. Deleting the group reveals them again.
 

@@ -817,7 +817,7 @@ pub fn vignette(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     painter.add(mesh);
 }
 
-fn shadow(painter: &egui::Painter, rect: egui::Rect, radius: u8) {
+pub fn shadow(painter: &egui::Painter, rect: egui::Rect, radius: u8) {
     let shadow = egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(85) };
     painter.add(shadow.as_shape(rect, radius));
 }

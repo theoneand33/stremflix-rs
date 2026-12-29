@@ -700,10 +700,13 @@ impl App {
     /// Poster image in `rect`, or the title on a gray card until it loads.
     pub(crate) fn paint_poster(&self, ui: &egui::Ui, r: &egui::Response, rect: egui::Rect, poster: &Option<String>, name: &str, want: &mut Vec<String>) {
         // Only fetch posters of cards that are on screen.
-        let mut lazy = Vec::new();
-        let img = if ui.is_rect_visible(r.rect) { self.card_image(poster, &mut lazy) } else { None };
-        want.extend(lazy);
-        match img {
+        if ui.is_rect_visible(r.rect) {
+            self.paint_poster_art(ui, rect, poster, name, want);
+        }
+    }
+
+    pub(super) fn paint_poster_art(&self, ui: &egui::Ui, rect: egui::Rect, poster: &Option<String>, name: &str, want: &mut Vec<String>) {
+        match self.card_image(poster, want) {
             Some(t) => egui::Image::from_texture(t).alt_text(name).corner_radius(12).paint_at(ui, rect),
             None => card_text(ui, rect, name),
         }
