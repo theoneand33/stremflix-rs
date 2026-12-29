@@ -150,6 +150,7 @@ impl App {
                         near_end |= i + columns >= items.len() && ui.is_rect_visible(r.rect);
                         self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
                         meta_caption(ui, &r, rect, m);
+                        self.poster_menu(ui, &r, rect, m);
                         if card_play(ui, &r, rect, &m.name) {
                             quick = Some(m.clone());
                         }

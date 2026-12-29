@@ -49,7 +49,7 @@ pub async fn save_subtitle(dir: &Path, title: &str, lang: &str, data: &[u8]) -> 
 }
 
 /// Where a download is written until it completes.
-fn part(path: &Path) -> PathBuf {
+pub fn part(path: &Path) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(".part");
     p.into()

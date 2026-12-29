@@ -190,6 +190,7 @@ pub struct Track {
     pub label: String,
     pub lang: Option<String>,
     pub selected: bool,
+    pub secondary: bool,
     /// Only translates what the audio leaves foreign (signs, other languages).
     pub forced: bool,
     /// URL or path of its own file, when it isn't part of the video's.
@@ -619,7 +620,7 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
                 (Some(x), None) | (None, Some(x)) => x.to_owned(),
                 (None, None) => trf!("Track {id}", id),
             };
-            Some(Track { id, kind, label, lang: lang.map(str::to_owned), selected: t["selected"].as_bool().unwrap_or(false), forced: t["forced"].as_bool().unwrap_or(false), external: t["external-filename"].as_str().map(str::to_owned) })
+            Some(Track { id, kind, label, lang: lang.map(str::to_owned), selected: t["selected"].as_bool().unwrap_or(false) && t["main-selection"] != 1, secondary: t["main-selection"] == 1, forced: t["forced"].as_bool().unwrap_or(false), external: t["external-filename"].as_str().map(str::to_owned) })
         })
         .collect()
 }
@@ -1459,6 +1460,13 @@ mod tests {
         assert!(parse_audio_devices("junk").is_empty());
         assert!(device_gone("alsa/usb", &got));
         assert!(!device_gone("alsa/hdmi", &got) && !device_gone("", &got) && !device_gone("alsa/usb", &[]));
+    }
+
+    #[test]
+    fn secondary_subtitles_do_not_replace_the_primary_selection() {
+        let tracks = parse_tracks(r#"[{"id":1,"type":"sub","selected":true,"main-selection":1},{"id":2,"type":"sub","selected":true,"main-selection":0}]"#);
+        assert!(tracks[0].secondary);
+        assert_eq!(selected(&tracks, "sub").unwrap().id, 2);
     }
 
     #[test]

@@ -48,6 +48,13 @@ impl Sleep {
     }
 }
 
+/// Keep addon order among ties and when the preferred resolution is absent.
+pub(crate) fn prefer_quality(streams: &mut [Stream], quality: &str) {
+    if let Some(wanted) = quality.strip_suffix('p').and_then(|q| q.parse::<u64>().ok()) {
+        streams.sort_by_cached_key(|s| super::stream_picker::resolution(s) != Some(wanted));
+    }
+}
+
 /// What to play when streams arrive: nothing, the only stream, or the top one; with a binge group, its stream first.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Autoplay {
@@ -194,6 +201,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_is_optional_and_keeps_ties_in_addon_order() {
+        let mut streams = ["720p", "Movie.4K", "2160P", "12160p"].map(|name| Stream { name: Some(name.into()), ..Default::default() });
+        prefer_quality(&mut streams, "");
+        assert_eq!(streams[0].name.as_deref(), Some("720p"));
+        prefer_quality(&mut streams, "2160p");
+        assert_eq!(streams.map(|s| s.name.unwrap()), ["Movie.4K", "2160P", "720p", "12160p"]);
+    }
 
     #[test]
     fn binge_source_matches_group() {

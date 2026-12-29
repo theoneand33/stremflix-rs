@@ -79,6 +79,7 @@ const SEED_TIMES: [(&str, u64); 4] = [(mark("Off"), 0), (mark("1 hour"), 3600), 
 
 /// What to do once a series' episodes arrive.
 enum OnEpisodes {
+    Mark(bool),
     /// Show this video's streams (Continue Watching card, episode link).
     Pick(String),
     /// Resume this saved episode with its stream (Continue Watching play button).
@@ -88,6 +89,8 @@ enum OnEpisodes {
 }
 
 enum Msg {
+    PosterAction(MetaPreview, app::poster_menu::Action),
+    Storage(app::storage::Usage),
     Error(String),
     /// No addon listed series `id`'s episodes: why, and the navigation it was for.
     NoEpisodes(String, String, u64),
@@ -287,6 +290,7 @@ struct PanelState {
     help: bool,
     /// Time typed to jump to, and whether its field takes the focus in the next frame.
     jump: String,
+    bookmarks: app::bookmarks::Bookmarks,
     focus_jump: bool,
     /// The field for a subtitle file is open, and the path in it.
     sub_open: bool,
@@ -401,6 +405,12 @@ struct App {
     /// Settings > Player: the font name being typed.
     font_entry: String,
     switches: settings::Switches,
+    quality: String,
+    unwatched_only: bool,
+    storage: app::storage::Storage,
+    discord_id: String,
+    discord_input: String,
+    presence: app::presence::Presence,
     pins: Vec<MetaPreview>,
     viewed_titles: Vec<MetaPreview>,
     series_keys: HashMap<String, Vec<String>>,
@@ -734,6 +744,12 @@ impl App {
             sub_font: settings::SUB_FONT.get(&db)?,
             font_entry: settings::SUB_FONT.get(&db)?,
             switches: settings::switches(&db)?,
+            quality: settings::QUALITY.get(&db)?,
+            unwatched_only: false,
+            storage: Default::default(),
+            discord_id: settings::DISCORD_ID.get(&db)?,
+            discord_input: settings::DISCORD_ID.get(&db)?,
+            presence: Default::default(),
             pins: settings::PINS.get(&db)?,
             viewed_titles: settings::VIEWED_TITLES.get(&db)?,
             series_keys: settings::SERIES_KEYS.all(&db)?.into_iter().collect(),
@@ -961,6 +977,8 @@ impl App {
 
     fn handle(&mut self, ctx: &egui::Context, msg: Msg) {
         match msg {
+            Msg::PosterAction(m, action) => self.poster_action(ctx, m, action),
+            Msg::Storage(usage) => self.storage = app::storage::Storage::Ready(usage),
             Msg::Error(e) => report(&mut self.error, e),
             Msg::NextFailed(key, e) => {
                 if self.awaits(&key) {
@@ -1114,6 +1132,8 @@ impl App {
                     self.episodes.clear();
                     self.scroll_top = true;
                 }
+                let mut streams = streams;
+                prefer_quality(&mut streams, &self.quality);
                 let (src, sleep) = match &autoplay {
                     Autoplay::Off => (None, None),
                     Autoplay::Only => (only_source(&streams), None),
@@ -1195,6 +1215,10 @@ impl App {
                 let Some((_, show)) = self.pending.take().filter(|(id, _)| *id == meta.id) else { return };
                 let pick = matches!(show, OnEpisodes::Pick(_));
                 let v = match show {
+                    OnEpisodes::Mark(on) => {
+                        let keys: Vec<_> = self.episodes.iter().map(key).collect();
+                        return self.set_watched_many(&keys, on);
+                    }
                     OnEpisodes::Pick(id) => self.episodes.iter().find(|v| v.id == id),
                     show => {
                         // Resume the chosen entry, else the series' episode in progress, with its stream; else start the next one.
@@ -1794,6 +1818,7 @@ impl App {
             }
         }
         self.poll_player(ctx);
+        self.presence.update(&self.rt, self.switches.discord, &self.discord_id, self.player.as_ref().map(|p| p.player.state.paused));
         if self.player.is_some() && self.video.is_none() && let Some(gl) = &self.gl {
             match VideoSurface::new(gl, frame) {
                 Ok(v) => self.video = Some(v),
@@ -2401,7 +2426,7 @@ mod tests {
     }
 
     /// One 800x4000 frame (all of Settings fits) of `page` with `events`; the center of each labelled control.
-    fn page_frame(ctx: &egui::Context, events: Vec<egui::Event>, page: impl FnMut(&mut egui::Ui)) -> HashMap<String, egui::Pos2> {
+    pub(crate) fn page_frame(ctx: &egui::Context, events: Vec<egui::Event>, page: impl FnMut(&mut egui::Ui)) -> HashMap<String, egui::Pos2> {
         ctx.enable_accesskit();
         let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 4000.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, page);
@@ -2455,6 +2480,44 @@ mod tests {
         assert!(app.featured().is_none());
         app.set_watched("series:one", false);
         assert!(app.visible_title(&series));
+    }
+
+    #[test]
+    fn marking_an_uncached_series_waits_for_its_episode_list() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        app.switches.poster_menu = true;
+        let m = MetaPreview { kind: "series".into(), id: "s".into(), name: "Show".into(), ..Default::default() };
+        app.poster_action(&ctx, m.clone(), app::poster_menu::Action::Watched(true));
+        assert!(app.watched_keys.is_empty());
+        let details = stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"s","type":"series","name":"Show","videos":[{"id":"one"},{"id":"two"}]}}"#).unwrap();
+        app.handle(&ctx, Msg::Episodes(m, details, app.nav));
+        assert_eq!(app.remaining("series:s"), Some((0, 2)));
+    }
+
+    #[test]
+    fn poster_actions_and_library_progress_use_the_same_episode_marks() {
+        use app::poster_menu::Action;
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let m = MetaPreview { kind: "series".into(), id: "s".into(), name: "Show".into(), ..Default::default() };
+        let folder = app.db.create_list("Weekend").unwrap();
+        app.poster_action(&ctx, m.clone(), Action::Folder(folder, true));
+        assert!(app.lists[0].keys.contains("series:s"));
+        assert_eq!(app.saved.len(), 1);
+        app.switches.library_progress = true;
+        app.remember_episodes(&m, &serde_json::from_str::<Vec<Video>>(r#"[{"id":"one"},{"id":"two"}]"#).unwrap());
+        assert_eq!(app.remaining("series:s"), Some((2, 2)));
+        app.poster_action(&ctx, m.clone(), Action::Watched(true));
+        assert!(!app.unwatched(&m));
+        app.set_watched("series:two", false);
+        assert_eq!(app.remaining("series:s"), Some((1, 2)));
+        assert!(app.unwatched(&m));
+        settings::QUALITY.set(&app.db, &"1080p".into()).unwrap();
+        drop(app);
+        let app = App::new(dir.path().into(), vec![]).unwrap();
+        assert_eq!(app.quality, "1080p");
+        assert_eq!(app.remaining("series:s"), Some((1, 2)));
     }
 
     #[test]
@@ -3183,8 +3246,16 @@ mod tests {
         app.handle(&ctx, Msg::PickFile(request("movie:a", "magnet:x", app.nav), vec![(0, "a.mkv".into(), 1)]));
         app.handle(&ctx, Msg::NextFailed("series:other".into(), "boom".into()));
         let nav = app.nav;
-        app.play_next_from(&ctx, second.clone(), vec![one.clone()], vec![], None, None);
+        app.quality = "1080p".into();
+        let variant = |name: &str| Stream {
+            url: Some(format!("https://x.example/{name}")),
+            name: Some(name.into()),
+            hints: stremflix_rs::addon::BehaviorHints { binge_group: Some("group".into()), ..Default::default() },
+            ..Default::default()
+        };
+        app.play_next_from(&ctx, second.clone(), vec![variant("720p"), variant("1080p")], vec![], Some("group".into()), None);
         let r = played(&mut app).expect("the next episode is asked for");
+        assert_eq!(r.source, "https://x.example/1080p");
         assert_eq!((r.key.as_str(), app.nav), ("series:s:1:2", nav), "the browsed page stays");
         app.begin_nav();
         assert!(app.wanted(&r), "browsing on doesn't drop it");

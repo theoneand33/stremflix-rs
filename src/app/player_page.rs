@@ -21,6 +21,18 @@ impl Playing {
     }
 }
 
+fn secondary_tracks(ui: &mut egui::Ui, tracks: &[&player::Track], mut cmd: impl FnMut(&[&str])) {
+    menu_heading(ui, tr("Second subtitle track"));
+    if menu_row(ui, tr("Off"), !tracks.iter().any(|t| t.secondary)).clicked() {
+        cmd(&["set", "secondary-sid", "no"]);
+    }
+    for t in tracks.iter().filter(|t| !t.selected) {
+        if menu_row(ui, &t.label, t.secondary).clicked() {
+            cmd(&["set", "secondary-sid", &t.id.to_string()]);
+        }
+    }
+}
+
 const FRAME_BACK: &[&str] = &["frame-back-step"];
 const FRAME_FORWARD: &[&str] = &["frame-step"];
 
@@ -334,12 +346,13 @@ impl App {
 
     /// Streams of the episode the player goes on to while the user browses elsewhere: play one like `Autoplay::Next`
     /// does, or open the episode's page when the user must choose.
-    pub(crate) fn play_next_from(&mut self, ctx: &egui::Context, mut o: Origin, streams: Vec<Stream>, subs: Subs, binge: Option<String>, sleep: Option<Sleep>) {
+    pub(crate) fn play_next_from(&mut self, ctx: &egui::Context, mut o: Origin, mut streams: Vec<Stream>, subs: Subs, binge: Option<String>, sleep: Option<Sleep>) {
         let (key, title) = o.key();
         // Something else was played, or the player's window closed, meanwhile.
         if !self.awaits(&key) {
             return;
         }
+        prefer_quality(&mut streams, &self.quality);
         if let Some(source) = next_source(&streams, binge.as_deref()) {
             o.stream = streams.iter().find(|s| s.source().as_ref() == Some(&source)).cloned();
             o.found = Some(Arc::new((streams, subs.clone())));
@@ -864,7 +877,7 @@ impl App {
                                 menu_heading(ui, tr("Track"));
                                 let tracks: Vec<_> = st.tracks.iter().filter(|t| t.kind == kind).collect();
                                 let off = !tracks.iter().any(|t| t.selected);
-                                let entries: Vec<_> = (kind == "sub").then_some((None, tr("Off"), None, off)).into_iter().chain(tracks.iter().map(|t| (Some(t.id), t.label.as_str(), t.lang.as_deref(), t.selected))).collect();
+                                let entries: Vec<_> = (kind == "sub").then_some((None, tr("Off"), None, off)).into_iter().chain(tracks.iter().filter(|t| !t.secondary).map(|t| (Some(t.id), t.label.as_str(), t.lang.as_deref(), t.selected))).collect();
                                 if entries.is_empty() {
                                     caption(ui, tr("No tracks"));
                                 }
@@ -879,6 +892,9 @@ impl App {
                                         }
                                     }
                                 });
+                                if kind == "sub" && self.switches.dual_subs {
+                                    secondary_tracks(ui, &tracks, &mut cmd);
+                                }
                                 if kind == "sub" && p.player.subs_hidden() {
                                     caption(ui, tr("Hidden: the audio is in this language. Pick the track again to show it."));
                                 }
@@ -1043,6 +1059,13 @@ impl App {
                                 }
                                 if let Some(t) = playback_actions(ui, &p.title, p.undo_seek, tv.is_none(), &mut cmd) {
                                     seek = Some((t, false));
+                                }
+                                if self.switches.bookmarks {
+                                    match p.panel.bookmarks.show(ui, &self.db, &p.key, st.pos) {
+                                        Ok(Some(at)) => seek = Some((at, false)),
+                                        Ok(None) => {}
+                                        Err(e) => report(&mut self.error, e),
+                                    }
                                 }
                                 menu_heading(ui, tr("Speed"));
                                 chip_row(ui, |ui| {
@@ -1435,6 +1458,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn second_subtitle_controls_only_change_the_secondary_track() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut tracks = player::parse_tracks(r#"[{"id":1,"type":"sub","title":"Primary","selected":true},{"id":2,"type":"sub","title":"French"},{"id":3,"type":"sub","title":"German"}]"#);
+        let mut commands = Vec::new();
+        for (label, current) in [("French", None), ("German", Some(2)), ("Off", Some(3))] {
+            for t in &mut tracks {
+                t.secondary = Some(t.id) == current;
+            }
+            let rows: Vec<_> = tracks.iter().collect();
+            let mut frame = |events| crate::tests::page_frame(&ctx, events, |ui| secondary_tracks(ui, &rows, |args| commands.push(args.join(" "))));
+            let seen = frame(vec![]);
+            assert!(!seen.contains_key("Primary"));
+            let pos = seen[label];
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+            }
+        }
+        assert_eq!(commands, ["set secondary-sid 2", "set secondary-sid 3", "set secondary-sid no"]);
+    }
 
     #[test]
     fn playback_buttons_restore_the_seek_copy_the_episode_and_step_locally() {
