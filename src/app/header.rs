@@ -106,6 +106,7 @@ impl App {
         island(ui.painter(), nav);
         let pill_slot = ui.painter().add(egui::Shape::Noop);
         let mut sel_rect = None;
+        let mut clicked = None;
         ui.scope_builder(UiBuilder::new().max_rect(nav.shrink(5.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (tab, name) in tabs {
@@ -116,10 +117,14 @@ impl App {
                     sel_rect = Some((r.id, r.rect));
                 }
                 if r.clicked() {
-                    self.go_tab(tab);
+                    clicked = Some(tab);
                 }
             }
         });
+        // After the loop, so every tab in this frame agrees on which one is current.
+        if let Some(tab) = clicked {
+            self.go_tab(tab);
+        }
         if let Some((id, target)) = sel_rect {
             let rect = self.pill_rect(&ctx, id, target);
             ui.painter().set(pill_slot, nav_pill(&ctx, rect));
