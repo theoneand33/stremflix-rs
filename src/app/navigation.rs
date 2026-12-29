@@ -394,6 +394,7 @@ impl App {
             DeepLink::Addon(url) => {
                 // Invalidate in-flight play/streams/episodes replies so they can't act over the Addons tab.
                 self.begin_nav();
+                self.store.open = false;
                 (self.tab, self.addon_url) = (Tab::Addons, url.into());
             }
             DeepLink::Detail { kind, id, video } => {

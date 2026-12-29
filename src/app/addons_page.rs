@@ -1,11 +1,25 @@
 //! The Addons tab: install, order, configure, update and browse addons.
 
 use crate::*;
+use super::addon_card::{addon_frame, addon_heading, remove_button};
 
 impl App {
     pub(crate) fn ui_addons(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
         browse_heading(ui, tr("Addons"));
+        ui.horizontal(|ui| {
+            for (store, title) in [(false, tr("Installed")), (true, tr("Store"))] {
+                if pill(ui, title, self.store.open == store, egui::Role::Tab).clicked() {
+                    self.store.open = store;
+                    self.confirm_uninstall = None;
+                }
+            }
+        });
+        ui.add_space(14.0);
+        if self.store.open {
+            self.ui_addon_store(ui);
+            return;
+        }
+        let ctx = ui.ctx().clone();
         muted(ui, tr("Import your addons, library and progress from Stremio on this device."));
         if form_row(ui, tr("Stremio data"), &mut self.import_path, tr("Auto-detect local Stremio"), tr("Import from Stremio"), Some(tr("Import addons, library, watched titles and progress")), true) {
             let path = Some(PathBuf::from(self.import_path.trim())).filter(|p| !p.as_os_str().is_empty());
@@ -21,11 +35,7 @@ impl App {
             if let Some(stremflix_rs::addon::DeepLink::Addon(u)) = stremflix_rs::addon::parse_deep_link(&self.addon_url) {
                 self.addon_url = u.into();
             }
-            let (client, url) = (self.client.clone(), self.addon_url.trim().to_string());
-            self.spawn(&ctx, async move {
-                let m = client.fetch_manifest(&url).await?;
-                Ok(Msg::Installed(url, m, None))
-            });
+            self.install_addon(&ctx, self.addon_url.trim().to_string());
         }
         if ui.add_enabled_ui(!self.checking_updates && !self.addons.is_empty(), |ui| small_button(ui, if self.checking_updates { tr("Checking…") } else { tr("Check for updates") })).inner.clicked() {
             self.checking_updates = true;
@@ -44,7 +54,7 @@ impl App {
                 Ok(Msg::UpdateCheck(out))
             });
         }
-        row_title(ui, tr("Installed addons"));
+        ui.add_space(16.0);
         let mut update = None;
         let mut remove = None;
         let mut configure = None;
@@ -72,85 +82,77 @@ impl App {
         let n = self.addons.len();
         let urls: Vec<String> = self.addons.iter().map(|(u, _)| u.clone()).collect();
         let view = arrange_rows(&urls, self.addon_orders.get(&self.addon_order_kind).map_or(&[][..], |o| o));
+        let mut want = Vec::new();
         for (pos, &i) in view.iter().enumerate() {
             let (url, m) = &self.addons[i];
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-                // Order is priority: streams and catalogs of higher addons come first.
-                if ui.add_enabled_ui(pos > 0, |ui| small_button(ui, tr("Up"))).inner.on_hover_text(tr("Higher priority")).clicked() {
-                    swap = Some(pos - 1);
-                }
-                if ui.add_enabled_ui(pos + 1 < n, |ui| small_button(ui, tr("Down"))).inner.on_hover_text(tr("Lower priority")).clicked() {
-                    swap = Some(pos);
-                }
-                // Fixed-width name cell, so the actions line up whatever the names' lengths.
-                // A narrow window shortens it, then wraps the actions.
-                let cell = (ui.available_width() - 200.0).clamp(120.0, 280.0);
-                ui.allocate_ui_with_layout(vec2(cell, 32.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_min_width(cell);
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(&m.name, 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), ui.visuals().strong_text_color()));
-                    job.append(&m.version, 8.0, egui::TextFormat::simple(egui::FontId::proportional(13.0), ui.visuals().weak_text_color()));
-                    ui.add(egui::Label::new(job).truncate()).on_hover_text(url);
-                });
-                let open = self.addon_details.as_ref() == Some(url);
-                if small_button(ui, if open { tr("Hide details") } else { tr("Details") }).clicked() {
-                    details = Some((!open).then(|| url.clone()));
-                }
-                if m.behavior_hints.configurable {
-                    // The second press puts the pasted-URL row away.
-                    let open = self.configuring.as_ref().is_some_and(|(u, _)| u == url);
-                    if small_button(ui, if open { tr("Cancel configure") } else { tr("Configure") }).clicked() {
-                        configure = Some((!open).then(|| url.clone()));
+            ui.add_space(8.0);
+            let texture = self.addon_texture(ui, m, &mut want);
+            ui.push_id(url, |ui| addon_frame(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                addon_heading(ui, m, url, texture);
+                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
+                    // Order is priority: streams and catalogs of higher addons come first.
+                    if ui.add_enabled_ui(pos > 0, |ui| small_button(ui, tr("Up"))).inner.on_hover_text(tr("Higher priority")).clicked() {
+                        swap = Some(pos - 1);
                     }
-                }
-                // Asked first, like deleting a download: a configured URL can't be recovered once removed.
-                if self.confirm_uninstall.as_ref() == Some(url) {
-                    field_label(ui, tr("Uninstall?"));
-                    if small_button(ui, tr("Yes")).clicked() {
+                    if ui.add_enabled_ui(pos + 1 < n, |ui| small_button(ui, tr("Down"))).inner.on_hover_text(tr("Lower priority")).clicked() {
+                        swap = Some(pos);
+                    }
+                    let open = self.addon_details.as_ref() == Some(url);
+                    if small_button(ui, if open { tr("Hide details") } else { tr("Details") }).clicked() {
+                        details = Some((!open).then(|| url.clone()));
+                    }
+                    if m.behavior_hints.configurable {
+                        // The second press puts the pasted-URL row away.
+                        let open = self.configuring.as_ref().is_some_and(|(u, _)| u == url);
+                        if small_button(ui, if open { tr("Cancel configure") } else { tr("Configure") }).clicked() {
+                            configure = Some((!open).then(|| url.clone()));
+                        }
+                    }
+                    if remove_button(ui, url, &mut self.confirm_uninstall) {
                         remove = Some(url.clone());
                     }
-                    if small_button(ui, tr("No")).clicked() {
-                        self.confirm_uninstall = None;
+                });
+                match self.addon_updates.iter().find(|(u, _)| u == url).map(|(_, r)| r) {
+                    Some(Ok(new)) if !same_addon(m, new) => {
+                        muted(ui, tr("Addon id changed; not offered"));
                     }
-                } else if small_button(ui, tr("Uninstall")).clicked() {
-                    self.confirm_uninstall = Some(url.clone());
+                    Some(Ok(new)) if stremflix_rs::addon::is_newer_addon(&new.version, &m.version) => {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(32.0);
+                            ui.label(trf!("Update available: {old} → {new}", old = m.version, new = new.version));
+                            if small_button(ui, tr("Update")).clicked() {
+                                update = Some((url.clone(), new.clone()));
+                            }
+                        });
+                    }
+                    Some(Err(e)) => {
+                        muted(ui, e);
+                    }
+                    Some(Ok(_)) => {
+                        muted(ui, tr("Reachable"));
+                    }
+                    None => {}
                 }
-            });
-            match self.addon_updates.iter().find(|(u, _)| u == url).map(|(_, r)| r) {
-                Some(Ok(new)) if !same_addon(m, new) => {
-                    muted(ui, tr("Addon id changed; not offered"));
+                if m.behavior_hints.configuration_required {
+                    muted(ui, tr("Needs configuration before use. Press Configure."));
                 }
-                Some(Ok(new)) if stremflix_rs::addon::is_newer_addon(&new.version, &m.version) => {
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(32.0);
-                        ui.label(trf!("Update available: {old} → {new}", old = m.version, new = new.version));
-                        if small_button(ui, tr("Update")).clicked() {
-                            update = Some((url.clone(), new.clone()));
-                        }
-                    });
+                if self.addon_details.as_ref() == Some(url) {
+                    Self::ui_addon_details(ui, m);
                 }
-                Some(Err(e)) => {
-                    muted(ui, e);
+                if let Some(link) = stremflix_rs::addon::install_link(url) {
+                    ui.collapsing(tr("Install on phone (QR)"), |ui| qr_ui(ui, &link));
                 }
-                Some(Ok(_)) => {
-                    muted(ui, tr("Reachable"));
+                if let Some((old, pasted)) = self.configuring.as_mut().filter(|(o, _)| o == url)
+                    && form_row(ui, tr("Configured URL"), pasted, "https://.../manifest.json", tr("Replace"), None, false)
+                {
+                    replace = Some((old.clone(), pasted.trim().to_string()));
                 }
-                None => {}
-            }
-            if m.behavior_hints.configuration_required {
-                muted(ui, tr("Needs configuration before use. Press Configure."));
-            }
-            if self.addon_details.as_ref() == Some(url) {
-                Self::ui_addon_details(ui, m);
-            }
-            if let Some(link) = stremflix_rs::addon::install_link(url) {
-                ui.collapsing(tr("Install on phone (QR)"), |ui| qr_ui(ui, &link));
-            }
-            if let Some((old, pasted)) = self.configuring.as_mut().filter(|(o, _)| o == url)
-                && form_row(ui, tr("Configured URL"), pasted, "https://.../manifest.json", tr("Replace"), None, false)
-            {
-                replace = Some((old.clone(), pasted.trim().to_string()));
-            }
+            }));
+        }
+        for key in want {
+            self.fetch_poster(&ctx, key);
         }
         if let Some((url, new)) = update
             && self.addons.iter().any(|(u, m)| *u == url && same_addon(m, &new))
@@ -209,82 +211,27 @@ impl App {
             self.build_rows(&ctx);
         }
         if let Some(u) = remove {
-            self.confirm_uninstall = None;
-            let _ = self.db.remove_addon(&u);
-            self.addons.retain(|(x, _)| *x != u);
-            self.build_rows(&ctx);
+            self.remove_addon(&ctx, &u);
         }
-        self.ui_browse_addons(ui);
     }
 
-    /// Addons listed by the `addon_catalog` resource of installed addons (e.g. Cinemeta's Community catalog), each installable.
-    pub(crate) fn ui_browse_addons(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        row_title(ui, tr("Browse addons"));
-        let label = |addon: &str, c: &CatalogDef| sanitize_text(&format!("{addon} - {} ({})", c.name.as_deref().unwrap_or(&c.id), kind_label(&c.kind)), 400);
-        let sources: Vec<(AddonCatalogSrc, String)> = self
-            .addons
-            .iter()
-            .flat_map(|(u, m)| m.addon_catalogs.iter().map(move |c| ((u.clone(), c.kind.clone(), c.id.clone()), label(&m.name, c))))
-            .collect();
-        if sources.is_empty() {
-            muted(ui, tr("Install an addon that has addon catalogs to browse more addons here."));
+    pub(super) fn remove_addon(&mut self, ctx: &egui::Context, url: &str) {
+        self.confirm_uninstall = None;
+        if let Err(e) = self.db.remove_addon(url) {
+            report(&mut self.error, e);
             return;
         }
-        let mut pick = self.browse.as_ref().map(|b| b.0.clone()).filter(|s| sources.iter().any(|(x, _)| x == s));
-        let shown = pick.as_ref().and_then(|p| sources.iter().find(|(x, _)| x == p)).map_or(tr("Pick a catalog"), |(_, l)| l.as_str());
-        dropdown(ui, "addon_catalog", tr("Addon catalog"), shown, |ui| {
-            for (src, l) in &sources {
-                ui.selectable_value(&mut pick, Some(src.clone()), l);
-            }
+        self.addons.retain(|(x, _)| x != url);
+        self.build_rows(ctx);
+    }
+
+    pub(super) fn install_addon(&self, ctx: &egui::Context, url: String) {
+        // Directory entries are previews. Always install the manifest served by the addon.
+        let client = self.client.clone();
+        self.spawn(ctx, async move {
+            let m = client.fetch_manifest(&url).await?;
+            Ok(Msg::Installed(url, m, None))
         });
-        let Some(src) = pick else {
-            self.browse = None;
-            return;
-        };
-        if self.browse.as_ref().map(|b| &b.0) != Some(&src) {
-            self.browse = Some((src.clone(), None));
-            let client = self.client.clone();
-            self.spawn(&ctx, async move {
-                let res = client.addon_catalog(&src.0, &src.1, &src.2).await.map_err(|e| format!("{e:#}"));
-                Ok(Msg::AddonCatalog(src, res))
-            });
-        }
-        let Some(items) = self.browse.as_ref().and_then(|b| b.1.as_ref()) else {
-            ui.spinner();
-            return;
-        };
-        if items.is_empty() {
-            muted(ui, tr("No addons in this catalog."));
-        }
-        let mut install = None;
-        for a in items {
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
-                // Typed URLs are stored as entered; compare the normalized form, as listed URLs are.
-                if self.addons.iter().any(|(u, _)| stremflix_rs::addon::safe_http_url(u).is_some_and(|u| u.as_str() == a.transport_url)) {
-                    ui.add_enabled_ui(false, |ui| small_button(ui, tr("Installed")));
-                } else if primary_button(ui, tr("Install")).on_hover_text(&a.transport_url).clicked() {
-                    install = Some(a.transport_url.clone());
-                }
-                ui.label(RichText::new(format!("{} {}", a.manifest.name, a.manifest.version)).strong());
-                // The host shows where the addon really lives, since any listed addon can claim any name.
-                if let Ok(u) = url::Url::parse(&a.transport_url) {
-                    muted(ui, u.host_str().unwrap_or_default());
-                }
-                if let Some(d) = &a.manifest.description {
-                    // One line; the full text is on hover.
-                    ui.add(egui::Label::new(RichText::new(d.replace('\n', " ")).weak()).truncate()).on_hover_text(d);
-                }
-            });
-        }
-        // The listed manifest is only a preview: install what the addon itself serves.
-        if let Some(url) = install {
-            let client = self.client.clone();
-            self.spawn(&ctx, async move {
-                let m = client.fetch_manifest(&url).await?;
-                Ok(Msg::Installed(url, m, None))
-            });
-        }
     }
 
     /// Manifest facts under an addon row: id, types, resources, catalogs, description.

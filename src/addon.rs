@@ -117,6 +117,8 @@ pub struct Manifest {
     pub id: String,
     pub version: String,
     pub name: String,
+    #[serde(default, deserialize_with = "lenient_text", skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     pub resources: Vec<Resource>,
@@ -722,6 +724,7 @@ pub fn parse_manifest(body: &[u8]) -> Result<Manifest> {
     ensure!(!m.resources.is_empty(), "manifest: no resources");
     ensure!(!m.types.is_empty(), "manifest: no types");
     opt_text(&mut m.description, MAX_LONG_TEXT);
+    opt_url(&mut m.logo);
     m.catalogs.retain(|c| valid_id(&c.id) && valid_id(&c.kind));
     m.catalogs.truncate(100);
     m.addon_catalogs.retain(|c| valid_id(&c.id) && valid_id(&c.kind));

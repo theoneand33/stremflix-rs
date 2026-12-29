@@ -75,7 +75,8 @@ impl App {
         }
         // Nothing loaded from a now hidden addon stays open, and replies still on their way are dropped (`nav`).
         self.close_details();
-        (self.browse, self.search_page, self.discover) = (None, None, Discover::default());
+        self.store.clear();
+        (self.search_page, self.discover) = (None, Discover::default());
         self.build_rows(ctx);
     }
 
