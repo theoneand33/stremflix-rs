@@ -91,7 +91,7 @@ impl App {
         let mut refresh = false;
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 116.0).clamp(100.0, 480.0);
-            if ui.add(egui::TextEdit::singleline(&mut self.store.query).desired_width(width)
+            if text_field(ui, egui::TextEdit::singleline(&mut self.store.query).desired_width(width)
                 .hint_text(tr("Search addons")).margin(egui::Margin::symmetric(12, 7))).accessible_name(tr("Search addons")).changed() {
                 self.store.extra_pages = 0;
             }
@@ -293,6 +293,20 @@ mod tests {
         let installed = installed_urls(&addons);
         assert_eq!(installed[&listings()[0].transport_url], original);
         assert!(!installed.contains_key(&listings()[2].transport_url));
+    }
+
+    #[test]
+    fn the_search_field_has_the_right_click_menu() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut frame = |events| crate::tests::page_frame(&ctx, events, |ui| app.ui_addon_store(ui));
+        let pos = frame(vec![])["Search addons"];
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert!(frame(vec![]).contains_key("Paste"));
     }
 
     #[test]
