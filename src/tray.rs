@@ -136,11 +136,11 @@ pub fn spawn(_rt: &tokio::runtime::Runtime, png: &[u8], on: impl Fn(Action) + Se
     }
     let on = Arc::new(on);
     let on2 = on.clone();
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         if let Some((_, a)) = ids.iter().find(|(id, _)| *id == e.id) {
             on(*a)
         }
-    }));
+    })));
     TrayIconEvent::set_event_handler(Some(move |e| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
             on2(Action::Toggle)
