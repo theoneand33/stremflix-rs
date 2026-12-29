@@ -53,7 +53,7 @@ cargo test
 
 ### Addons and search
 
-Addons lists installed addons in priority order; Up/Down reorder them, and the stream list and Home rows follow. The All/Movies/Shows switch orders metadata, streams, and subtitles per type; catalog rows and search keep the global order. Each addon shows whether it is reachable, timed out, or unreachable. Details shows an addon's id, types, resources, and catalogs. Streams are grouped by addon. `externalUrl` streams open in the browser; `ytId` streams play through yt-dlp, as do the trailer buttons on a title's detail page (from `trailerStreams` or legacy `trailers`).
+Addons lists installed addons in priority order; Up/Down reorder them, and the stream list and Home rows follow. The All/Movies/Shows switch orders metadata, streams, and subtitles per type; catalog rows and search keep the global order. Each addon shows whether it is reachable, timed out, or unreachable. Details shows an addon's id, types, resources, and catalogs. By default, streams are grouped by addon. `externalUrl` streams open in the browser; `ytId` streams play through yt-dlp, as do the trailer buttons on a title's detail page (from `trailerStreams` or legacy `trailers`).
 
 A new profile opens on Home. If there are no catalogs, use Addons there or in the profile menu to install one. You can also drop a video or paste a video path on the welcome screen or in Library → Local files.
 
@@ -84,6 +84,8 @@ Settings → Customize Home has two optional switches. **Show recently viewed ti
 ### Playing
 
 Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row, and the arrow beside it starts over from the beginning; so does the arrow beside Play on a started title's page.
+
+In **Streams**, filter by resolution, maximum size (decimal GB), and minimum seeders. **Sort by** orders all addons together, with ties in their original order and unknown values last. Choose **Unknown** to see streams with missing or conflicting values. **Reset** restores every stream in addon order. These controls apply only to the current picker and leave autoplay unchanged.
 
 For series, pick a season and episode. ⏭ in the player opens the next episode, or the next item of the [queue](#queue). If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
 

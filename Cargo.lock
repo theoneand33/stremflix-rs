@@ -5598,6 +5598,7 @@ dependencies = [
  "qrcode",
  "raw-window-handle",
  "rcgen",
+ "regex",
  "reqwest",
  "roxmltree",
  "rusqlite",
