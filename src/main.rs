@@ -1534,7 +1534,7 @@ impl App {
                 let (old, old_bytes) = self.posters.remove(&key).map_or((None, 0), |p| (p.tex, p.bytes));
                 let failed = image.is_none() && old.is_none();
                 // The kept texture still occupies memory, so it still counts against the budget.
-                let bytes = image.as_ref().map_or(old_bytes, |i| i.pixels.len() * 4);
+                let bytes = image.as_ref().map_or(old_bytes, |i| i.pixels().len() * 4);
                 let tex = image.map(|i| ctx.load_texture(&key, i, egui::TextureOptions::LINEAR)).or(old);
                 self.posters.insert(key, Poster { tex, failed, bytes, loading: false, asked: ppp, used: Cell::new(self.poster_frame) });
                 // Cheap check first: building the list clones every key, and a screenful of replies arrives at once.
@@ -2532,7 +2532,9 @@ mod tests {
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         let at = |n: &egui::accesskit::Node| n.bounds().map(|b| pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
-        nodes.iter().filter_map(|(_, n)| Some((n.label().or(n.value())?.to_string(), at(n)?))).collect()
+        // Text runs are the insides of a control: typed text must not shadow a control with the same label.
+        let controls = nodes.iter().filter(|(_, n)| n.role() != egui::accesskit::Role::TextRun);
+        controls.filter_map(|(_, n)| Some((n.label().or(n.value())?.to_string(), at(n)?))).collect()
     }
 
     /// Click the control labelled `label` on `page`; the controls after it.
@@ -3278,7 +3280,7 @@ mod tests {
         app.fetch_poster(&ctx, url.into());
         let msg = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
         app.handle(&ctx, msg);
-        assert_eq!(app.posters[url].tex.as_ref().map(|t| t.size()), Some([128, 128]));
+        assert_eq!(app.posters[url].tex.as_ref().map(|t| t.resolution()), Some([128, 128]));
         // One that is no image is fetched instead, and fails here.
         let bad = "http://127.0.0.1:9/bad.png";
         app.images.put(bad, b"not an image");

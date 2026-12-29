@@ -9,6 +9,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
+use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -223,6 +224,8 @@ async fn local(item: &Item, method: Method, asked: &HeaderMap) -> Response {
             r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(item.mime));
             r.map(Body::new).into_response()
         }
+        // Moved, deleted or unmounted since: not a server fault the TV should retry.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::NotADirectory) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             crate::elog!("cast: {e}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

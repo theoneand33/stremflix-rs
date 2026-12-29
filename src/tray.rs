@@ -84,16 +84,16 @@ impl ksni::Tray for Sni {
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         vec![ksni::Icon { width: SIZE as i32, height: SIZE as i32, data: self.icon.clone() }]
     }
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         (self.on)(Action::Toggle)
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        ITEMS.into_iter().map(|(a, label)| ksni::menu::StandardItem { label: tr(label).into(), activate: Box::new(move |t: &mut Self| (t.on)(a)), ..Default::default() }.into()).collect()
+        ITEMS.into_iter().map(|(a, label)| ksni::menu::StandardItem { label: tr(label).into(), activate: Box::new(move |t: &mut Self, _xdg_token| (t.on)(a)), ..Default::default() }.into()).collect()
     }
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.up.store(true, Ordering::Relaxed);
     }
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         self.up.store(false, Ordering::Relaxed);
         true // keep running: the host may come back (e.g. a shell restart)
     }

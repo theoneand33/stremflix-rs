@@ -263,7 +263,7 @@ pub(crate) fn parse_time(s: &str) -> Option<f64> {
 }
 
 /// Clock time (HH:MM) when `left` seconds of video are over at `speed` (0: not known yet).
-pub(crate) fn ends_at(now: &jiff::Zoned, left: f64, speed: f64) -> String {
+pub(crate) fn ends_at(now: &jiff::ZonedDateTime, left: f64, speed: f64) -> String {
     let secs = left.max(0.0) / if speed > 0.0 { speed } else { 1.0 };
     let end = jiff::SignedDuration::try_from_secs_f64(secs).ok().and_then(|d| now.checked_add(d).ok());
     end.map(|t| t.strftime("%H:%M").to_string()).unwrap_or_default()
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn the_end_time_follows_the_speed() {
-        let now: jiff::Zoned = "2026-01-01T23:30:00[UTC]".parse().unwrap();
+        let now: jiff::ZonedDateTime = "2026-01-01T23:30:00[UTC]".parse().unwrap();
         assert_eq!(ends_at(&now, 3600.0, 1.0), "00:30");
         assert_eq!(ends_at(&now, 3600.0, 2.0), "00:00");
         assert_eq!(ends_at(&now, 600.0, 0.0), "23:40", "speed not known yet");
@@ -424,7 +424,7 @@ mod tests {
         let path = dir.path().join("f.png");
         image::RgbImage::from_pixel(3, 2, image::Rgb([10, 20, 30])).save(&path).unwrap();
         let img = read_frame(&path).unwrap();
-        assert_eq!((img.size, img.pixels[5]), ([3, 2], egui::Color32::from_rgb(10, 20, 30)));
+        assert_eq!((img.resolution(), img.pixels()[5]), ([3, 2], egui::Color32::from_rgb(10, 20, 30)));
         assert!(!path.exists() && read_frame(&path).is_err());
     }
 

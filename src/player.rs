@@ -124,7 +124,7 @@ pub fn load_mpv() -> Result<(), String> {
         let mut errs = Vec::new();
         for name in MPV_LIBS {
             // SAFETY: libmpv's initializers are safe to run on any thread.
-            match unsafe { libloading::Library::new(name) } {
+            match unsafe { libloading::Library::new(*name) } {
                 Ok(lib) => match unsafe { Mpv::load(lib) } {
                     Ok(api) => return Ok(api),
                     Err(e) => errs.push(format!("{name}: {e}")),
