@@ -282,7 +282,7 @@ impl App {
                     ui.selectable_value(&mut self.lib_kind, k, k.label());
                 }
             });
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.lib_query).hint_text(tr("Filter by title")).desired_width(180.0)).accessible_name(tr("Filter library"));
+            let edit = text_field(ui, egui::TextEdit::singleline(&mut self.lib_query).hint_text(tr("Filter by title")).desired_width(180.0)).accessible_name(tr("Filter library"));
             // `lost_focus`: egui takes the focus on Escape before this runs.
             if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && small_button(ui, icons::X).accessible_name(tr("Clear filter")).on_hover_text(tr("Clear filter")).clicked()) {
                 self.lib_query.clear();
@@ -590,7 +590,7 @@ impl App {
         let mut play = None;
         let mut queue = None;
         if !self.library.is_empty() {
-            ui.add(egui::TextEdit::singleline(&mut self.local_query).hint_text(tr("Filter local files"))).accessible_name(tr("Filter local files"));
+            text_field(ui, egui::TextEdit::singleline(&mut self.local_query).hint_text(tr("Filter local files"))).accessible_name(tr("Filter local files"));
         }
         for it in self.library.iter().filter(|it| title_matches(&it.title, &self.local_query)) {
             ui.horizontal(|ui| {
