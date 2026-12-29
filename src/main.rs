@@ -2689,6 +2689,25 @@ mod tests {
     }
 
     #[test]
+    fn nav_pill_slides_from_the_previous_tab_in_both_directions() {
+        let (_dir, mut app) = test_app();
+        let header = |app: &mut App, ui: &mut egui::Ui| app.ui_header(ui, ui.max_rect(), 0.0);
+        let ctx = egui::Context::default();
+        let mut at = page_frame(&ctx, vec![], |ui| header(&mut app, ui))["Home"];
+        for tab in ["Discover", "Library", "Discover", "Home", "Library", "Home"] {
+            let next = click_on(&mut app, &ctx, header, tab)[tab];
+            let (_, from, to, _) = app.pill.unwrap();
+            assert!(to.contains(next), "the pill heads to {tab}");
+            assert!(from.contains(at), "the pill starts at the tab before {tab}");
+            at = next;
+            // Let the slide finish: the test clock moves 1/60 s a frame.
+            for _ in 0..30 {
+                page_frame(&ctx, vec![], |ui| header(&mut app, ui));
+            }
+        }
+    }
+
+    #[test]
     fn library_grid_builds_only_nearby_cards_but_selects_every_match() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
