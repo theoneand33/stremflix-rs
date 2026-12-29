@@ -487,6 +487,8 @@ struct App {
     show_streams: bool,
     /// Play's pop-up is open, or opens once the title being loaded arrives.
     choosing: bool,
+    /// Play key of the title whose addons last answered with no streams; any other empty list was not asked for.
+    no_streams: Option<String>,
     stream_picker: app::stream_picker::Picker,
     magnet: String,
     search: String,
@@ -990,6 +992,7 @@ impl App {
             scroll_top: false,
             show_streams: false,
             choosing: false,
+            no_streams: None,
             stream_picker: Default::default(),
             magnet: String::new(),
             search: String::new(),
@@ -1227,7 +1230,9 @@ impl App {
                     Autoplay::Next(binge, sleep) => (next_source(&streams, binge.as_deref()), *sleep),
                 };
                 self.stream_picker = Default::default();
+                let none = streams.is_empty();
                 (self.selected, self.episode) = (Some((meta, streams, subs.clone())), episode);
+                self.no_streams = self.play_key().map(|(k, _)| k).filter(|_| none);
                 // Details may have arrived first; a deep-linked title only knew its id.
                 if let (Some((sel, ..)), Some(d)) = (self.selected.as_mut(), &self.details) {
                     fill_deep_linked(sel, d);

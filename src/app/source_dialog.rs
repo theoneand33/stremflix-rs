@@ -10,7 +10,7 @@ pub(crate) enum StreamAct {
     Play(String, String, String, Subs),
     /// The download, its source, headers, file hint and binge group.
     Download(Download, String, Vec<(String, String)>, Option<String>, Option<String>),
-    /// Ask the addons: an episode played from its file has no streams yet.
+    /// Ask the addons: an episode played from its file or saved stream has no list yet.
     Find,
 }
 
@@ -37,13 +37,12 @@ impl App {
         {
             act = Some(StreamAct::Play(key.0.clone(), key.1.clone(), path.clone(), subs.clone()));
         }
-        // Played from its file, the episode's streams were not asked for.
-        if streams.is_empty() && file.is_some() {
-            if small_button(ui, tr("Show streams")).clicked() {
+        if streams.is_empty() {
+            if self.no_streams.as_ref() == Some(&key.0) {
+                muted(ui, tr("No streams found."));
+            } else if small_button(ui, tr("Show streams")).clicked() {
                 act = Some(StreamAct::Find);
             }
-        } else if streams.is_empty() {
-            muted(ui, tr("No streams found."));
         }
         let mut previous = None;
         for (i, index) in self.stream_picker.show(ui, streams).into_iter().enumerate() {
@@ -346,9 +345,13 @@ mod tests {
             app.press_play(&ctx, false);
             assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.source == "https://x.example/saved")), "selected: {selected}");
         }
+        app.handle(&ctx, Msg::OpenFailed(app.nav, String::new())); // the player is left
+        let seen = settled(&mut app, &ctx);
+        assert!(seen.contains_key("Show streams") && !seen.contains_key("No streams found."), "no addon was asked: {seen:?}");
         app.press_play(&ctx, true);
         answer(&mut app, &ctx);
         assert!(app.source_dialog_open(), "the arrow asks all the same");
+        assert!(settled(&mut app, &ctx).contains_key("No streams found."));
     }
 
     #[test]
