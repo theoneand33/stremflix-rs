@@ -3494,7 +3494,7 @@ mod tests {
     fn results_that_arrive_while_a_profile_loads_are_saved_to_the_old_one() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
-        let m: Manifest = serde_json::from_str(r#"{"id":"a","name":"A","version":"1.0.0","resources":[],"types":[],"catalogs":[]}"#).unwrap();
+        let m: Manifest = serde_json::from_str(r#"{"id":"a","name":"A","version":"1.0.0","resources":["stream"],"types":["movie"],"catalogs":[]}"#).unwrap();
         app.request_profile(&ctx, "Kids".into());
         app.tx.send(Msg::Installed("https://x.example/manifest.json".into(), m, None)).unwrap();
         finish_switch(&mut app, &ctx);
