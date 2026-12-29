@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn track_cycling_goes_through_off_for_subtitles_only() {
-        let t = |kind: &str, id, selected| Track { id, kind: kind.into(), label: String::new(), lang: None, selected, secondary: false, forced: false, external: None };
+        let t = |kind: &str, id, selected| Track { id, kind: kind.into(), label: String::new(), title: None, lang: None, selected, secondary: false, forced: false, external: None };
         let id = |r: Option<Option<&Track>>| r.map(|t| t.map(|t| t.id));
         let on = |sub: i64, audio: i64| [t("sub", 1, sub == 1), t("sub", 2, sub == 2), t("audio", 1, audio == 1), t("audio", 2, audio == 2)];
         assert_eq!(id(next_track(&on(0, 1), "sub")), Some(Some(1)));

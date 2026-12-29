@@ -188,6 +188,7 @@ pub struct Track {
     /// "audio", "video" or "sub".
     pub kind: String,
     pub label: String,
+    pub title: Option<String>,
     pub lang: Option<String>,
     pub selected: bool,
     pub secondary: bool,
@@ -620,7 +621,7 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
                 (Some(x), None) | (None, Some(x)) => x.to_owned(),
                 (None, None) => trf!("Track {id}", id),
             };
-            Some(Track { id, kind, label, lang: lang.map(str::to_owned), selected: t["selected"].as_bool().unwrap_or(false) && t["main-selection"] != 1, secondary: t["main-selection"] == 1, forced: t["forced"].as_bool().unwrap_or(false), external: t["external-filename"].as_str().map(str::to_owned) })
+            Some(Track { id, kind, label, title: title.map(str::to_owned), lang: lang.map(str::to_owned), selected: t["selected"].as_bool().unwrap_or(false) && t["main-selection"] != 1, secondary: t["main-selection"] == 1, forced: t["forced"].as_bool().unwrap_or(false), external: t["external-filename"].as_str().map(str::to_owned) })
         })
         .collect()
 }

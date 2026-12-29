@@ -28,7 +28,7 @@ use stremflix_rs::tray::{self, Tray};
 
 mod app;
 mod widgets;
-use app::{account::*, auto_download::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcut_settings::*, shortcuts::*, still_watching::*, streams::*, video::*};
+use app::{account::*, auto_download::*, casting::*, catalog::*, cli::*, episodes::*, fallback::*, file_picker::*, geo::*, playback::*, series_playback::PlaybackChoices, player_window::*, posters::*, queue_page::*, request::*, saved::*, shortcut_settings::*, shortcuts::*, still_watching::*, streams::*, video::*};
 use widgets::*;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -303,6 +303,7 @@ struct PanelState {
 }
 
 struct Playing {
+    choices: PlaybackChoices,
     player: Player,
     delays: player::Delays,
     panel: PanelState,
@@ -1546,7 +1547,8 @@ impl App {
                 }
                 let (alang, slang) = (lang(&settings::ALANG), lang(&settings::SLANG));
                 let delays = settings::DELAYS.get_at(&self.db, &key).unwrap_or_default();
-                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off, smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: self.default_speed, volume: self.volume, sub_style: self.sub_style, sub_font: &self.sub_font, delays, tuning: &self.tuning };
+                let choices = PlaybackChoices::load(&self.db, self.switches.remember_series, origin.as_ref());
+                let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off: choices.subs_off(subs_off), smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: choices.speed(self.default_speed), volume: self.volume, sub_style: self.sub_style, sub_font: &self.sub_font, delays, tuning: &self.tuning };
                 match Player::launch(&url, &launch, gl_proc, wake) {
                     Ok(player) => {
                         // It goes to the TV once it is open: no sound from here until then.
@@ -1565,7 +1567,7 @@ impl App {
                         let from_queue = self.play_queue.contains(&key);
                         let next = origin.as_ref().and_then(|o| self.next_progress(&o.meta, &o.episodes, &key, poster.clone()));
                         let flash = (!attempt.failed.is_empty()).then(|| (tr("Playing another stream").into(), ctx.input(|i| i.time) + 4.0));
-                        let p = Playing { player, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + CONTROLS_SECONDS, control_focus: None, menu: None, scrub: None, undo_seek: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, hold_key: HeldKey::default(), after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
+                        let p = Playing { player, choices, delays, panel: PanelState::default(), auto_skipped: attempt.skipped.clone(), next, origin, key, title, source, url, headers, torrent, on_tv: false, tv_paused: false, tv_note: None, pos: start, dur: attempt.duration, attempt, poster, osd_until: ctx.input(|i| i.time) + CONTROLS_SECONDS, control_focus: None, menu: None, scrub: None, undo_seek: None, thumbs, thumb: None, thumb_missing: false, fast: false, hold: None, hold_key: HeldKey::default(), after_hold: false, flash, wheel: 0.0, volume: self.volume, next_dismissed: false, aspect: 0, fill: false, ab: [None; 2], repeat: false, zoom: 0, search: SubSearch::default(), skips, db_skips: None, skip_done: None, stats: false, net: Default::default(), net_next: 0.0, awake: None, from_queue, ended: false, hidden_vid: None, auto_pause: AutoPause::Off };
                         self.player = Some(p);
                         // The user asked for it, so its window, if already open, comes to the front.
                         if let Some(w) = self.window_out.as_ref().filter(|_| asked) {

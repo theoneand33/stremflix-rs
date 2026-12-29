@@ -420,6 +420,7 @@ impl App {
                 save.push(settings::INTRODB.entry(&self.introdb));
             }
             for (label, setting, on) in [
+                (tr("Remember audio, subtitles and speed per series"), &settings::REMEMBER_SERIES, &mut self.switches.remember_series),
                 (tr("Show bookmarks in Playback"), &settings::BOOKMARKS, &mut self.switches.bookmarks),
                 (tr("Show second track in Subtitles"), &settings::DUAL_SUBS, &mut self.switches.dual_subs),
                 (tr("Skip intros and recaps automatically"), &settings::AUTO_SKIP, &mut self.switches.auto_skip),

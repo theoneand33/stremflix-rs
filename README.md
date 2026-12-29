@@ -145,7 +145,7 @@ These are the default keys; Settings → Keyboard shortcuts changes them.
 | G | Jump to a typed time (field in the Playback panel) |
 | ↑/↓, wheel, M | Volume, mute |
 | N | Next item of the queue, or next episode |
-| [ / ] | Slower / faster (the next video starts at that speed too) |
+| [ / ] | Slower / faster (sets the starting speed for future videos, or just this series when enabled) |
 | V, B | Next subtitle track (then off), next audio track |
 | Z/X | Subtitles 0.1 s earlier / later |
 | I | Playback stats (codec, dropped frames, buffer; peers and speed for torrents) |
@@ -171,6 +171,7 @@ Settings → Player → **Preferred stream quality** remembers a resolution for 
 
 These switches in Settings → Player are off by default:
 
+- **Remember audio, subtitles and speed per series** saves audio, primary subtitle and speed choices from the player menus and shortcuts for future episodes in this profile, including subtitles Off. The player matches tracks by language and title, even if track numbers change. Missing tracks fall back to your usual settings. Movies and other series keep their own defaults. Turning this off restores the usual behavior from the next video, keeping saved series choices for later.
 - **Show bookmarks in Playback** lets you name and save the current position. Click a saved name to jump back or × to delete it. Bookmarks are local to the profile and video.
 - **Show second track in Subtitles** adds a second selector to the local player. Choose two different tracks. Select Off in the second list to return to one.
 - **Discord Rich Presence** requires a running Discord desktop client. Save your Discord application's public numeric ID, then turn on sharing. The app sends a fixed “Watching a video” or “Paused” status over local Discord IPC, along with the application ID and process ID. It sends no titles, paths, stream URLs or credentials. Stopping playback or disabling sharing disconnects.
