@@ -12,17 +12,28 @@ pub(crate) fn valid_id(id: &str) -> bool {
     (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|n| n > 0)
 }
 
+impl Drop for Presence {
+    fn drop(&mut self) {
+        self.disconnect();
+    }
+}
+
 impl Presence {
+    fn disconnect(&mut self) {
+        // Dropping a JoinHandle would leave the reconnect loop sharing the last status.
+        if let Some((_, _, task)) = self.session.take() {
+            task.abort();
+        }
+    }
+
     pub(crate) fn update(&mut self, rt: &tokio::runtime::Runtime, enabled: bool, id: &str, paused: Option<bool>) {
         let status = paused.filter(|_| enabled && valid_id(id));
-        if let Some((current, tx, task)) = &self.session {
+        if let Some((current, tx, _)) = &self.session {
             if let Some(value) = status && current == id {
                 tx.send_if_modified(|old| std::mem::replace(old, value) != value);
                 return;
             }
-            // Closing the IPC connection removes its activity, even during a pending handshake.
-            task.abort();
-            self.session = None;
+            self.disconnect();
         }
         if let Some(value) = status {
             let (tx, mut rx) = watch::channel(value);
@@ -127,6 +138,19 @@ mod tests {
         assert!(p.session.is_some());
         p.update(&rt, false, "123456789012345678", Some(false));
         assert!(p.session.is_none());
+    }
+
+    #[tokio::test]
+    async fn dropping_presence_cancels_the_worker_while_the_runtime_lives() {
+        let (tx, _rx) = watch::channel(false);
+        let (guard, closed) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        let presence = Presence { session: Some(("123456789012345678".into(), tx, task)) };
+        drop(presence);
+        assert!(tokio::time::timeout(Duration::from_secs(1), closed).await.expect("worker was detached").is_err());
     }
 
     #[tokio::test]
