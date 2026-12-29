@@ -76,8 +76,10 @@ impl App {
         match action {
             Action::Choose => {
                 self.enter_title();
+                let series = (m.kind == "series").then(|| (m.id.clone(), OnEpisodes::Next(Start::Choose)));
                 self.open_meta(ctx, m, false);
-                self.show_streams = true;
+                self.choosing = series.is_none();
+                self.pending = series;
             }
             Action::Watched(on) if m.kind == "series" => {
                 if let Some(keys) = self.series_keys.get(&key).cloned() {
