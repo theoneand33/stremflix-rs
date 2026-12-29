@@ -1276,20 +1276,19 @@ impl App {
                 };
                 line(&[(heading, bold(), Color32::WHITE), (&series, bold(), Color32::from_gray(170))], 17.0, card.top() + 24.0);
                 line(&[(&label, egui::FontFamily::Proportional, Color32::from_gray(225))], 16.0, card.top() + 58.0);
-                // Buttons: Dismiss (text) and Watch now (outlined pill), bottom-right.
+                // Buttons: Dismiss (text) and Watch now (glass pill), bottom-right.
                 let by = card.bottom() - 42.0;
                 let watch = egui::Rect::from_center_size(pos2(card.right() - 20.0 - 80.0, by), vec2(160.0, 50.0));
                 let dismiss = egui::Rect::from_center_size(pos2(watch.left() - 16.0 - 60.0, by), vec2(120.0, 50.0));
                 for (r, glyph, family, text, id) in [(dismiss, icons::X, phosphor(), tr("Dismiss"), "up_next_dismiss"), (watch, icons::PLAY, fill(), tr("Watch now"), "up_next_watch")] {
                     let (resp, highlight) = player_button(ui, r, id, text);
-                    control(ui, &resp, 25);
                     let color = if id == "up_next_watch" || highlight { Color32::WHITE } else { Color32::from_gray(150) };
                     if id == "up_next_watch" {
-                        paint.rect_stroke(r, 25, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
-                    }
-                    if highlight {
+                        paint.add(glass(&ctx, r, 25, Color32::from_white_alpha(if highlight { 50 } else { 30 })));
+                    } else if highlight {
                         paint.rect_filled(r, 25, Color32::from_white_alpha(20));
                     }
+                    control(ui, &resp, 25);
                     let label = paint.layout_no_wrap(text.into(), egui::FontId::proportional(17.0), color);
                     let left = r.center().x - (label.size().x + 30.0) / 2.0;
                     paint.text(pos2(left + 9.0, by), egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(18.0, family), color);
@@ -1314,11 +1313,7 @@ impl App {
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - 50.0), vec2(200.0, 50.0));
             let paint = ui.painter().clone();
             let (resp, highlight) = player_button(ui, r, "skip", label);
-            paint.rect_filled(r, 25, surface(255));
-            paint.rect_stroke(r, 25, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
-            if highlight {
-                paint.rect_filled(r, 25, Color32::from_white_alpha(20));
-            }
+            paint.add(glass(&ctx, r, 25, gray_fill()[highlight as usize]));
             control(ui, &resp, 25);
             paint.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(17.0), Color32::WHITE);
             if resp.clicked() && to_next {

@@ -1,7 +1,6 @@
 //! The play queue: its buttons and list, and going on to the next item when a video ends.
 
 use crate::*;
-use egui::containers::menu::MenuButton;
 use stremflix_rs::play_queue::{Place, PlayQueue, QueueItem, What};
 
 /// Longest wait for a series' episode list: the queued episode plays without it, only with no next one after it.
@@ -64,8 +63,8 @@ pub(crate) fn queued_file(key: String, title: &str, path: &std::path::Path) -> Q
 }
 
 /// `button` as a menu that puts `item` in the queue, or takes it out.
-pub(crate) fn queue_menu(ui: &mut egui::Ui, button: egui::Button, queue: &PlayQueue, item: impl FnOnce() -> QueueItem) -> Option<QueueChange> {
-    let (r, change) = MenuButton::from_button(button).ui(ui, |ui| {
+pub(crate) fn queue_menu(ui: &mut egui::Ui, button: GlassButton, queue: &PlayQueue, item: impl FnOnce() -> QueueItem) -> Option<QueueChange> {
+    let (r, change) = menu_button(ui, button, Default::default(), |ui| {
         ui.set_width(220.0);
         let item = item();
         if menu_item(ui, icons::SKIP_FORWARD, tr("Play next")).clicked() {
