@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub(crate) struct Store {
-    pub(super) open: bool,
+    pub(crate) open: bool,
     query: String,
     category: &'static str,
     generation: u64,

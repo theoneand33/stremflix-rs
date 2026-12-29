@@ -4483,7 +4483,9 @@ mod tests {
     #[test]
     fn link_message_prefills_addon_url() {
         let (_d, mut app) = test_app();
+        app.store.open = true;
         app.handle(&egui::Context::default(), Msg::Link("stremio://example.com/manifest.json".into()));
+        assert!(!app.store.open, "the install form is on Installed");
         assert!(app.tab == Tab::Addons && app.addon_url == "https://example.com/manifest.json");
     }
 
