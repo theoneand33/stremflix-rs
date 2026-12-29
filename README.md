@@ -53,7 +53,9 @@ cargo test
 
 ### Addons and search
 
-Addons lists installed addons in priority order; Up/Down reorder them, and the stream list and Home rows follow. The All/Movies/Shows switch orders metadata, streams, and subtitles per type; catalog rows and search keep the global order. Each addon shows whether it is reachable, timed out, or unreachable. Details shows an addon's id, types, resources, and catalogs. By default, streams are grouped by addon. `externalUrl` streams open in the browser; `ytId` streams play through yt-dlp, as do the trailer buttons on a title's detail page (from `trailerStreams` or legacy `trailers`).
+**Addons → Store** combines Official, Community and other addon catalogs from installed Stremio providers such as Cinemeta. To add a directory, open **Installed** and paste its manifest URL or import your addons from Stremio. Search by name, description, ID or host and filter by capability. Check the host before installing. Refresh reloads the catalogs if a provider is unavailable.
+
+**Addons → Installed** lets you configure, update, remove and reorder addons. Up and Down change the priority used by the stream list and Home rows. The All/Movies/Shows switch orders metadata, streams, and subtitles per type; catalog rows and search keep the global order. Each addon shows whether it is reachable, timed out, or unreachable. Details shows an addon's id, types, resources, and catalogs. By default, streams are grouped by addon. `externalUrl` streams open in the browser; `ytId` streams play through yt-dlp, as do the trailer buttons on a title's detail page (from `trailerStreams` or legacy `trailers`).
 
 A new profile opens on Home. If there are no catalogs, use Addons there or in the profile menu to install one. You can also drop a video or paste a video path on the welcome screen or in Library → Local files.
 

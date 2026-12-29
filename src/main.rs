@@ -108,8 +108,8 @@ enum Msg {
     Row((String, String, String), Result<Vec<MetaPreview>, String>),
     /// Row source, the `skip` it was requested with, and the next page or error.
     More((String, String, String), usize, Result<Vec<MetaPreview>, String>),
-    /// Addon catalog source (addon URL, type, catalog id) and the addons it lists, or an error.
-    AddonCatalog(AddonCatalogSrc, Result<Vec<AddonEntry>, String>),
+    /// Store generation, catalog index and its listings or error.
+    AddonCatalog(u64, usize, Result<Vec<AddonEntry>, String>),
     /// Discover grid source and its items or error.
     Discover(DiscoverSrc, Result<Vec<MetaPreview>, String>),
     /// Next page of the Discover grid: selection, the `skip` it was requested with, items.
@@ -448,8 +448,7 @@ struct App {
     checking_updates: bool,
     /// Addon being reconfigured (old transport URL) and the pasted result URL.
     configuring: Option<(String, String)>,
-    /// Addon catalog picked in the Addons tab (addon URL, type, catalog id) and its addons (`None` while loading).
-    browse: Option<(AddonCatalogSrc, Option<Vec<AddonEntry>>)>,
+    store: app::addon_store::Store,
     rows: Vec<Row>,
     /// The visible search results page on Home.
     search_page: Option<SearchPage>,
@@ -958,7 +957,7 @@ impl App {
             addon_updates: Vec::new(),
             checking_updates: false,
             configuring: None,
-            browse: None,
+            store: Default::default(),
             rows: Vec::new(),
             search_page: None,
             discover: Discover::default(),
@@ -1110,7 +1109,7 @@ impl App {
                     }
                     self.configuring = None;
                 }
-                // An install from Browse addons keeps whatever is typed in the URL box.
+                // An install from Store keeps whatever is typed in the URL box.
                 if self.addon_url.trim() == url {
                     self.addon_url.clear();
                 }
@@ -1165,19 +1164,7 @@ impl App {
                     None => {}
                 }
             }
-            Msg::AddonCatalog(src, res) => {
-                // Ignore replies for a catalog the user has since switched away from.
-                if self.browse.as_ref().is_some_and(|(cur, _)| *cur == src) {
-                    match res {
-                        Ok(items) => self.browse = Some((src, Some(items))),
-                        // Deselect, so picking the catalog again retries.
-                        Err(e) => {
-                            self.browse = None;
-                            report(&mut self.error, format!("loading addon catalog {}: {e:#}", sanitize_text(&src.2, 300)));
-                        }
-                    }
-                }
-            }
+            Msg::AddonCatalog(generation, index, res) => self.store.receive(generation, index, res),
             Msg::Discover(src, res) => {
                 // Ignore replies for a selection the user has since changed.
                 if self.discover.src.as_ref() == Some(&src) {
@@ -4354,21 +4341,6 @@ mod tests {
         assert_eq!(switch("m.only", "Drama"), ("s.old".into(), "Drama,New".into()), "no counterpart: the addon's first catalog");
         let (url, _, id, _) = show(&mut app, "tv");
         assert_eq!((url.as_str(), id.as_str()), (first, "live"), "the addon has none of this type: the first that does");
-    }
-
-    #[test]
-    fn addon_catalog_replies() {
-        let (_dir, mut app) = test_app();
-        let ctx = egui::Context::default();
-        let src = |id: &str| ("https://a.example/manifest.json".to_string(), "all".to_string(), id.to_string());
-        app.browse = Some((src("community"), None));
-        app.handle(&ctx, Msg::AddonCatalog(src("official"), Ok(vec![])));
-        assert_eq!(app.browse, Some((src("community"), None)), "reply for another catalog");
-        app.handle(&ctx, Msg::AddonCatalog(src("community"), Ok(vec![])));
-        assert_eq!(app.browse, Some((src("community"), Some(vec![]))));
-        app.browse = Some((src("community"), None));
-        app.handle(&ctx, Msg::AddonCatalog(src("community"), Err("boom".into())));
-        assert!(app.browse.is_none() && app.error.is_some(), "a failed load deselects so it can be retried");
     }
 
     #[test]
