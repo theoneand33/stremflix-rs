@@ -307,6 +307,7 @@ impl App {
         // Without a list, one is fetched if the stream fails.
         o.found = (!streams.is_empty()).then(|| Arc::new((streams.clone(), subs.clone())));
         let nav = nav.map(|_| {
+            self.stream_picker = Default::default();
             (self.selected, self.episode) = (Some((o.meta.clone(), streams, subs.clone())), o.episode.clone());
             self.begin_nav()
         });

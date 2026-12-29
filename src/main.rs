@@ -458,6 +458,7 @@ struct App {
     scroll_top: bool,
     /// Scroll the stream picker into view on the next frame.
     show_streams: bool,
+    stream_picker: app::stream_picker::Picker,
     magnet: String,
     search: String,
     /// Recent submitted queries, newest first; persisted in settings as `search_history`.
@@ -882,6 +883,7 @@ impl App {
             details_want: None,
             scroll_top: false,
             show_streams: false,
+            stream_picker: Default::default(),
             magnet: String::new(),
             search: String::new(),
             search_history,
@@ -1118,6 +1120,7 @@ impl App {
                     Autoplay::Top(binge) => (binge.as_ref().and_then(|g| binge_source(&streams, g)).or_else(|| streams.iter().find_map(Stream::source)), None),
                     Autoplay::Next(binge, sleep) => (next_source(&streams, binge.as_deref()), *sleep),
                 };
+                self.stream_picker = Default::default();
                 (self.selected, self.episode) = (Some((meta, streams, subs.clone())), episode);
                 // Details may have arrived first; a deep-linked title only knew its id.
                 if let (Some((sel, ..)), Some(d)) = (self.selected.as_mut(), &self.details) {
@@ -3668,6 +3671,37 @@ mod tests {
             assert_eq!(app.selected_details().unwrap().name, "Movie");
             assert_eq!(app.selected.as_ref().unwrap().0.name, "Movie");
         }
+    }
+
+    #[test]
+    fn picker_filters_stay_with_the_list_and_play_the_visible_source() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let open = |app: &mut App, id: &str, names: &[&str]| {
+            let movie = MetaPreview { kind: "movie".into(), id: id.into(), name: id.into(), ..Default::default() };
+            let streams = names.iter().map(|name| Stream {
+                name: Some(name.to_string()), url: Some(format!("https://x.example/{id}/{name}")), ..Default::default()
+            }).collect();
+            app.handle(&ctx, Msg::Streams(movie, None, streams, vec![], Autoplay::Off, app.nav));
+        };
+        let filter = |app: &mut App| {
+            click_on(app, &ctx, App::ui_home, "Quality");
+            click_on(app, &ctx, App::ui_home, "1080p")
+        };
+        open(&mut app, "first", &["720p", "1080p"]);
+        let shown = filter(&mut app);
+        assert!(!shown.contains_key("Play 720p") && shown.contains_key("Play 1080p"));
+        assert!(click_on(&mut app, &ctx, App::ui_home, "Reset").contains_key("Play 720p"));
+        filter(&mut app);
+        open(&mut app, "second", &["480p"]);
+        assert!(page_frame(&ctx, vec![], |ui| app.ui_home(ui)).contains_key("Play 480p"));
+        filter(&mut app);
+        app.go_back();
+        assert!(page_frame(&ctx, vec![], |ui| app.ui_home(ui)).contains_key("Play 720p"));
+        filter(&mut app);
+        click_on(&mut app, &ctx, App::ui_home, "Play 1080p");
+        assert_eq!(asked(&mut app).unwrap().source, "https://x.example/first/1080p");
     }
 
     #[test]

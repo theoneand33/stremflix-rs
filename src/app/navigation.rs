@@ -89,6 +89,7 @@ impl App {
         self.clear_page();
         match self.previous_pages.pop() {
             Some(PreviousPage::Title(page)) => {
+                self.stream_picker = Default::default();
                 self.selected = Some(page.selected);
                 self.details = page.details;
                 self.episodes = page.episodes;

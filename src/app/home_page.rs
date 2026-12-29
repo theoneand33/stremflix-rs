@@ -425,8 +425,10 @@ impl App {
             } else if streams.is_empty() {
                 muted(ui, tr("No streams found."));
             }
-            for (i, s) in streams.iter().enumerate() {
-                if (i == 0 || streams[i - 1].addon != s.addon) && !s.addon.is_empty() {
+            let mut previous = None;
+            for (i, index) in self.stream_picker.show(ui, streams).into_iter().enumerate() {
+                let s = &streams[index];
+                if previous.replace(&s.addon) != Some(&s.addon) && !s.addon.is_empty() {
                     ui.add_space(8.0);
                     ui.label(RichText::new(&s.addon).size(17.0).family(bold()).color(ui.visuals().weak_text_color()));
                 }
