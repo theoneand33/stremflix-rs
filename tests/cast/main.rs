@@ -295,6 +295,18 @@ async fn relays_web_streams_with_their_headers() {
     assert_eq!(get(format!("{}0{rest}", &base[..base.len() - 1])).await.status(), if base.ends_with('0') { 206 } else { 404 }, "another token");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_deleted_while_cast_is_not_found() {
+    let (_dir, video, _) = files();
+    let tv = tv(120.0);
+    let s = start(chromecast(&tv).await);
+    s.load(item(&video));
+    until(&s, "playing", |st| st.phase == Phase::Playing).await;
+    let url = tv.lock().unwrap().url.clone();
+    std::fs::remove_file(&video).unwrap();
+    assert_eq!(reqwest::get(url).await.unwrap().status(), 404);
+}
+
 /// Puts both fakes on this machine's network until stopped, to try the app by hand:
 /// `cargo test --test cast -- --ignored --nocapture serve_fakes`
 #[tokio::test(flavor = "multi_thread")]

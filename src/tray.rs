@@ -84,16 +84,16 @@ impl ksni::Tray for Sni {
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         vec![ksni::Icon { width: SIZE as i32, height: SIZE as i32, data: self.icon.clone() }]
     }
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         (self.on)(Action::Toggle)
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        ITEMS.into_iter().map(|(a, label)| ksni::menu::StandardItem { label: tr(label).into(), activate: Box::new(move |t: &mut Self| (t.on)(a)), ..Default::default() }.into()).collect()
+        ITEMS.into_iter().map(|(a, label)| ksni::menu::StandardItem { label: tr(label).into(), activate: Box::new(move |t: &mut Self, _xdg_token| (t.on)(a)), ..Default::default() }.into()).collect()
     }
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.up.store(true, Ordering::Relaxed);
     }
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         self.up.store(false, Ordering::Relaxed);
         true // keep running: the host may come back (e.g. a shell restart)
     }
@@ -136,11 +136,11 @@ pub fn spawn(_rt: &tokio::runtime::Runtime, png: &[u8], on: impl Fn(Action) + Se
     }
     let on = Arc::new(on);
     let on2 = on.clone();
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         if let Some((_, a)) = ids.iter().find(|(id, _)| *id == e.id) {
             on(*a)
         }
-    }));
+    })));
     TrayIconEvent::set_event_handler(Some(move |e| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
             on2(Action::Toggle)

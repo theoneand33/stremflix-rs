@@ -105,10 +105,10 @@ mod tests {
 
     #[test]
     fn decode_shrinks_to_cover_the_target_only() {
-        assert_eq!(decode_poster(&png(400, 600), Some([100, 100])).unwrap().size, [100, 150], "keeps the aspect ratio, covers both sides");
-        assert_eq!(decode_poster(&png(50, 75), Some([100, 100])).unwrap().size, [50, 75], "never upscales");
-        assert_eq!(decode_poster(&png(400, 600), None).unwrap().size, [400, 600], "no target keeps full size");
-        assert_eq!(decode_poster(&png(4000, 1), Some([100, 1])).unwrap().size, [4000, 1], "covers the tighter side");
+        assert_eq!(decode_poster(&png(400, 600), Some([100, 100])).unwrap().resolution(), [100, 150], "keeps the aspect ratio, covers both sides");
+        assert_eq!(decode_poster(&png(50, 75), Some([100, 100])).unwrap().resolution(), [50, 75], "never upscales");
+        assert_eq!(decode_poster(&png(400, 600), None).unwrap().resolution(), [400, 600], "no target keeps full size");
+        assert_eq!(decode_poster(&png(4000, 1), Some([100, 1])).unwrap().resolution(), [4000, 1], "covers the tighter side");
         assert!(decode_poster(b"not an image", None).is_err());
     }
 }

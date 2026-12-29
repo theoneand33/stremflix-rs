@@ -2,7 +2,7 @@
 name = "stremflix-rs"
 version = "0.1.0"
 edition = "2024"
-# eframe/egui 0.37 need 1.95; notify-rust 4.18 needs 1.89.
+# eframe/egui 0.38 need 1.95; notify-rust 4.18 needs 1.89.
 rust-version = "1.95"
 
 [dependencies]
@@ -13,18 +13,18 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.23"
 data-encoding = "2.11.1"
 # glow (OpenGL) instead of the default wgpu: libmpv renders through OpenGL into our framebuffer.
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
 # Only for the feature: eframe doesn't forward it, and without it emoji in addon text (stream titles) need an OS font with outlines.
-egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
 flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.4.3"
 # The time zone features are for "Ends at"; Windows has no zone files, so its build bundles them.
-jiff = { version = "0.2.39", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
-if-addrs = "0.15"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+if-addrs = "0.16"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 keepawake = "0.6"
-libloading = "0.8"
+libloading = "0.9"
 librqbit = { version = "9.1.0", features = ["http-api", "tracing-subscriber-utils"] }
 librqbit-dualstack-sockets = "0.7.0"
 # The router's address, for NAT-PMP.
@@ -35,7 +35,7 @@ percent-encoding = "2.3"
 regex = "1.13"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "socks", "stream"] }
 roxmltree = "0.21"
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rusty-leveldb = "4"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -49,11 +49,11 @@ sys-locale = "0.3"
 tokio = { version = "1.54.1", features = ["full"] }
 # TLS to Chromecasts, with the crypto provider reqwest uses.
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
 unicase = "2.10"
 url = "2.5.8"
-walkdir = "2.5.0"
-qrcode = { version = "0.14", default-features = false }
+walkdir = "3.1.1"
+qrcode = { version = "0.15", default-features = false }
 notify-rust = { version = "4.18.2", default-features = false, features = ["z"] }
 
 # Allocator tuning (src/memory.rs).
@@ -69,12 +69,12 @@ raw-window-handle = "0.6"
 objc2 = "0.6"
 winit = { version = "0.30.13", default-features = false }
 
-# Tray: StatusNotifierItem over D-Bus, on the async-io zbus accesskit already uses (no GTK, unlike tray-icon there).
+# Tray: StatusNotifierItem over D-Bus, on tokio (no GTK, unlike tray-icon there).
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3.7", default-features = false, features = ["async-io"] }
+ksni = { version = "0.4.0", default-features = false, features = ["tokio"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = { version = "0.26.1", default-features = false }
+tray-icon = { version = "0.29.0", default-features = false }
 
 [dev-dependencies]
 # Certificate of the fake Chromecast.

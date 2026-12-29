@@ -786,7 +786,7 @@ impl App {
             if time_left && !hot {
                 // A TV plays at normal speed, and the 2x of a held key ends with it.
                 let speed = if tv.is_some() { 1.0 } else if p.fast { st.speed / 2.0 } else { st.speed };
-                let ends = trf!("Ends at {time}", time = ends_at(&jiff::Zoned::now(), st.dur - pos, speed));
+                let ends = trf!("Ends at {time}", time = ends_at(&jiff::ZonedDateTime::now(), st.dur - pos, speed));
                 paint.text(pos2(rect.right() - 24.0, by - 24.0), egui::Align2::RIGHT_CENTER, ends, egui::FontId::proportional(13.0), Color32::from_gray(200).gamma_multiply(a));
                 // Paused, the clock moves on without the video.
                 ctx.request_repaint_after(Duration::from_secs(5));
