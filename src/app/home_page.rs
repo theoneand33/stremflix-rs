@@ -60,7 +60,7 @@ impl App {
         // Store membership with watch history, even before the filter is enabled.
         // Merely visiting a series must not create history.
         if self.series_keys.get(&key) == Some(&keys)
-            || (!self.series_keys.contains_key(&key) && !keys.iter().any(|k| self.watched_keys.contains(k)))
+            || (!self.switches.library_progress && !self.switches.poster_menu && !self.series_keys.contains_key(&key) && !keys.iter().any(|k| self.watched_keys.contains(k)))
         {
             return;
         }
@@ -71,15 +71,7 @@ impl App {
     }
 
     pub(crate) fn visible_title(&self, m: &MetaPreview) -> bool {
-        if !self.switches.hide_watched {
-            return true;
-        }
-        let key = key::item(&m.kind, &m.id);
-        // An imported series-level mark can mean only some episodes were watched.
-        match self.series_keys.get(&key) {
-            Some(keys) if !keys.is_empty() => keys.iter().any(|k| !self.watched_keys.contains(k)),
-            _ => m.kind == "series" || !self.watched_keys.contains(&key),
-        }
+        !self.switches.hide_watched || self.unwatched(m)
     }
 
     fn personal_rows(&self) -> impl Iterator<Item = (&'static str, &'static str, &[MetaPreview])> {
@@ -527,6 +519,9 @@ impl App {
                     for p in &self.recent {
                         let (r, rect) = card(ui, CARD, &p.title);
                         self.paint_poster(ui, &r, rect, &p.poster, &p.title, &mut want);
+                        if self.switches.poster_menu && let Some(meta) = self.progress_meta(p) {
+                            self.poster_menu(ui, &r, rect, &meta);
+                        }
                         // Unknown duration: no total and no progress bar.
                         let at = if p.duration > 0.0 { format!("{} / {}", fmt_time(p.position), fmt_time(p.duration)) } else { fmt_time(p.position) };
                         card_caption(ui, &r, &p.title, &at);
@@ -584,6 +579,7 @@ impl App {
                         let label = format!("{} S{}E{}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0));
                         let (r, rect) = card(ui, CARD, &label);
                         self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
+                        self.poster_menu(ui, &r, rect, m);
                         card_caption(ui, &r, &m.name, &format!("S{}E{}{}", v.season.unwrap_or(0), v.episode.unwrap_or(0), v.title.as_deref().map(|t| format!(" · {t}")).unwrap_or_default()));
                         if r.on_hover_text(label).clicked() {
                             fresh_click = Some((m.clone(), v.id.clone()));
@@ -606,6 +602,7 @@ impl App {
                         };
                         card_caption(ui, &r, &w.title, &seen);
                         let meta = key::split(&w.key).map(|(kind, id)| MetaPreview { id: id.into(), kind: kind.into(), name: w.title.clone(), poster: w.poster.clone(), ..Default::default() });
+                        if let Some(m) = &meta { self.poster_menu(ui, &r, rect, m); }
                         if card_play(ui, &r, rect, &w.title) {
                             quick = meta.clone();
                         }
@@ -735,6 +732,7 @@ impl App {
             let (r, rect) = card(ui, CARD, &m.name);
             self.paint_poster(ui, &r, rect, &m.poster, &m.name, want);
             meta_caption(ui, &r, rect, m);
+            self.poster_menu(ui, &r, rect, m);
             if card_play(ui, &r, rect, &m.name) {
                 *quick = Some(m.clone());
             }

@@ -61,6 +61,12 @@ The header shows Home, Discover and Library. Discover keeps the same name at eve
 
 ### Library and Home rows
 
+Settings → Customize Home offers three Library options, all off by default.
+
+- **Show poster actions and right-click menus** adds a three-dot button to title cards. Use it or right-click to choose a source, mark a title watched or unwatched, save or remove it, or change its membership in existing folders. For a series, Choose source opens the episode list.
+- **Show unwatched filter and episode counts in Library** adds an Unwatched checkbox to Saved titles. Badges show how many episodes remain out of the total listed by the addon. Series without an episode list stay visible without a badge.
+- **Show storage usage in Library downloads** adds **Check storage usage** to Library → Downloads. Press it to measure completed movies, episodes, other downloads and partial files on disk. Press again to refresh the snapshot.
+
 Library separates Saved titles, Calendar, Downloads and Local files. Saved titles and Local files have independent filters. Back from a title returns to the page you opened it from.
 
 Saved titles shows folders first, followed by posters. Existing lists become top-level folders. Open a folder to create another inside it, and use the breadcrumbs to return to any parent. Enter a name and choose **New folder** or **Rename**. Deleting a folder requires confirmation and removes its subfolders too. All titles stay saved.
@@ -79,13 +85,13 @@ Settings → Customize Home moves, hides, and renames the catalog rows on Home f
 
 On a title page, **Pin to Home** adds the title to the Pinned row. **Unpin from Home** removes it. **Copy title** copies the name, including the season, episode number and episode title when an episode is selected.
 
-Settings → Customize Home has two optional switches. **Show recently viewed titles** remembers the last 20 title pages opened while enabled, newest first. **Hide watched titles on Home and Discover** filters the banner, personal rows and catalogs and hides Watch It Again. Continue Watching, search and the Library stay available. A series stays visible until every episode in its known episode list is marked watched. An imported episode count alone cannot establish completion.
+Settings → Customize Home also controls watched and recently viewed titles. **Show recently viewed titles** remembers the last 20 title pages opened while enabled, newest first. **Hide watched titles on Home and Discover** filters the banner, personal rows and catalogs and hides Watch It Again. Continue Watching, search and the Library stay available. A series stays visible until every episode in its known episode list is marked watched. An imported episode count alone cannot establish completion.
 
 ### Playing
 
 Hover a poster and press its play button. Continue Watching resumes the saved stream. At 90% of a series episode, the next unwatched episode takes its place and starts from the beginning unless it already has saved progress. Clicking elsewhere on a poster opens the stream picker. The × in a Continue Watching card's corner removes it from the row, and the arrow beside it starts over from the beginning; so does the arrow beside Play on a started title's page.
 
-In **Streams**, filter by resolution, maximum size (decimal GB), and minimum seeders. **Sort by** orders all addons together, with ties in their original order and unknown values last. Choose **Unknown** to see streams with missing or conflicting values. **Reset** restores every stream in addon order. These controls apply only to the current picker and leave autoplay unchanged.
+In **Streams**, filter by resolution, maximum size (decimal GB), and minimum seeders. **Sort by** orders all addons together, with ties in their original order and unknown values last. Choose **Unknown** to see streams with missing or conflicting values. **Reset** restores every stream in the initial order, including any preferred resolution. These controls apply only to the current picker and leave autoplay unchanged.
 
 For series, pick a season and episode. ⏭ in the player opens the next episode, or the next item of the [queue](#queue). If the current stream has a `bingeGroup`, the next episode autoplays a stream from the same group (toggle in Settings); otherwise the app plays the only stream or shows the picker.
 
@@ -161,7 +167,13 @@ When a file has chapters, the previous and next chapter buttons are beside Next 
 
 The Subtitles panel loads a subtitle file by path, and so does dropping one (SRT, ASS, SSA, VTT, SUB) on the player. It also sets the font; Settings → Subtitles → Subtitle font takes the name of any installed one. Subtitles with a style of their own (ASS) keep their font. Subtitle and audio delay are remembered for each video (each episode on its own); others start at 0.
 
+Settings → Player → **Preferred stream quality** remembers a resolution for this profile. Matching labels in new stream lists come first, including 4K for 2160p. Quick play still respects a saved source or binge group. Choose **Addon order** to restore the default.
+
 These switches in Settings → Player are off by default:
+
+- **Show bookmarks in Playback** lets you name and save the current position. Click a saved name to jump back or × to delete it. Bookmarks are local to the profile and video.
+- **Show second track in Subtitles** adds a second selector to the local player. Choose two different tracks. Select Off in the second list to return to one.
+- **Discord Rich Presence** requires a running Discord desktop client. Save your Discord application's public numeric ID, then turn on sharing. The app sends a fixed “Watching a video” or “Paused” status over local Discord IPC, along with the application ID and process ID. It sends no titles, paths, stream URLs or credentials. Stopping playback or disabling sharing disconnects.
 
 - **Skip intros and recaps automatically**: uses the same spans as the Skip button, each once, so you can go back into one.
 - **Ask "Are you still watching?" after 3 episodes**: when three episodes in a row started by themselves and you pressed or moved nothing, the player asks before the next one. Items of the queue count too.

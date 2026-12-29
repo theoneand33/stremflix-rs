@@ -1,4 +1,8 @@
 pub(crate) mod account;
+pub(crate) mod bookmarks;
+pub(crate) mod poster_menu;
+pub(crate) mod presence;
+pub(crate) mod storage;
 pub(crate) mod addons_page;
 pub(crate) mod auto_download;
 pub(crate) mod casting;

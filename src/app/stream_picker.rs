@@ -1,4 +1,4 @@
-//! A view over the addon's original list. Only row indices are filtered and reordered.
+//! A view over the playback-ordered list. Only row indices are filtered and reordered.
 
 use crate::{Stream, dropdown, egui, muted, small_button, tr};
 use regex::Regex;
@@ -36,24 +36,31 @@ fn size(n: &str, unit: &str) -> Option<u64> {
     (bytes >= 1.0 && bytes < u64::MAX as f64).then(|| bytes.round() as u64)
 }
 
+fn fields(s: &Stream) -> impl Iterator<Item = &String> {
+    [&s.name, &s.title, &s.description, &s.hints.filename].into_iter().flatten()
+}
+
+pub(crate) fn resolution(s: &Stream) -> Option<u64> {
+    unique(fields(s)
+        .flat_map(|text| text.split(|c: char| !c.is_alphanumeric()))
+        .filter_map(|token| match token {
+            "4K" | "4k" => Some(2160),
+            "8K" | "8k" => Some(4320),
+            _ => {
+                let n = token.strip_suffix(['p', 'P'])?.parse().ok()?;
+                RESOLUTIONS.contains(&n).then_some(n)
+            }
+        }).map(Some))
+}
+
 impl Facts {
     fn read(s: &Stream) -> Self {
         static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)([0-9.,]+)\s*([kmgt]i?b)\b").unwrap());
         static SEEDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:👤\u{fe0f}?|\bseed(?:er)?s?\s*[:=]?)\s*([0-9.,]+)|([0-9.,]+)\s*seed(?:er)?s?\b").unwrap());
 
-        let fields = [&s.name, &s.title, &s.description, &s.hints.filename].into_iter().flatten();
-        let quality = unique(fields.clone()
-            .flat_map(|text| text.split(|c: char| !c.is_alphanumeric()))
-            .filter_map(|token| match token {
-                "4K" | "4k" => Some(2160),
-                "8K" | "8k" => Some(4320),
-                _ => {
-                    let n = token.strip_suffix(['p', 'P'])?.parse().ok()?;
-                    RESOLUTIONS.contains(&n).then_some(n)
-                }
-            }).map(Some));
+        let quality = resolution(s);
         // Precise byte counts take precedence over rounded text (which may describe a pack).
-        let bytes = s.hints.video_size.filter(|&n| n > 0).or_else(|| unique(fields.clone().flat_map(|text| {
+        let bytes = s.hints.video_size.filter(|&n| n > 0).or_else(|| unique(fields(s).flat_map(|text| {
             SIZE.captures_iter(text).map(|c| {
                 let m = c.get(1)?;
                 // Reject numeric suffixes, signed sizes and transfer rates.
@@ -63,7 +70,7 @@ impl Facts {
                 size(m.as_str(), &c[2])
             })
         })));
-        let seeders = unique(fields.flat_map(|text| SEEDS.captures_iter(text).map(|c| {
+        let seeders = unique(fields(s).flat_map(|text| SEEDS.captures_iter(text).map(|c| {
             let m = c.get(1).or_else(|| c.get(2))?;
             let invalid = if c.get(1).is_some() {
                 text[m.end()..].starts_with(attached)

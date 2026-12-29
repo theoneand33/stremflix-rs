@@ -137,6 +137,18 @@ impl App {
         }
     }
 
+    pub(crate) fn saved_title(&self, meta: &MetaPreview) -> SavedTitle {
+        let key = key::item(&meta.kind, &meta.id);
+        if let Some(t) = self.saved.iter().find(|t| t.key == key) {
+            return t.clone();
+        }
+        let t = SavedTitle { key, title: meta.name.clone(), kind: meta.kind.clone(), poster: meta.poster.clone(), year: None, rating: None, last_watched: None };
+        match self.details.as_ref().filter(|d| d.kind == meta.kind && d.id == meta.id).map(saved_facts) {
+            Some((year, rating)) => SavedTitle { year, rating, ..t },
+            None => t,
+        }
+    }
+
     /// Add the selected title to the library, or remove it. Returns whether the write succeeded.
     pub(crate) fn toggle_saved(&mut self, meta: &MetaPreview) -> bool {
         let key = key::item(&meta.kind, &meta.id);
@@ -145,11 +157,7 @@ impl App {
             self.lists.iter_mut().for_each(|l| _ = l.keys.remove(&key));
             self.db.remove_saved_title(&key)
         } else {
-            let t = SavedTitle { key, title: meta.name.clone(), kind: meta.kind.clone(), poster: meta.poster.clone(), year: None, rating: None, last_watched: None };
-            let t = match self.details.as_ref().filter(|d| d.kind == meta.kind && d.id == meta.id).map(saved_facts) {
-                Some((year, rating)) => SavedTitle { year, rating, ..t },
-                None => t,
-            };
+            let t = self.saved_title(meta);
             self.db.add_saved_title(&t).map(|_| self.saved.insert(0, t))
         };
         if let Err(e) = res {
@@ -256,6 +264,9 @@ impl App {
         self.folder_controls(ui);
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
+            if self.switches.library_progress {
+                ui.checkbox(&mut self.unwatched_only, tr("Unwatched"));
+            }
             let before = self.lib_sort;
             dropdown(ui, "lib_sort", tr("Sort by"), self.lib_sort.label(), |ui| {
                 for s in [LibSort::Added, LibSort::Title, LibSort::Watched, LibSort::Rating, LibSort::Year] {
@@ -291,6 +302,7 @@ impl App {
             .filter(|t| list.is_none_or(|l| l.keys.contains(&t.key)))
             .filter(|t| !collapsed.contains(&t.key))
             .filter_map(SavedTitle::preview)
+            .filter(|m| !self.switches.library_progress || !self.unwatched_only || self.unwatched(m))
             .collect();
         if !items.is_empty() && self.lib_select.is_none() {
             let label = format!("{}  {}", icons::SHUFFLE, tr("Surprise me"));
@@ -350,6 +362,12 @@ impl App {
                 }
                 self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
                 meta_caption(ui, &r, rect, m);
+                if self.switches.library_progress && let Some((left, total)) = self.remaining(key) {
+                    card_badge(ui, rect, &trf!("{left} of {total} left", left, total));
+                }
+                if self.lib_select.is_none() {
+                    self.poster_menu(ui, &r, rect, m);
+                }
                 let destination = Destination::Title(key);
                 if destination.drop_target(ui, &r, rect) {
                     drop_on = Some(destination);
@@ -435,6 +453,7 @@ impl App {
 
     fn ui_downloads(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if self.switches.storage { self.storage_panel(ui); }
         if self.downloads.is_empty() && self.queue.jobs().is_empty() {
             muted(ui, tr("Nothing downloaded yet. Open a title and choose \"Download\" on a stream."));
         }

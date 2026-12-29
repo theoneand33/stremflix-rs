@@ -284,9 +284,13 @@ impl App {
 
     fn settings_home(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
         let ctx = ui.ctx().clone();
+        let needed_episodes = self.switches.library_progress || self.switches.poster_menu;
         ui.scope(|ui| {
             ui.set_max_width(row_width(ui));
             for (label, setting, on) in [
+                (tr("Show poster actions and right-click menus"), &settings::POSTER_MENU, &mut self.switches.poster_menu),
+                (tr("Show unwatched filter and episode counts in Library"), &settings::LIBRARY_PROGRESS, &mut self.switches.library_progress),
+                (tr("Show storage usage in Library downloads"), &settings::STORAGE, &mut self.switches.storage),
                 (tr("Hide watched titles on Home and Discover"), &settings::HIDE_WATCHED, &mut self.switches.hide_watched),
                 (tr("Show recently viewed titles"), &settings::VIEWED, &mut self.switches.viewed),
             ] {
@@ -295,6 +299,9 @@ impl App {
                 }
             }
         });
+        if !needed_episodes && (self.switches.library_progress || self.switches.poster_menu) {
+            self.fetch_new_episodes(&ctx);
+        }
         let (mut swap, mut toggle, mut reset, mut renamed) = (None, None, false, false);
         let n = self.home_all.len();
         for (i, (key, default)) in self.home_all.iter().enumerate() {
@@ -380,6 +387,24 @@ impl App {
     }
 
     fn settings_player(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
+        let choices = [(tr("Addon order"), ""), ("2160p", "2160p"), ("1080p", "1080p"), ("720p", "720p"), ("480p", "480p")].map(|(label, value)| (label, value.to_owned()));
+        if combo_row(ui, tr("Preferred stream quality"), &mut self.quality, &choices) {
+            save.push(settings::QUALITY.entry(&self.quality));
+        }
+        if form_row(ui, tr("Discord application ID"), &mut self.discord_input, tr("Numeric ID"), tr("Save"), Some(tr("Use your Discord application's public ID")), true) {
+            if self.discord_input.is_empty() || super::presence::valid_id(&self.discord_input) {
+                self.discord_id.clone_from(&self.discord_input);
+                save.push(settings::DISCORD_ID.entry(&self.discord_id));
+            } else {
+                report(&mut self.error, tr("Enter a valid Discord application ID to connect."));
+            }
+        }
+        if switch_row(ui, tr("Discord Rich Presence · share playing or paused status only"), &mut self.switches.discord).changed() {
+            save.push(settings::DISCORD.entry(&self.switches.discord));
+        }
+        if self.switches.discord && !super::presence::valid_id(&self.discord_id) {
+            muted(ui, tr("Enter a valid Discord application ID to connect."));
+        }
         if form_row(ui, tr("External player"), &mut self.external_player, "vlc", tr("Save"), Some(tr("Command run with the stream URL; no shell")), true) {
             save.push(settings::EXTERNAL_PLAYER.entry(&self.external_player.trim().to_string()));
         }
@@ -395,6 +420,8 @@ impl App {
                 save.push(settings::INTRODB.entry(&self.introdb));
             }
             for (label, setting, on) in [
+                (tr("Show bookmarks in Playback"), &settings::BOOKMARKS, &mut self.switches.bookmarks),
+                (tr("Show second track in Subtitles"), &settings::DUAL_SUBS, &mut self.switches.dual_subs),
                 (tr("Skip intros and recaps automatically"), &settings::AUTO_SKIP, &mut self.switches.auto_skip),
                 (tr("Ask \"Are you still watching?\" after 3 episodes"), &settings::STILL_WATCHING, &mut self.switches.still_watching),
                 (tr("Show time left and when the video ends"), &settings::TIME_LEFT, &mut self.switches.time_left),

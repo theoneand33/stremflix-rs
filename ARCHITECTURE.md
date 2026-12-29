@@ -25,8 +25,9 @@ src/stremio_account.rs  Two-way sync with a Stremio account (api.strem.io)
 src/main.rs     The GUI binary: `App` state, the message loop (`handle`), `logic`/`ui`, startup
 src/app/        One file per GUI feature. account decides when the Stremio account syncs. auto_download keeps series' next episodes on disk and deletes watched ones. Rules without egui: cli, catalog (rows, paging), episodes (watch order, new/upcoming,
                 notified), playback (minimize pause, sleep timer, autoplay, automatic skips, chapters, typed times), posters (image cache), saved (Library sort/filter/selection),
-                streams (autoplay pick, headers, hash-matched subtitles), casting (the player page as a TV's remote), geo, video (mpv framebuffer), request (what is played and the title it came from),
+                streams (preferred resolution, autoplay pick, headers, hash-matched subtitles), casting (the player page as a TV's remote), geo, video (mpv framebuffer), request (what is played and the title it came from),
                 fallback (trying another stream when one fails), file_picker (files of a torrent), player_window (separate window and mini player), shortcuts (what the player's quick keys do, and the list of all shortcuts), still_watching (the question after unattended episodes). Pages as `impl App`:
+                poster_menu (title actions and episode counts), bookmarks (named playback positions), storage (download size snapshots), presence (opt-in Discord desktop IPC with fixed status messages),
                 home_page, queue_page (the play queue's buttons and list, and going on to its next item), discover_page, addons_page, library_page, settings_page, shortcut_settings (its Keyboard shortcuts section), player_page, header, navigation, images
 src/widgets.rs  Reusable egui widgets, theme and fonts; no app state or addon types
 test-addon/     Std-only HTTP addon server (lib + bin). The bin can also seed via librqbit.

@@ -225,7 +225,7 @@ pub(crate) fn next_speed(now: f64, dir: i32) -> f64 {
 
 /// The track after the selected one of `kind`; subtitles also go through off (`Some(None)`). `None` when there is nothing to change to.
 pub(crate) fn next_track<'a>(tracks: &'a [Track], kind: &str) -> Option<Option<&'a Track>> {
-    let of_kind: Vec<&Track> = tracks.iter().filter(|t| t.kind == kind).collect();
+    let of_kind: Vec<&Track> = tracks.iter().filter(|t| t.kind == kind && !t.secondary).collect();
     let next = of_kind.iter().position(|t| t.selected).map_or(0, |i| i + 1);
     match of_kind.get(next) {
         Some(t) => Some(Some(t)),
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn track_cycling_goes_through_off_for_subtitles_only() {
-        let t = |kind: &str, id, selected| Track { id, kind: kind.into(), label: String::new(), lang: None, selected, forced: false, external: None };
+        let t = |kind: &str, id, selected| Track { id, kind: kind.into(), label: String::new(), lang: None, selected, secondary: false, forced: false, external: None };
         let id = |r: Option<Option<&Track>>| r.map(|t| t.map(|t| t.id));
         let on = |sub: i64, audio: i64| [t("sub", 1, sub == 1), t("sub", 2, sub == 2), t("audio", 1, audio == 1), t("audio", 2, audio == 2)];
         assert_eq!(id(next_track(&on(0, 1), "sub")), Some(Some(1)));

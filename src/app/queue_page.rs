@@ -272,7 +272,8 @@ impl App {
     /// Play the queued title from the stream it last played from, else like the next episode of a series: from the binge group or
     /// the only stream. Otherwise its page opens for the user to choose.
     pub(crate) fn play_queued_from(&mut self, ctx: &egui::Context, q: QueuedStreams) {
-        let QueuedStreams { origin: mut o, meta, streams, subs, saved, sleep, nav } = q;
+        let QueuedStreams { origin: mut o, meta, mut streams, subs, saved, sleep, nav } = q;
+        prefer_quality(&mut streams, &self.quality);
         let (key, title) = o.key();
         match nav {
             Some(nav) if nav != self.nav => return self.end_lookup(nav),

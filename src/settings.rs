@@ -92,6 +92,16 @@ macro_rules! number {
     };
 }
 
+pub const POSTER_MENU: Setting<bool> = flag("poster_menu", || false);
+pub const LIBRARY_PROGRESS: Setting<bool> = flag("library_progress", || false);
+pub const BOOKMARKS: Setting<bool> = flag("bookmarks", || false);
+pub const DUAL_SUBS: Setting<bool> = flag("dual_subs", || false);
+pub const STORAGE: Setting<bool> = flag("storage", || false);
+pub const DISCORD: Setting<bool> = flag("discord", || false);
+pub const QUALITY: Setting<String> = text("preferred_quality");
+pub const DISCORD_ID: Setting<String> = text("discord_id");
+pub const MARKS: Setting<Vec<(u64, String)>> = Setting::new("bookmarks_at", Vec::new, |s| serde_json::from_str(s).ok(), |v| serde_json::to_string(v).unwrap_or_default());
+
 pub const THEME_LIGHT: Setting<bool> = Setting::new("theme", || false, |s| Some(s == "light"), |l| if *l { "light" } else { "dark" }.into());
 /// Accent color by name; the widgets decide what an unknown one shows.
 pub const ACCENT: Setting<String> = text("accent");
@@ -278,6 +288,12 @@ pub struct Switches {
     pub cinema: bool,
     pub hide_watched: bool,
     pub viewed: bool,
+    pub poster_menu: bool,
+    pub library_progress: bool,
+    pub bookmarks: bool,
+    pub dual_subs: bool,
+    pub storage: bool,
+    pub discord: bool,
 }
 
 pub fn switches(db: &Db) -> Result<Switches> {
@@ -292,6 +308,12 @@ pub fn switches(db: &Db) -> Result<Switches> {
         cinema: CINEMA.get(db)?,
         hide_watched: HIDE_WATCHED.get(db)?,
         viewed: VIEWED.get(db)?,
+        poster_menu: POSTER_MENU.get(db)?,
+        library_progress: LIBRARY_PROGRESS.get(db)?,
+        bookmarks: BOOKMARKS.get(db)?,
+        dual_subs: DUAL_SUBS.get(db)?,
+        storage: STORAGE.get(db)?,
+        discord: DISCORD.get(db)?,
     })
 }
 
@@ -423,10 +445,10 @@ mod tests {
     fn switches_are_off_until_turned_on() {
         let (_d, db) = db();
         assert_eq!(switches(&db).unwrap(), Switches::default());
-        for s in [&AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS, &REWIND_RESUME, &EARLY_CURSOR, &CINEMA, &HIDE_WATCHED, &VIEWED] {
+        for s in [&AUTO_SKIP, &STILL_WATCHING, &TIME_LEFT, &CHAPTER_MARKS, &HIDE_SPOILERS, &REWIND_RESUME, &EARLY_CURSOR, &CINEMA, &HIDE_WATCHED, &VIEWED, &POSTER_MENU, &LIBRARY_PROGRESS, &BOOKMARKS, &DUAL_SUBS, &STORAGE, &DISCORD] {
             s.set(&db, &true).unwrap();
         }
-        assert_eq!(switches(&db).unwrap(), Switches { auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true, rewind_resume: true, early_cursor: true, cinema: true, hide_watched: true, viewed: true });
+        assert_eq!(switches(&db).unwrap(), Switches { auto_skip: true, still_watching: true, time_left: true, chapter_marks: true, hide_spoilers: true, rewind_resume: true, early_cursor: true, cinema: true, hide_watched: true, viewed: true, poster_menu: true, library_progress: true, bookmarks: true, dual_subs: true, storage: true, discord: true });
     }
 
     #[test]
