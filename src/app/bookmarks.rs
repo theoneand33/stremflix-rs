@@ -37,7 +37,7 @@ impl Bookmarks {
         for (i, (ms, name)) in self.entries.iter().flatten().enumerate() {
             let at = *ms as f64 / 1000.;
             ui.horizontal(|ui| {
-                if small_button(ui, icons::X).on_hover_text(tr("Delete bookmark")).clicked() {
+                if icon_button(ui, icons::X, tr("Delete bookmark"), true).clicked() {
                     remove = Some(i);
                 }
                 if ui.link(format!("{}  {name}", fmt_time(at))).clicked() {

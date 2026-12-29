@@ -38,7 +38,7 @@ fn measure(files: Vec<(usize, PathBuf)>) -> Usage {
 impl App {
     pub(crate) fn storage_panel(&mut self, ui: &mut egui::Ui) {
         if matches!(self.storage, Storage::Scanning) {
-            ui.spinner();
+            loading(ui, tr("Loading…"));
             return;
         }
         if small_button(ui, tr("Check storage usage")).clicked() {

@@ -2,6 +2,16 @@
 
 use crate::*;
 
+/// An `end_row` whose choices, `size` in all, are added from left to right, so Tab goes through them in that order.
+fn end_group(ui: &mut egui::Ui, label: &str, size: egui::Vec2, add: impl FnOnce(&mut egui::Ui)) {
+    end_row(ui, label, size.y, |ui, _| {
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            add(ui);
+        });
+    });
+}
+
 impl App {
     /// Profile switcher and the child-safe lock. True while the profile is locked: the rest of Settings stays hidden.
     pub(crate) fn ui_profile(&mut self, ui: &mut egui::Ui) -> bool {
@@ -19,15 +29,16 @@ impl App {
             return self.locked();
         }
         let names = profile::list(&self.root);
-        let switch = field_row(ui, tr("Profile"), |ui, _| {
+        let switch = end_row(ui, tr("Profile"), 32.0, |ui, _| {
             ui.spacing_mut().combo_width = 160.0;
+            let switch = small_button_enabled(ui, tr("Switch"), self.profile_next != self.profile).clicked();
             dropdown(ui, "profiles", tr("Profile"), shown(&self.profile_next), |ui| {
                 for name in std::iter::once(String::new()).chain(names) {
                     let label = shown(&name);
                     ui.selectable_value(&mut self.profile_next, name, label);
                 }
             });
-            small_button_enabled(ui, tr("Switch"), self.profile_next != self.profile).clicked()
+            switch
         });
         if switch {
             self.request_profile(ui.ctx(), self.profile_next.clone());
@@ -81,24 +92,13 @@ impl App {
     }
 
     pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(20.0);
+        browse_heading(ui, tr("Settings"));
         if self.locked() {
             section_heading(ui, tr("Profile"));
             self.ui_profile(ui);
             return;
         }
-        let margin = ((ui.available_width() - 910.0) / 2.0).max(0.0);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(margin);
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width() - margin);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                page_heading(ui, tr("Settings"));
-                ui.add_space(22.0);
-                self.settings_layout(ui);
-            });
-        });
+        self.settings_layout(ui);
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, section: Section) {
@@ -138,7 +138,7 @@ impl App {
                 t.relabel(&self.rt);
             }
         }
-        field_row(ui, tr("Theme"), |ui, _| {
+        end_group(ui, tr("Theme"), vec2(280.0, 100.0), |ui| {
             for (name, light) in [(tr("Dark"), false), (tr("Light"), true)] {
                 let selected = self.light == light;
                 let (rect, r) = ui.allocate_exact_size(vec2(136.0, 94.0), Sense::click());
@@ -167,7 +167,7 @@ impl App {
                 }
             }
         });
-        field_row(ui, tr("Accent"), |ui, _| {
+        end_group(ui, tr("Accent"), vec2(144.0, 30.0), |ui| {
             for (i, (name, color)) in ACCENTS.iter().enumerate() {
                 if swatch(ui, tr(name), *color, self.accent == i).clicked() && self.accent != i {
                     self.accent = i;
@@ -255,10 +255,11 @@ impl App {
         } else {
             let mut go = false;
             field_row(ui, tr("Email"), |ui, l| {
-                text_field(ui, egui::TextEdit::singleline(&mut self.login.0).desired_width(260.0)).labelled_by(l);
+                text_field(ui, egui::TextEdit::singleline(&mut self.login.0).desired_width(field_width(ui, 0.0))).labelled_by(l);
             });
             field_row(ui, tr("Password"), |ui, l| {
-                let width = field_width(ui, 100.0).min(260.0); // room for the button, or the spinner while it is busy
+                let spinner = if self.account_busy { ui.spacing().interact_size.y + ui.spacing().item_spacing.x } else { 0.0 };
+                let width = field_width(ui, action_width(ui, tr("Sign in")) + spinner);
                 let r = password_field(ui, egui::TextEdit::singleline(&mut self.login.1).desired_width(width)).labelled_by(l);
                 go = ui.add_enabled_ui(!self.account_busy, |ui| primary_button(ui, tr("Sign in"))).inner.clicked()
                     || !self.account_busy && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -305,10 +306,10 @@ impl App {
         for (i, (key, default)) in self.home_all.iter().enumerate() {
             let title = row_title_of(&self.home_titles, key, default);
             ui.horizontal(|ui| {
-                if ui.add_enabled_ui(i > 0, |ui| small_button(ui, tr("Up"))).inner.clicked() {
+                if icon_button(ui, icons::CARET_UP, &trf!("Move {title} up", title), i > 0).clicked() {
                     swap = Some(i - 1);
                 }
-                if ui.add_enabled_ui(i + 1 < n, |ui| small_button(ui, tr("Down"))).inner.clicked() {
+                if icon_button(ui, icons::CARET_DOWN, &trf!("Move {title} down", title), i + 1 < n).clicked() {
                     swap = Some(i);
                 }
                 let hidden = self.home_hidden.contains(key);
@@ -344,7 +345,7 @@ impl App {
         if self.home_all.is_empty() {
             muted(ui, tr("No catalog rows yet."));
         }
-        if small_button(ui, tr("Reset")).on_hover_text(tr("Addon order, original titles, nothing hidden")).clicked() {
+        if confirm_button(ui, tr("Reset"), tr("Reset the Home rows?"), !self.home_all.is_empty(), Some(tr("Addon order, original titles, nothing hidden"))) {
             reset = true;
         }
         if reset {
@@ -449,19 +450,14 @@ impl App {
             if switch_row(ui, tr("Pause when minimized"), &mut self.pause_on_minimize).changed() {
                 save.push(settings::PAUSE_ON_MINIMIZE.entry(&self.pause_on_minimize));
             }
-            field_row(ui, tr("Default speed"), |ui, _| {
-                chip_row(ui, |ui| {
-                    for sp in SPEEDS {
-                        if pill(ui, &format!("{sp}x"), self.default_speed == sp, egui::Role::RadioButton).clicked() {
-                            self.default_speed = sp;
-                            save.push(settings::DEFAULT_SPEED.entry(&sp));
-                        }
-                    }
-                });
-            });
+            let names = SPEEDS.map(|sp| format!("{sp}x"));
+            let speeds: Vec<_> = names.iter().map(String::as_str).zip(SPEEDS).collect();
+            if combo_row(ui, tr("Default speed"), &mut self.default_speed, &speeds) {
+                save.push(settings::DEFAULT_SPEED.entry(&self.default_speed));
+            }
         });
         for (i, setting, label) in [(0, &settings::SEEK_STEP, tr("Short seek")), (1, &settings::SEEK_STEP_SHIFT, tr("Long seek"))] {
-            field_row(ui, label, |ui, l| {
+            end_row(ui, label, 32.0, |ui, l| {
                 field_style(ui);
                 if ui.add(egui::DragValue::new(&mut self.seek_steps[i]).range(SEEK_STEP_RANGE).suffix(" s")).labelled_by(l).changed() {
                     save.push(setting.entry(&self.seek_steps[i]));
@@ -635,9 +631,11 @@ impl App {
             for t in engine.list() {
                 ui.horizontal(|ui| {
                     if self.confirm_delete == Some(t.id) {
-                        field_label(ui, tr("Delete files?"));
-                        if small_button(ui, tr("Yes")).clicked() {
+                        let answer = widgets::confirm(ui, tr("Delete files?"));
+                        if answer.is_some() {
                             self.confirm_delete = None;
+                        }
+                        if answer == Some(true) {
                             // The engine also refuses the torrent being streamed; this covers a play that started after the prompt.
                             if playing == Some(t.id) {
                                 report(&mut self.error, tr("torrent is playing"));
@@ -652,15 +650,12 @@ impl App {
                                 });
                             }
                         }
-                        if small_button(ui, tr("No")).clicked() {
-                            self.confirm_delete = None;
-                        }
                     } else if playing != Some(t.id) && small_button(ui, tr("Delete")).on_hover_text(tr("Stop and delete its files")).clicked() {
                         self.confirm_delete = Some(t.id);
                     }
                     let state = if t.paused { tr("stopped") } else { tr("running") };
                     let (done, total) = t.progress;
-                    ui.add(egui::Label::new(trf!("{name} - {state}, {percent}% of {size}, uploaded {uploaded}", name = t.name, state, percent = done * 100 / total.max(1), size = fmt_size(total), uploaded = fmt_size(t.uploaded))).truncate());
+                    ui.add(egui::Label::new(trf!("{name} · {state}, {percent}% of {size}, uploaded {uploaded}", name = t.name, state, percent = done * 100 / total.max(1), size = fmt_size(total), uploaded = fmt_size(t.uploaded))).truncate());
                 });
             }
         }
@@ -695,13 +690,13 @@ impl App {
         let mut apply = false;
         if !self.proxy[0].is_empty() {
             field_row(ui, tr("Address"), |ui, l| {
-                text_field(ui, egui::TextEdit::singleline(&mut self.proxy[1]).hint_text("host:port").desired_width(260.0)).labelled_by(l);
+                text_field(ui, egui::TextEdit::singleline(&mut self.proxy[1]).hint_text("host:port").desired_width(field_width(ui, 0.0))).labelled_by(l);
             });
             field_row(ui, tr("Username"), |ui, l| {
-                text_field(ui, egui::TextEdit::singleline(&mut self.proxy[2]).hint_text("optional").desired_width(260.0)).labelled_by(l);
+                text_field(ui, egui::TextEdit::singleline(&mut self.proxy[2]).hint_text("optional").desired_width(field_width(ui, 0.0))).labelled_by(l);
             });
             field_row(ui, tr("Password"), |ui, l| {
-                password_field(ui, egui::TextEdit::singleline(&mut self.proxy[3]).desired_width(260.0)).labelled_by(l);
+                password_field(ui, egui::TextEdit::singleline(&mut self.proxy[3]).desired_width(field_width(ui, 0.0))).labelled_by(l);
             });
         }
         let [kind, addr, user, pass] = &self.proxy;
@@ -778,7 +773,7 @@ impl App {
         } else {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(232.0);
+                    ui.set_width(220.0);
                     for s in Section::ALL {
                         let selected = current == s;
                         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
@@ -796,7 +791,7 @@ impl App {
                         }
                     }
                 });
-                ui.add_space(52.0);
+                ui.add_space(40.0);
                 ui.vertical(|ui| {
                     ui.set_width(row_width(ui));
                     ui.add_space(9.0);

@@ -115,12 +115,7 @@ impl App {
             (tr("Movies watched"), totals.movies.to_string()),
             (tr("Episodes watched"), totals.episodes.to_string()),
         ] {
-            ui.horizontal(|ui| {
-                ui.label(label);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(value).strong().size(20.0));
-                });
-            });
+            end_row(ui, label, 30.0, |ui, _| ui.label(RichText::new(value).strong().size(20.0)));
         }
         ui.add_space(8.0);
         caption(ui, tr("Each movie or episode counts once when playback crosses 90%. Rewatching adds time."));

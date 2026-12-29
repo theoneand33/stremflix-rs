@@ -68,7 +68,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
                 field_label(ui, tr("Order for"));
-                for (k, label) in [("", tr("All")), ("movie", tr("Movies")), ("series", tr("Shows"))] {
+                for (k, label) in [("", tr("All")), ("movie", tr("Movies")), ("series", tr("Series"))] {
                     if pill(ui, label, self.addon_order_kind == k, egui::Role::RadioButton).clicked() {
                         self.addon_order_kind = k.to_string();
                     }
@@ -93,10 +93,10 @@ impl App {
                 ui.add_space(6.0);
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
                     // Order is priority: streams and catalogs of higher addons come first.
-                    if ui.add_enabled_ui(pos > 0, |ui| small_button(ui, tr("Up"))).inner.on_hover_text(tr("Higher priority")).clicked() {
+                    if icon_button(ui, icons::CARET_UP, &trf!("Move {title} up", title = m.name), pos > 0).clicked() {
                         swap = Some(pos - 1);
                     }
-                    if ui.add_enabled_ui(pos + 1 < n, |ui| small_button(ui, tr("Down"))).inner.on_hover_text(tr("Lower priority")).clicked() {
+                    if icon_button(ui, icons::CARET_DOWN, &trf!("Move {title} down", title = m.name), pos + 1 < n).clicked() {
                         swap = Some(pos);
                     }
                     let open = self.addon_details.as_ref() == Some(url);

@@ -89,6 +89,13 @@ impl App {
         suggestions.update(&self.rows);
         let mut open = None;
         egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.85 - 120.0).show(ui, |ui| {
+            // A wash like the other menus: the year and type on the right stay readable on it.
+            let (wash, strong) = (tint(ui, 23), ui.visuals().strong_text_color());
+            let v = ui.visuals_mut();
+            (v.selection.bg_fill, v.selection.stroke.color) = (wash, strong);
+            for st in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+                st.corner_radius = 6.into();
+            }
             for (i, m) in suggestions.items.iter().enumerate() {
                 let selected = suggestions.selected == Some(i);
                 let kind = title_kind(&m.kind);

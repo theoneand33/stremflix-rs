@@ -116,7 +116,7 @@ pub(crate) fn queue_list(ui: &mut egui::Ui, items: &[QueueItem], files: &QueueFi
         }
     });
     ui.add_space(4.0);
-    if link_button(ui, tr("Clear queue")).clicked() {
+    if confirm_button(ui, tr("Clear queue"), tr("Clear the queue?"), true, None) {
         act = Some(QueueAct::Clear);
     }
     act

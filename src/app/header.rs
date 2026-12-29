@@ -63,7 +63,8 @@ impl App {
 
     /// Floating header over the page: logo, centered nav, search and queue buttons, profile menu.
     /// `scrolled`: the page's scroll offset; the header turns solid as content moves under it.
-    pub(crate) fn ui_header(&mut self, ui: &mut egui::Ui, full: egui::Rect, scrolled: f32) {
+    /// `banner`: the page starts with art under the header, not with a title right below it.
+    pub(crate) fn ui_header(&mut self, ui: &mut egui::Ui, full: egui::Rect, scrolled: f32, banner: bool) {
         let ctx = ui.ctx().clone();
         let bar = egui::Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
         let bg = ui.visuals().panel_fill;
@@ -72,7 +73,9 @@ impl App {
         // Hold contrast above the controls, then let the backdrop show through.
         let edge = bg.gamma_multiply(0.8);
         fade(ui.painter(), bar.with_max_y(bar.top() + 30.0), bg, edge);
-        fade(ui.painter(), bar.with_min_y(bar.top() + 30.0).with_max_y(bar.top() + 120.0), edge, Color32::TRANSPARENT);
+        // Longer over art; on the other pages it would dim their title.
+        let end = if banner { 120.0 } else { HEADER_H };
+        fade(ui.painter(), bar.with_min_y(bar.top() + 30.0).with_max_y(bar.top() + end), edge, Color32::TRANSPARENT);
         ui.painter().rect_filled(bar, 0, bg.gamma_multiply((scrolled / 100.0).clamp(0.0, 0.92)));
         let inset = ((full.width() - 1216.0) * 0.5).max(if full.width() < 768.0 { 24.0 } else { 32.0 });
         let inner = bar.shrink2(vec2(inset, 0.0));
@@ -162,7 +165,7 @@ impl App {
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, ctx.content_rect().height() * 0.15));
         let style = ctx.global_style();
         let fill = if style.visuals.dark_mode { Color32::from_rgb(20, 18, 17) } else { style.visuals.window_fill };
-        let frame = egui::Frame::popup(&style).fill(fill).corner_radius(16).inner_margin(0)
+        let frame = egui::Frame::popup(&style).fill(fill).corner_radius(14).inner_margin(0)
             .shadow(egui::epaint::Shadow { offset: [0, 15], blur: 52, spread: 0, color: Color32::from_black_alpha(140) });
         if let Some(suggestions) = &mut self.suggestions {
             suggestions.navigate(ctx);
@@ -177,8 +180,8 @@ impl App {
                     // Tall enough for the ESC tag, so the icon and the field center on it.
                     ui.set_min_height(28.0);
                     ui.label(RichText::new(icons::MAGNIFYING_GLASS).family(phosphor()).size(18.0).color(weak));
-                    let edit = egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search titles, people, genres…")).frame(egui::Frame::NONE).font(egui::FontId::proportional(16.0)).desired_width(ui.available_width() - 52.0);
-                    let r = text_field(ui, edit).accessible_name(tr("Search"));
+                    let edit = egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search titles, people, genres…")).font(egui::FontId::proportional(16.0)).desired_width(ui.available_width() - 52.0);
+                    let r = bare_text_field(ui, edit).accessible_name(tr("Search"));
                     // Checked before focus is taken back below, which would clear `lost_focus`.
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty() {
                         run = Some(self.search.clone());
@@ -199,7 +202,7 @@ impl App {
                 if self.search_history.is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(28.0);
-                        muted(ui, tr("Start typing to search..."));
+                        muted(ui, tr("Start typing to search…"));
                         ui.add_space(28.0);
                     });
                 } else {
@@ -330,11 +333,9 @@ impl App {
         self.search_page = None;
     }
 
-    /// Escape or the mouse's back button: leave the innermost picker, lookup, title or search.
+    /// Escape or the mouse's back button: leave the innermost lookup, title or search.
     pub(crate) fn go_back(&mut self) {
-        if self.file_pick.is_some() {
-            self.clear_file_pick();
-        } else if self.cancel_opening() {
+        if self.cancel_opening() {
             if self.selected.is_none() && self.search_page.is_none() && let Some(tab) = self.browse_origin.take() {
                 self.tab = tab;
             }

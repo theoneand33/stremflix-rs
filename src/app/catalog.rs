@@ -81,7 +81,7 @@ pub(crate) struct SearchPage {
 pub(crate) fn catalog_title(addon: &str, c: &CatalogDef) -> String {
     let (name, kind) = (c.name.as_deref().unwrap_or(&c.id), kind_label(&c.kind));
     let suffix = if name.to_lowercase().contains(&kind.to_lowercase()) { String::new() } else { format!(" ({kind})") };
-    format!("{addon} - {name}{suffix}")
+    format!("{addon} · {name}{suffix}")
 }
 
 /// Stable id of a Home row: `<addon url>|<type>|<catalog id>`.
@@ -165,7 +165,7 @@ pub(crate) fn append_page(items: &mut Vec<MetaPreview>, page: Vec<MetaPreview>) 
 pub(crate) fn title_kind(kind: &str) -> &str {
     match kind {
         "movie" => tr("Movie"),
-        "series" => tr("Series"),
+        "series" => tr("TV series"),
         k => k,
     }
 }
@@ -173,7 +173,7 @@ pub(crate) fn title_kind(kind: &str) -> &str {
 pub(crate) fn kind_label(kind: &str) -> &str {
     match kind {
         "movie" => tr("Movies"),
-        "series" => tr("Shows"),
+        "series" => tr("Series"),
         k => k,
     }
 }

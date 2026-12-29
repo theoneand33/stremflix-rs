@@ -46,12 +46,10 @@ pub(super) fn addon_frame(ui: &egui::Ui) -> egui::Frame {
 pub(super) fn remove_button(ui: &mut egui::Ui, url: &str, confirm: &mut Option<String>) -> bool {
     // A configured URL can't be recovered once removed.
     if confirm.as_deref() == Some(url) {
-        field_label(ui, tr("Uninstall?"));
-        if small_button(ui, tr("Yes")).clicked() {
-            return true;
-        }
-        if small_button(ui, tr("No")).clicked() {
-            *confirm = None;
+        match widgets::confirm(ui, tr("Uninstall?")) {
+            Some(true) => return true,
+            Some(false) => *confirm = None,
+            None => {}
         }
     } else if small_button(ui, tr("Uninstall")).clicked() {
         *confirm = Some(url.to_string());

@@ -139,14 +139,10 @@ pub(crate) fn ui_shortcuts(ui: &mut egui::Ui, rect: egui::Rect, shortcuts: &Shor
     });
     // Not just "shortcuts": that is the id of the button that opens it.
     let card = egui::Area::new(ui.scope_id().with("shortcuts_list")).order(egui::Order::Tooltip).pivot(egui::Align2::CENTER_CENTER).fixed_pos(rect.center()).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(surface(250)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(12).inner_margin(20).show(ui, |ui| {
+        egui::Frame::new().fill(surface(250)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(14).inner_margin(20).show(ui, |ui| {
             ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
             ui.set_width((rect.width() - 80.0).min(480.0));
-            let mut close = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Keyboard shortcuts")).size(18.0).family(bold()).color(Color32::WHITE));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = small_button(ui, tr("Close")).clicked());
-            });
+            let close = dialog_head(ui, tr("Keyboard shortcuts"));
             ui.add_space(10.0);
             // Both bounds: the Area's first-frame size guess would otherwise cap it lower.
             let body = (rect.height() - 140.0).max(80.0);
