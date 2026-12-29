@@ -40,7 +40,7 @@ impl LibKind {
         match self {
             Self::All => tr("All types"),
             Self::Movie => tr("Movies"),
-            Self::Series => tr("Shows"),
+            Self::Series => tr("Series"),
         }
     }
 

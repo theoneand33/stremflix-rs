@@ -38,34 +38,39 @@ impl App {
         }
         popup.show(|ui| {
             let key = key::item(&m.kind, &m.id);
-            let row = |ui: &mut egui::Ui, label: &str, action| {
-                if ui.button(label).clicked() {
+            let on = self.unwatched(m);
+            let mark = match (m.kind == "series", on) {
+                (true, true) => tr("Mark series watched"),
+                (true, false) => tr("Mark series unwatched"),
+                (false, true) => tr("Mark watched"),
+                (false, false) => tr("Mark unwatched"),
+            };
+            let (save_icon, save) = if self.saved.iter().any(|t| t.key == key) { (icons::X, tr("Remove from library")) } else { (icons::PLUS, tr("Add to library")) };
+            // Translations can be long.
+            let width = |label: &str| ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(15.0), Color32::WHITE).size().x + 50.0;
+            ui.set_width([tr("Choose source"), mark, save].into_iter().map(width).fold(220.0, f32::max));
+            let send = |ui: &mut egui::Ui, r: egui::Response, action| {
+                if r.clicked() {
                     let _ = self.tx.send(Msg::PosterAction(m.clone(), action));
                     wake_main(ui.ctx());
                     ui.close();
                 }
             };
-            row(ui, tr("Choose source"), Action::Choose);
-            {
-                let on = self.unwatched(m);
-                let label = match (m.kind == "series", on) {
-                    (true, true) => tr("Mark series watched"),
-                    (true, false) => tr("Mark series unwatched"),
-                    (false, true) => tr("Mark watched"),
-                    (false, false) => tr("Mark unwatched"),
-                };
-                row(ui, label, Action::Watched(on));
-            }
-            row(ui, if self.saved.iter().any(|t| t.key == key) { tr("Remove from Library") } else { tr("+ Library") }, Action::Save);
+            let row = |ui: &mut egui::Ui, icon, label, action| {
+                let r = menu_item(ui, icon, label);
+                send(ui, r, action);
+            };
+            row(ui, icons::LIST, tr("Choose source"), Action::Choose);
+            row(ui, if on { icons::EYE } else { icons::EYE_SLASH }, mark, Action::Watched(on));
+            row(ui, save_icon, save, Action::Save);
             if !self.lists.is_empty() {
-                ui.menu_button(tr("Folders"), |ui| {
-                    egui::ScrollArea::vertical().max_height(240.).show(ui, |ui| {
-                        for folder in &self.lists {
-                            let add = !folder.keys.contains(&key);
-                            let label = format!("{} {}", if add { "+" } else { "−" }, folder.name);
-                            row(ui, &label, Action::Folder(folder.id, add));
-                        }
-                    });
+                menu_heading(ui, tr("Folders"));
+                egui::ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                    for folder in &self.lists {
+                        let filed = folder.keys.contains(&key);
+                        let r = menu_row(ui, &folder.name, filed);
+                        send(ui, r, Action::Folder(folder.id, !filed));
+                    }
                 });
             }
         });

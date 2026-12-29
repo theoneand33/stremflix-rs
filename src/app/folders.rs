@@ -17,9 +17,9 @@ fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut an
         at = folder.parent;
     }
     let mut next = current;
-    ui.horizontal_wrapped(|ui| {
+    chip_row(ui, |ui| {
         let mut crumb = |ui: &mut egui::Ui, id, name: &str| {
-            let r = ui.selectable_label(current == id, name);
+            let r = pill(ui, name, current == id, egui::Role::Button);
             if current != id {
                 ancestor(&r, id, name);
             }
@@ -29,7 +29,7 @@ fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut an
         };
         crumb(ui, None, tr("All saved"));
         for folder in path.into_iter().rev() {
-            ui.label("›");
+            muted(ui, "›");
             crumb(ui, Some(folder.id), &folder.name);
         }
     });
@@ -81,21 +81,9 @@ fn membership_row(ui: &mut egui::Ui, folder: &List, titles: &[SavedTitle]) -> Op
     if mixed {
         label.push_str(&format!(" · {count}/{}", titles.len()));
     }
-    let size = vec2(ui.available_width() - 32.0 - ui.spacing().item_spacing.x, 36.0);
-    let check = ui
-        .allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            ui.spacing_mut().interact_size.y = size.y;
-            ui.spacing_mut().icon_width = 18.0;
-            ui.spacing_mut().icon_spacing = 10.0;
-            if count > 0 {
-                let fill = ui.visuals().selection.bg_fill;
-                ui.visuals_mut().widgets.inactive.bg_fill = fill;
-            }
-            ui.add(egui::Checkbox::new(&mut on, &folder.name).indeterminate(mixed))
-        })
-        .inner;
-    check.accessible_name(label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&folder.name).changed().then_some(on)
+    let reserve = 32.0 + ui.spacing().item_spacing.x;
+    let check = check_row(ui, &folder.name, &mut on, mixed, reserve);
+    check.accessible_name(label).on_hover_text(&folder.name).changed().then_some(on)
 }
 
 impl App {
@@ -113,7 +101,7 @@ impl App {
     }
 
     pub(crate) fn folder_menu(&mut self, ui: &mut egui::Ui, titles: &[SavedTitle], bulk: bool) {
-        let label = tr("Add to Folder");
+        let label = tr("Add to folder");
         let button = if bulk { egui::Button::new(label).corner_radius(16).min_size(vec2(0.0, 32.0)) } else { round_pill(icons::LIST_PLUS) };
         let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let r = egui::containers::menu::MenuButton::from_button(button).config(config).ui(ui, |ui| {
@@ -141,13 +129,10 @@ impl App {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.set_min_height(32.0);
-                        let field = ui.visuals().panel_fill;
                         let edit = egui::TextEdit::singleline(&mut picker.name)
                             .hint_text(tr("New folder"))
                             .char_limit(60)
-                            .desired_width(ui.available_width() - 88.0)
-                            .margin(egui::Margin::symmetric(10, 7))
-                            .background_color(field);
+                            .desired_width(ui.available_width() - 88.0);
                         let r = text_field(ui, edit)
                             .accessible_name(tr("New folder name"));
                         let named = !picker.name.trim().is_empty();
@@ -202,6 +187,14 @@ impl App {
     }
 
     pub(crate) fn folder_controls(&mut self, ui: &mut egui::Ui) {
+        if self.lib_list.is_some() {
+            self.folder_path(ui);
+        }
+        self.folder_form(ui);
+    }
+
+    /// The open folder and those around it, to go back up or drop a folder on.
+    fn folder_path(&mut self, ui: &mut egui::Ui) {
         let mut moved = None;
         let painter = ui.painter().clone();
         let next = breadcrumbs(ui, &self.lists, self.lib_list, |r, parent, name| {
@@ -210,7 +203,7 @@ impl App {
                 if r.contains_pointer() {
                     // The card in hand covers the crumb, so its name is painted again above.
                     let painter = above_drag(&painter, r.id);
-                    painter.rect(r.rect, 6, egui::Color32::BLACK, (2.0, accent(&r.ctx)), egui::StrokeKind::Inside);
+                    painter.rect(r.rect, 15, egui::Color32::BLACK, (2.0, accent(&r.ctx)), egui::StrokeKind::Inside);
                     painter.text(r.rect.center(), egui::Align2::CENTER_CENTER, name, egui::TextStyle::Button.resolve(&r.ctx.global_style()), egui::Color32::WHITE);
                 }
                 if released_on(r) {
@@ -225,6 +218,10 @@ impl App {
         if next != self.lib_list {
             self.enter_folder(next);
         }
+        ui.add_space(4.0);
+    }
+
+    fn folder_form(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
             let edit = text_field(ui, egui::TextEdit::singleline(&mut self.list_name).hint_text(tr("Folder name")).char_limit(60).desired_width(160.0))
@@ -251,16 +248,16 @@ impl App {
                     self.lists_changed(res);
                 }
                 if self.delete_list == Some(id) {
-                    field_label(ui, tr("Delete this folder and its subfolders? Titles stay saved."));
-                    if small_button(ui, tr("Confirm deletion")).clicked() {
-                        let res = self.db.delete_list(id);
-                        if res.is_ok() {
-                            self.enter_folder(self.lists.iter().find(|f| f.id == id).and_then(|f| f.parent));
+                    match widgets::confirm(ui, tr("Delete this folder and its subfolders? Titles stay saved.")) {
+                        Some(true) => {
+                            let res = self.db.delete_list(id);
+                            if res.is_ok() {
+                                self.enter_folder(self.lists.iter().find(|f| f.id == id).and_then(|f| f.parent));
+                            }
+                            self.lists_changed(res);
                         }
-                        self.lists_changed(res);
-                    }
-                    if small_button(ui, tr("Cancel")).clicked() {
-                        self.delete_list = None;
+                        Some(false) => self.delete_list = None,
+                        None => {}
                     }
                 } else if small_button(ui, tr("Delete folder")).clicked() {
                     self.delete_list = Some(id);
@@ -287,7 +284,7 @@ impl App {
         if posters.is_empty() {
             card_text(ui, rect, &folder.name);
         } else {
-            ui.painter().rect_filled(rect, 12, RAISED);
+            ui.painter().rect_filled(rect, 12, blank_fill(ui));
         }
         let area = rect.shrink(5.0);
         for (i, &texture) in posters.iter().enumerate() {

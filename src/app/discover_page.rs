@@ -72,7 +72,7 @@ impl App {
         }
         // Multiple sources need room for the addon's name beside each catalog.
         if in_kind.iter().any(|(u, ..)| **u != d.cat.0) {
-            let label = |addon: &str, c: &CatalogDef| format!("{addon} - {}", c.name.as_deref().unwrap_or(&c.id));
+            let label = |addon: &str, c: &CatalogDef| format!("{addon} · {}", c.name.as_deref().unwrap_or(&c.id));
             dropdown(ui, "discover_cat", tr("Catalog"), label(cur.1, cur.2), |ui| {
                 for (u, addon, c) in &in_kind {
                     ui.selectable_value(&mut d.cat, ((*u).clone(), c.id.clone()), label(addon, c));

@@ -92,7 +92,7 @@ impl App {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 116.0).clamp(100.0, 480.0);
             if text_field(ui, egui::TextEdit::singleline(&mut self.store.query).desired_width(width)
-                .hint_text(tr("Search addons")).margin(egui::Margin::symmetric(12, 7))).accessible_name(tr("Search addons")).changed() {
+                .hint_text(tr("Search addons"))).accessible_name(tr("Search addons")).changed() {
                 self.store.extra_pages = 0;
             }
             refresh = small_button_enabled(ui, tr("Refresh"), can_refresh).clicked();
@@ -122,14 +122,21 @@ impl App {
                 Ok(Msg::AddonCatalog(generation, i, result))
             });
         }
+        let mut retry = false;
         for ((url, _, id), reply) in self.store.sources.iter().zip(&self.store.replies) {
-            if let Some(Err(error)) = reply {
-                muted(ui, trf!("Could not load {catalog} from {host}. Use Refresh to retry.", catalog = sanitize_text(id, 100), host = host(url))).on_hover_text(error);
+            // Once all have answered, like Refresh: a retry starts every request again.
+            if can_refresh && let Some(Err(error)) = reply {
+                retry |= retry_row(ui, trf!("Couldn't load {catalog} from {host}: {error}", catalog = sanitize_text(id, 100), host = host(url), error));
             }
+        }
+        if retry {
+            self.store.sync(&self.addons, true);
+            ctx.request_repaint();
+            return;
         }
         let mut items = self.store.matches();
         if self.store.replies.iter().any(Option::is_none) {
-            muted(ui, tr("Loading addon catalogs…"));
+            loading(ui, tr("Loading addon catalogs…"));
         } else if items.is_empty() {
             if self.store.replies.iter().flatten().all(Result::is_err) {
                 return;

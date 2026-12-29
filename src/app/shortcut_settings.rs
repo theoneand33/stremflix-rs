@@ -29,7 +29,7 @@ impl App {
             ui.add_space(6.0);
         }
         let any = Action::ALL.iter().any(|a| self.shortcuts.is_custom(*a));
-        if ui.add_enabled_ui(any, |ui| small_button(ui, tr("Reset all"))).inner.clicked() {
+        if confirm_button(ui, tr("Reset all"), tr("Reset all shortcuts?"), any, None) {
             self.shortcut_edit = None;
             if let Err(e) = self.shortcuts.reset(&self.db) {
                 report(&mut self.error, format!("saving shortcuts: {e:#}"));

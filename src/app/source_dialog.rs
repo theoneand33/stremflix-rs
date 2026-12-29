@@ -178,7 +178,7 @@ impl App {
         let grow = egui::emath::TSTransform::new(screen.center().to_vec2() * (1.0 - scale), scale);
         ui.with_visual_transform(grow, |ui| {
             ui.set_opacity(t);
-            egui::Frame::popup(ui.style()).corner_radius(14).inner_margin(20).show(ui, |ui| self.source_choices(ui, screen.size())).inner
+            dialog_frame(ui.style()).show(ui, |ui| self.source_choices(ui, screen.size())).inner
         }).inner
     }
 
@@ -190,14 +190,9 @@ impl App {
         let asked = !self.addons_for("stream", &meta.kind, self.episode.as_ref().map_or(&meta.id, |v| &v.id)).is_empty();
         ui.set_width((screen.x - 72.0).min(if nothing { 440.0 } else { 720.0 }));
         let mut act = None;
-        ui.horizontal(|ui| {
-            ui.label(heading_text(ui, if nothing { tr("Nothing to play yet") } else { tr("Choose a source") }, 20.0));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, icons::X, tr("Close"), true).clicked() {
-                    act = Some(Act::Close);
-                }
-            });
-        });
+        if dialog_head(ui, if nothing { tr("Nothing to play yet") } else { tr("Choose a source") }) {
+            act = Some(Act::Close);
+        }
         ui.add(egui::Label::new(RichText::new(title).color(ui.visuals().weak_text_color())).truncate());
         ui.add_space(12.0);
         if nothing {

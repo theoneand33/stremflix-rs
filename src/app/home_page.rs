@@ -20,9 +20,9 @@ fn hero_opacity(ctx: &egui::Context, title: egui::Id, backdrop: bool, poster: bo
     (opacity(id.with("background"), backdrop), opacity(id.with("poster"), poster))
 }
 
-/// Inset shelf titles from the poster edge on wide screens.
+/// Title of a row of cards, on their left edge: a card stands in from its slot by half of what it grows on hover.
 fn poster_heading(ui: &mut egui::Ui, title: &str) {
-    let inset = if ui.ctx().content_rect().width() >= 768.0 { 20 } else { 0 };
+    let inset = ((GROW - 1.0) * CARD.x / 2.0) as i8;
     egui::Frame::NONE.inner_margin(egui::Margin { left: inset, ..Default::default() }).show(ui, |ui| row_title(ui, title));
 }
 
@@ -85,7 +85,7 @@ impl App {
         let r = if saved {
             saved_button(ui, detail, t, if self.reduce_motion { 1.0 } else { 0.95 + 0.05 * t })
         } else if detail {
-            dark_pill(ui, icons::PLUS, tr("Library"))
+            dark_pill(ui, icons::PLUS, tr("Add to library"))
         } else {
             round_button(ui, icons::PLUS, tr("Add to library"))
         };
@@ -257,7 +257,7 @@ impl App {
         let (mut want, mut open, mut quick) = (Vec::new(), None, None);
         let scroll = std::mem::take(&mut self.scroll_top);
         let Some(page) = &self.search_page else { return };
-        let heading = page_heading(ui, trf!("Results for \"{query}\"", query = page.query));
+        let heading = browse_heading(ui, trf!("Results for \"{query}\"", query = page.query));
         if scroll {
             scroll_below_header(ui, heading.rect);
         }
@@ -275,8 +275,8 @@ impl App {
             }
         }
         if !page.failed.is_empty() && page.rows.iter().all(|r| r.page.items.is_some()) {
-            muted(ui, tr("Search incomplete. Some catalogs could not be reached."));
-            if small_button(ui, tr("Retry")).clicked() {
+            ui.add_space(22.0);
+            if retry_row(ui, tr("Search incomplete. Some catalogs could not be reached.")) {
                 self.search = page.query.clone();
                 self.search(&ctx);
             }
@@ -749,7 +749,7 @@ impl App {
         let bleed = rect.with_min_x(screen.left()).with_max_x(screen.right());
         let painter = ui.painter().with_clip_rect(bleed.intersect(screen));
         let (dark, bg) = (ui.visuals().dark_mode, ui.visuals().panel_fill);
-        painter.rect_filled(bleed, 0, if dark { RAISED } else { Color32::from_gray(225) });
+        painter.rect_filled(bleed, 0, blank_fill(ui));
         // Backdrop first; fall back to the poster when it is missing or rejected.
         let backdrop = self.image(&background, want);
         let poster = if backdrop.is_none() {

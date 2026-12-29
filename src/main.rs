@@ -56,16 +56,9 @@ const TAB: Setting<Tab> = Setting::new("tab", || Tab::Home, Tab::from_name, |t| 
 /// None restores the last tab, including pages reached through the profile menu.
 const STARTUP_TAB: Setting<Option<Tab>> = Setting::new("startup_tab", || None, |s| Tab::from_name(s).map(Some), |t| t.map_or("", Tab::name).into());
 
-/// Catalog grids have wider gutters than scrolling rows.
-fn page_margin(tab: Tab, width: f32) -> i8 {
-    if width < 768.0 {
-        return 24;
-    }
-    match tab {
-        Tab::Home => 44,
-        Tab::Discover | Tab::Library => 64,
-        Tab::Settings | Tab::Addons => 40,
-    }
+/// Space beside every page, so titles stay put from tab to tab.
+fn page_margin(width: f32) -> i8 {
+    if width < 768.0 { 24 } else { 64 }
 }
 
 /// Speed limit choices in bytes/s; 0 is unlimited.
@@ -716,12 +709,12 @@ fn data_dir() -> PathBuf {
     base.join("stremflix-rs")
 }
 
-/// Password field for a child-safe PIN and its button; true when pressed (or Enter) with a PIN typed.
+/// Password field for a child-safe PIN and its button, laid out like a `form_row`; true when pressed (or Enter) with a PIN typed.
 fn pin_row(ui: &mut egui::Ui, pin: &mut String, action: &str) -> bool {
     field_row(ui, tr("Child-safe PIN"), |ui, l| {
-        let r = password_field(ui, egui::TextEdit::singleline(pin).desired_width(200.0)).labelled_by(l);
+        let r = password_field(ui, egui::TextEdit::singleline(pin).desired_width(field_width(ui, action_width(ui, action)))).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        (small_button(ui, action).clicked() || enter) && !pin.is_empty()
+        (ui.add_enabled_ui(!pin.is_empty(), |ui| primary_button(ui, action)).inner.clicked() || enter) && !pin.is_empty()
     })
 }
 
@@ -1960,7 +1953,8 @@ impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.transition.is_some() {
-            ui.centered_and_justified(|ui| ui.label(tr("Loading…")));
+            let margin = egui::Margin { left: page_margin(ui.available_width()), top: HEADER_H as i8 + 24, ..Default::default() };
+            egui::Frame::central_panel(ui.style()).inner_margin(margin).show(ui, |ui| loading(ui, tr("Loading…")));
             return;
         }
         self.poster_frame = ctx.cumulative_frame_nr();
@@ -2009,7 +2003,7 @@ impl App {
         // Not a key repeat: holding Escape to leave the player must not also close the page under it. An open dropdown takes Escape for itself.
         let esc = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. });
         let back = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1) || (!self.had_focus && i.events.iter().any(esc)));
-        if back && !self.search_open && self.failed.is_none() && !self.source_dialog_open() && !egui::Popup::is_any_open(&ctx) {
+        if back && !self.search_open && self.failed.is_none() && self.file_pick.is_none() && !self.source_dialog_open() && !egui::Popup::is_any_open(&ctx) {
             self.go_back();
         }
         // The search page lives on Home; any other tab (also set by links) closes it.
@@ -2025,7 +2019,7 @@ impl App {
             self.ui_file_pick(&ctx);
             // No shrinking: a page of narrow rows would pull the scroll bar in from the window edge.
             // Own offset per tab and for the detail and search pages, so one page's scroll never carries into another.
-            let margin = page_margin(self.tab, full.width());
+            let margin = page_margin(full.width());
             let kind = (self.tab == Tab::Discover).then_some(self.discover.kind.as_str());
             let folder = (self.library_section == app::library_page::LibrarySection::Saved).then_some(self.lib_list);
             let library = (self.tab == Tab::Library).then_some((self.library_section, folder));
@@ -2044,7 +2038,7 @@ impl App {
                 });
             });
             // After the page, so the header paints over it and takes the clicks.
-            self.ui_header(ui, full, page.state.clamped_offset().y);
+            self.ui_header(ui, full, page.state.clamped_offset().y, banner);
         });
         if self.switches.cinema && self.player.is_some() {
             ui.painter().rect_filled(full, 0, Color32::from_black_alpha(155));
@@ -2361,7 +2355,7 @@ mod tests {
         let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let full = ui.max_rect();
-            app.ui_header(ui, full, 0.0);
+            app.ui_header(ui, full, 0.0, true);
             app.ui_search_palette(ui.ctx());
         });
         out.textures_delta.clear();
@@ -2479,7 +2473,7 @@ mod tests {
         let (dir, mut app) = test_app();
         let header = |app: &mut App, ui: &mut egui::Ui| {
             let full = ui.max_rect();
-            app.ui_header(ui, full, 0.0);
+            app.ui_header(ui, full, 0.0, true);
         };
         // Accessible nodes come in no fixed order, so check each name.
         let tabs = |app: &mut App| {
@@ -2671,13 +2665,13 @@ mod tests {
             "type": kind, "id": "top", "name": "Popular", "extra": [{"name":"genre", "options":["Drama","Comedy"]}]
         })).unwrap();
         app.addons[0].1.catalogs = vec![catalog("movie"), catalog("series")];
-        let header = |app: &mut App, ui: &mut egui::Ui| app.ui_header(ui, ui.max_rect(), 0.0);
+        let header = |app: &mut App, ui: &mut egui::Ui| app.ui_header(ui, ui.max_rect(), 0.0, true);
         let ctx = egui::Context::default();
         click_on(&mut app, &ctx, header, "Discover");
         page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
         assert!(app.tab == Tab::Discover && app.discover.kind == "movie");
         click_on(&mut app, &ctx, App::ui_discover, "Drama");
-        click_on(&mut app, &ctx, App::ui_discover, "Shows");
+        click_on(&mut app, &ctx, App::ui_discover, "Series");
         page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
         let (_, kind, _, extras) = app.discover.src.as_ref().unwrap();
         assert_eq!(kind, "series");
@@ -2691,7 +2685,7 @@ mod tests {
     #[test]
     fn nav_pill_slides_from_the_previous_tab_in_both_directions() {
         let (_dir, mut app) = test_app();
-        let header = |app: &mut App, ui: &mut egui::Ui| app.ui_header(ui, ui.max_rect(), 0.0);
+        let header = |app: &mut App, ui: &mut egui::Ui| app.ui_header(ui, ui.max_rect(), 0.0, true);
         let ctx = egui::Context::default();
         let mut at = page_frame(&ctx, vec![], |ui| header(&mut app, ui))["Home"];
         for tab in ["Discover", "Library", "Discover", "Home", "Library", "Home"] {
@@ -2777,7 +2771,7 @@ mod tests {
             bounds
         };
         for card in ["Alpha", "Outer"] {
-            let release = start_library_drag(&mut app, &ctx, card, "All saved");
+            let release = start_library_drag(&mut app, &ctx, card, "Library");
             let (a, b) = (pos2(200.0, 900.0), pos2(431.0, 1057.0));
             let first = held(&mut app, vec![egui::Event::PointerMoved(a)]);
             let second = held(&mut app, vec![egui::Event::PointerMoved(b)]);
@@ -2873,7 +2867,7 @@ mod tests {
         click(&mut app, "Weekend");
         click(&mut app, "Pair");
         click(&mut app, "Delete folder");
-        let restored = click(&mut app, "Confirm deletion");
+        let restored = click(&mut app, "Yes");
         assert!(restored.contains_key("Alpha") && !restored.contains_key("Alpine"));
         app.lib_query = "Al".into();
         click(&mut app, "Surprise me");
@@ -2891,7 +2885,7 @@ mod tests {
         app.toggle_saved(&MetaPreview { id: "one".into(), kind: "movie".into(), name: "One".into(), ..Default::default() });
         click(&mut app, "Select");
         click(&mut app, "One");
-        click(&mut app, "Add to Folder");
+        click(&mut app, "Add to folder");
         let branch = click(&mut app, "Open Weekend");
         assert!(branch.contains_key("No folders here yet."));
         let root = click(&mut app, "Open All saved");
@@ -2928,14 +2922,14 @@ mod tests {
         let seen = click(&mut app, "Select all");
         assert!(seen.contains_key("2 selected (1 not shown)"), "{seen:?}");
         app.lib_query.clear();
-        click(&mut app, "Add to Folder");
+        click(&mut app, "Add to folder");
         click(&mut app, "Folder · Favs");
         assert_eq!(app.lists[0].keys, ["movie:alpha", "movie:beta"].map(String::from).into());
         // Mixed membership fills the missing title. A second click removes both.
         app.db.set_in_list(app.lists[0].id, &app.saved[1], false).unwrap();
         app.reload_saved();
         for (label, expected) in [("Folder · Favs · 1/2", 2), ("Folder · Favs", 0), ("Folder · Favs", 2)] {
-            click(&mut app, "Add to Folder");
+            click(&mut app, "Add to folder");
             click(&mut app, label);
             assert_eq!(app.lists[0].keys.len(), expected);
         }
@@ -2995,7 +2989,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         app.build_rows(&ctx);
-        assert_eq!(app.rows[0].title, "A - Picks (Movies)");
+        assert_eq!(app.rows[0].title, "A · Picks (Movies)");
         install_fonts(&ctx);
         click_on(&mut app, &ctx, App::ui_settings, "Customize Home");
         click_on(&mut app, &ctx, App::ui_settings, "Rename");
@@ -3011,7 +3005,9 @@ mod tests {
         app.build_rows(&ctx);
         assert_eq!(app.rows[0].title, "Date night");
         click_on(&mut app, &ctx, App::ui_settings, "Reset");
-        assert_eq!(app.rows[0].title, "A - Picks (Movies)");
+        assert_eq!(app.rows[0].title, "Date night", "it asks first");
+        click_on(&mut app, &ctx, App::ui_settings, "Yes");
+        assert_eq!(app.rows[0].title, "A · Picks (Movies)");
         assert!(settings::HOME_TITLES.get(&app.db).unwrap().is_empty());
     }
 
@@ -3061,6 +3057,8 @@ mod tests {
         let mut app = App::new(dir.path().into(), vec![]).unwrap();
         assert_eq!((shown(&app, Action::Mute).as_deref(), shown(&app, Action::Pause), shown(&app, Action::Stats)), (Some("K"), None, None), "kept across a restart");
         click(&mut app, "Reset all");
+        assert_eq!(shown(&app, Action::Mute).as_deref(), Some("K"), "it asks first");
+        click(&mut app, "Yes");
         assert!(Action::ALL.iter().all(|a| !app.shortcuts.is_custom(*a)));
         assert!(app.error.is_none());
     }
@@ -3087,7 +3085,7 @@ mod tests {
         };
         let mut seen = frame(&mut app, vec![]);
         // Press, release, then a frame for the result: the menu opens, the field takes focus, Create runs.
-        for label in ["Add to Folder", "New folder name"] {
+        for label in ["Add to folder", "New folder name"] {
             for events in click(seen[label]) {
                 frame(&mut app, events);
             }
@@ -3109,6 +3107,22 @@ mod tests {
         frame(&mut app, vec![egui::Event::Text("Later".into())]);
         frame(&mut app, vec![key(egui::Key::Enter)]);
         assert_eq!(app.lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Favs", "Later"]);
+    }
+
+    #[test]
+    fn a_download_is_deleted_only_when_confirmed() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let path = dir.path().join("film.mp4");
+        std::fs::write(&path, "x").unwrap();
+        app.library_section = app::library_page::LibrarySection::Downloads;
+        app.downloads = vec![Download { path: path.clone(), kind: "movie".into(), meta_id: "a".into(), video_id: "a".into(), title: "Film".into() }];
+        let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
+        assert!(click(&mut app, "Delete").contains_key("Delete file?"));
+        assert!(click(&mut app, "No").contains_key("Delete") && path.exists());
+        click(&mut app, "Delete");
+        click(&mut app, "Yes");
+        assert!(!path.exists() && app.downloads.is_empty());
     }
 
     #[test]
@@ -3183,7 +3197,7 @@ mod tests {
             let m = MetaPreview { id: "a".into(), kind: "movie".into(), name: "A".into(), ..Default::default() };
             let (add, remove) = if detail {
                 app.selected = Some((m, vec![], vec![]));
-                ("Library", "In library")
+                ("Add to library", "In library")
             } else {
                 let mut page = Paged::default();
                 page.first(vec![m]);
@@ -3799,7 +3813,11 @@ mod tests {
         assert_eq!(order(&app), [1, 0, 3, 2]);
         click_on(&mut app, &ctx, page, "Remove M from the queue");
         assert_eq!(order(&app), [1, 0, 3]);
-        let seen = click_on(&mut app, &ctx, page, "Clear queue");
+        click_on(&mut app, &ctx, page, "Clear queue");
+        click_on(&mut app, &ctx, page, "No");
+        assert_eq!(order(&app), [1, 0, 3]);
+        click_on(&mut app, &ctx, page, "Clear queue");
+        let seen = click_on(&mut app, &ctx, page, "Yes");
         assert!(order(&app).is_empty() && !seen.contains_key("Clear queue"), "{seen:?}");
     }
 
@@ -4018,10 +4036,10 @@ mod tests {
         app.reload_saved();
         let click = |app: &mut App, label| click_on(app, &ctx, App::ui_library, label);
         click(&mut app, "Delete folder");
-        click(&mut app, "Cancel");
+        click(&mut app, "No");
         assert_eq!(app.db.lists().unwrap().len(), 1);
         click(&mut app, "Delete folder");
-        click(&mut app, "Confirm deletion");
+        click(&mut app, "Yes");
         assert!(app.db.lists().unwrap().is_empty());
     }
 
@@ -4226,7 +4244,7 @@ mod tests {
         ctx.enable_accesskit();
         install_fonts(&ctx);
         // The smallest window less the page margins.
-        let width = 560.0 - 2.0 * f32::from(page_margin(Tab::Home, 560.0));
+        let width = 560.0 - 2.0 * f32::from(page_margin(560.0));
         let check = |app: &mut App, name: &str, page: fn(&mut App, &mut egui::Ui), width: f32| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 4000.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| page(app, ui));
@@ -4297,7 +4315,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 420.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let full = ui.max_rect();
-                app.ui_header(ui, full, 0.0);
+                app.ui_header(ui, full, 0.0, true);
             });
             out.textures_delta.clear();
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;

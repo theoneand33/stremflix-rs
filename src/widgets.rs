@@ -55,6 +55,10 @@ pub fn tint(ui: &egui::Ui, alpha: u8) -> Color32 {
     let c = ui.visuals().strong_text_color();
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
 }
+/// Fill where a picture is missing: a card without a poster, a cast member, a backdrop.
+pub fn blank_fill(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { RAISED } else { Color32::from_gray(225) }
+}
 /// Dark background of the player's floating panels and buttons.
 pub fn surface(alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(24, 24, 28, alpha)
@@ -68,6 +72,9 @@ pub fn apply_theme(ctx: &egui::Context, light: bool, accent: Color32) {
         v.window_stroke = egui::Stroke::new(1.0, if is_light { Color32::from_gray(215) } else { HAIRLINE });
         v.extreme_bg_color = if is_light { Color32::WHITE } else { RAISED };
         v.selection.bg_fill = accent;
+        // Text on the accent: egui's own color is a blue that vanishes on it.
+        v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+        v.menu_corner_radius = 10.into();
         if !is_light {
             // Keep the old dark palette: egui's defaults are dimmer than the grays used before theming.
             v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(214, 211, 209);
@@ -83,7 +90,10 @@ pub fn apply_theme(ctx: &egui::Context, light: bool, accent: Color32) {
             st.fg_stroke.color = if is_light { Color32::BLACK } else { Color32::WHITE };
         }
         ctx.set_visuals_of(theme, v);
-        ctx.style_mut_of(theme, |s| s.spacing.button_padding = vec2(14.0, 6.0));
+        ctx.style_mut_of(theme, |s| {
+            s.spacing.button_padding = vec2(14.0, 6.0);
+            s.spacing.menu_margin = egui::Margin::same(6);
+        });
     }
     ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
 }
@@ -132,6 +142,9 @@ pub mod icons {
     pub const SPEAKER_X: &str = "\u{E45C}";
     pub const SUBTITLES: &str = "\u{E1A8}";
     pub const WAVEFORM: &str = "\u{E802}";
+    pub const EYE: &str = "\u{E220}";
+    pub const EYE_SLASH: &str = "\u{E224}";
+    pub const LIST: &str = "\u{E2F0}";
     pub const GEAR: &str = "\u{E270}";
     pub const SCREENCAST: &str = "\u{E404}";
     pub const X: &str = "\u{E4F6}";
@@ -163,13 +176,14 @@ pub fn heading_text(ui: &egui::Ui, text: impl Into<String>, size: f32) -> RichTe
 }
 
 /// Top-level title on pages without a backdrop.
-pub fn browse_heading(ui: &mut egui::Ui, title: &str) {
+pub fn browse_heading(ui: &mut egui::Ui, title: impl Into<String>) -> egui::Response {
     ui.add_space(24.0);
-    ui.label(heading_text(ui, title, 30.0));
+    let r = ui.label(heading_text(ui, title, 30.0));
     ui.add_space(20.0);
+    r
 }
 
-/// Heading of a page or of a title's Streams/Episodes block.
+/// Heading of a title's Streams/Episodes block.
 pub fn page_heading(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
     let t = heading_text(ui, text, 24.0);
     ui.label(t)
@@ -308,6 +322,36 @@ pub fn block_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).size(14.0).color(Color32::WHITE)).fill(Color32::from_white_alpha(16)).corner_radius(8).min_size(min))
 }
 
+/// `question` with Yes and No after it; the answer.
+pub fn confirm(ui: &mut egui::Ui, question: &str) -> Option<bool> {
+    field_label(ui, question);
+    let yes = small_button(ui, tr("Yes")).clicked();
+    let no = small_button(ui, tr("No")).clicked();
+    (yes || no).then_some(yes)
+}
+
+/// Button that asks `question` before it counts as pressed. The question goes away with the page it is on.
+pub fn confirm_button(ui: &mut egui::Ui, label: &str, question: &str, enabled: bool, tip: Option<&str>) -> bool {
+    let id = ui.make_persistent_id(("confirm", label));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let asking = enabled && ui.data(|d| d.get_temp::<u64>(id)).is_some_and(|last| last + 1 >= frame);
+    let (ask, yes) = ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        if asking {
+            let answer = confirm(ui, question);
+            return (answer.is_none(), answer == Some(true));
+        }
+        let r = small_button_enabled(ui, label, enabled);
+        (if let Some(tip) = tip { r.on_hover_text(tip) } else { r }.clicked(), false)
+    }).inner;
+    if ask {
+        ui.data_mut(|d| d.insert_temp(id, frame));
+    } else if asking {
+        ui.data_mut(|d| d.remove::<u64>(id));
+    }
+    yes
+}
+
 /// Rounded chip, accent-filled when selected.
 pub fn pill(ui: &mut egui::Ui, label: &str, selected: bool, role: egui::Role) -> egui::Response {
     let fg = if selected { Color32::WHITE } else { ui.visuals().strong_text_color() };
@@ -375,16 +419,12 @@ pub fn swatch(ui: &mut egui::Ui, name: &str, color: Color32, selected: bool) -> 
 
 /// Label on the left, a color dot per `(name, hex)` choice on the right.
 pub fn swatch_row(ui: &mut egui::Ui, label: &str, choices: &[(&str, &str)], selected: &mut usize) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(30.0); // swatch height: egui centers the label on the row height so far
-        field_label(ui, label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (i, (name, hex)) in choices.iter().enumerate().rev() {
-                if swatch(ui, name, Color32::from_hex(hex).unwrap_or(Color32::WHITE), *selected == i).clicked() {
-                    *selected = i;
-                }
+    end_row(ui, label, 30.0, |ui, _| {
+        for (i, (name, hex)) in choices.iter().enumerate().rev() {
+            if swatch(ui, name, Color32::from_hex(hex).unwrap_or(Color32::WHITE), *selected == i).clicked() {
+                *selected = i;
             }
-        });
+        }
     });
 }
 
@@ -418,25 +458,21 @@ pub fn slider_node(ui: &egui::Ui, r: &egui::Response, label: &str, value: f64, m
 /// Label on the left, `− value +` on the right; returns -1, 0 or 1.
 pub fn stepper(ui: &mut egui::Ui, label: &str, value: &str) -> i32 {
     let mut step = 0;
-    ui.horizontal(|ui| {
-        ui.set_min_height(36.0);
-        field_label(ui, label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if pill(ui, "+", false, egui::Role::Button).on_hover_text(trf!("Increase {label}", label)).clicked() {
-                step = 1;
-            }
-            ui.add_sized([56.0, 30.0], egui::Label::new(RichText::new(value).size(14.0).color(ui.visuals().strong_text_color())));
-            if pill(ui, "−", false, egui::Role::Button).on_hover_text(trf!("Decrease {label}", label)).clicked() {
-                step = -1;
-            }
-        });
+    end_row(ui, label, 36.0, |ui, _| {
+        if pill(ui, "+", false, egui::Role::Button).on_hover_text(trf!("Increase {label}", label)).clicked() {
+            step = 1;
+        }
+        ui.add_sized([56.0, 30.0], egui::Label::new(RichText::new(value).size(14.0).color(ui.visuals().strong_text_color())));
+        if pill(ui, "−", false, egui::Role::Button).on_hover_text(trf!("Decrease {label}", label)).clicked() {
+            step = -1;
+        }
     });
     step
 }
 
-/// Full-width row with a label and an on/off switch.
+/// Row with a label and an on/off switch, as wide as the other settings rows.
 pub fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Response {
-    let (rect, mut r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let (rect, mut r) = ui.allocate_exact_size(vec2(row_width(ui), 36.0), Sense::click());
     if r.clicked() {
         *on = !*on;
         r.mark_changed();
@@ -457,9 +493,9 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Respon
 }
 
 /// Settings column width: fields of consecutive rows start at the same x.
-const LABEL_WIDTH: f32 = 150.0;
+const LABEL_WIDTH: f32 = 180.0;
 /// Width of a `form_row`'s text field, in a window wide enough for it.
-const FIELD_WIDTH: f32 = 400.0;
+const FIELD_WIDTH: f32 = 370.0;
 /// Width of a settings row (label column, gap, field): switches, steppers and swatches end where the fields do.
 const ROW_WIDTH: f32 = LABEL_WIDTH + 8.0 + FIELD_WIDTH;
 
@@ -484,9 +520,41 @@ pub fn field_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::
     .inner
 }
 
+/// Label on the left, and what `add` puts from the right edge inwards; it gets the label's id for `labelled_by`.
+pub fn end_row<R>(ui: &mut egui::Ui, label: &str, height: f32, add: impl FnOnce(&mut egui::Ui, egui::Id) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(row_width(ui), height), Layout::left_to_right(Align::Center), |ui| {
+        let l = field_label(ui, label);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui, l.id)).inner
+    })
+    .inner
+}
+
+/// Width the action button `text` takes after a field: its text, padding and the gap before it.
+pub fn action_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::new(14.0, bold()), Color32::WHITE).size().x + 40.0
+}
+
+/// Checkbox in a list to pick from, leaving `reserve` free on its right. `mixed`: only part of what it stands for is on.
+pub fn check_row(ui: &mut egui::Ui, label: &str, on: &mut bool, mixed: bool, reserve: f32) -> egui::Response {
+    let size = vec2(ui.available_width() - reserve, 36.0);
+    ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        ui.spacing_mut().interact_size.y = size.y;
+        ui.spacing_mut().icon_width = 18.0;
+        ui.spacing_mut().icon_spacing = 10.0;
+        if *on || mixed {
+            let fill = ui.visuals().selection.bg_fill;
+            ui.visuals_mut().widgets.inactive.bg_fill = fill;
+        }
+        ui.add(egui::Checkbox::new(on, label).indeterminate(mixed))
+    })
+    .inner
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Labeled dropdown over `(name, value)` choices; a value not listed shows as "Custom". True when one is picked.
 pub fn combo_row<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &mut T, choices: &[(&str, T)]) -> bool {
-    field_row(ui, label, |ui, _| {
+    end_row(ui, label, 32.0, |ui, _| {
         let shown = choices.iter().find(|c| c.1 == *value).map_or(tr("Custom"), |c| c.0);
         let mut changed = false;
         ui.spacing_mut().combo_width = 160.0; // one width down a column of dropdowns
@@ -566,15 +634,29 @@ struct FieldMenu {
     range: Option<egui::text::CCursorRange>,
 }
 
-/// Every `TextEdit` of the app goes through this or [`password_field`]: egui's has no right-click Cut, Copy and Paste.
+/// Every `TextEdit` of the app goes through this, [`password_field`] or [`bare_text_field`]: egui's has no right-click Cut, Copy and Paste.
 /// `edit` must keep its automatic id.
 pub fn text_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
-    field_with_menu(ui, edit, true)
+    outlined(ui, |ui| field_with_menu(ui, edit, true))
+}
+
+/// A [`text_field`] without its look, where the panel around it is the field.
+pub fn bare_text_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
+    field_with_menu(ui, edit.frame(egui::Frame::NONE), true)
+}
+
+/// The edge a text field shares with the dropdowns; the accent while focused.
+fn outlined(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
+    let r = with_widgets(ui, field_style, add);
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect, 6, egui::Stroke::new(1.0, accent(ui.ctx())), egui::StrokeKind::Inside);
+    }
+    r
 }
 
 /// A [`text_field`] with its text masked; the menu won't copy it.
 pub fn password_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
-    field_with_menu(ui, edit.password(true), false)
+    outlined(ui, |ui| field_with_menu(ui, edit.password(true), false))
 }
 
 fn field_with_menu(ui: &mut egui::Ui, edit: egui::TextEdit, copyable: bool) -> egui::Response {
@@ -655,9 +737,7 @@ fn field_with_menu(ui: &mut egui::Ui, edit: egui::TextEdit, copyable: bool) -> e
 /// `tip`: hover text of the button.
 pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, action: &str, tip: Option<&str>, allow_blank: bool) -> bool {
     field_row(ui, label, |ui, l| {
-        // The button's text, its padding and the gap before it.
-        let button = ui.painter().layout_no_wrap(action.to_owned(), egui::FontId::new(14.0, bold()), Color32::WHITE).size().x + 40.0;
-        let width = field_width(ui, button);
+        let width = field_width(ui, action_width(ui, action));
         let r = text_field(ui, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width)).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let valid = allow_blank || !text.trim().is_empty();
@@ -670,13 +750,26 @@ pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, a
     })
 }
 
+/// Spinner and what it waits for.
+pub fn loading(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        muted(ui, text);
+    });
+}
+
 /// Why something didn't load, after a Retry button; true when it is pressed.
 pub fn load_error(ui: &mut egui::Ui, error: &str) -> bool {
+    retry_row(ui, trf!("Couldn't load: {error}", error))
+}
+
+/// `message` about something that failed, after a Retry button; true when it is pressed.
+pub fn retry_row(ui: &mut egui::Ui, message: impl Into<String>) -> bool {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         let retry = small_button(ui, tr("Retry")).clicked();
         // Last and truncated: a long error would push the button out of the window. egui shows a cut-off label's full text on hover.
-        ui.add(egui::Label::new(RichText::new(trf!("Couldn't load: {error}", error)).color(ui.visuals().weak_text_color())).truncate());
+        ui.add(egui::Label::new(RichText::new(message).color(ui.visuals().weak_text_color())).truncate());
         retry
     })
     .inner
@@ -693,6 +786,23 @@ pub fn dismissible(ui: &mut egui::Ui, message: impl Into<egui::WidgetText>) -> e
             ui.add(egui::Label::new(message).wrap());
         });
         small_button(ui, tr("Dismiss"))
+    })
+    .inner
+}
+
+/// Frame of the cards that open over a dimmed page.
+pub fn dialog_frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::popup(style).corner_radius(14).inner_margin(20)
+}
+
+/// Title of a [`dialog_frame`] card with its close button; true when that is pressed.
+pub fn dialog_head(ui: &mut egui::Ui, title: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let close = icon_button(ui, icons::X, tr("Close"), true).clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(heading_text(ui, title, 20.0)).truncate()));
+            close
+        }).inner
     })
     .inner
 }
@@ -743,22 +853,46 @@ pub fn menu_item(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Response {
 /// Netflix episode-list row: index, bold name, gray details, play circle; highlights on hover.
 /// `reserve`: extra width kept free of text on the right (for an overlaid button).
 pub fn list_row(ui: &mut egui::Ui, n: usize, head: String, details: String, reserve: f32) -> egui::Response {
+    let label = trf!("Play {title}", title = head);
+    content_row(ui, n, head, details, reserve, label, true)
+}
+
+/// A [`list_row`] that opens a page instead of playing.
+pub fn open_row(ui: &mut egui::Ui, n: usize, head: String, details: String) -> egui::Response {
+    let label = trf!("Open {name}", name = head);
+    content_row(ui, n, head, details, 0.0, label, false)
+}
+
+/// Buttons laid over a [`list_row`], from its play circle leftwards, at most `width` wide.
+pub fn row_actions<R>(ui: &mut egui::Ui, row: &egui::Response, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let right = row.rect.right() - 80.0;
+    let rect = egui::Rect::from_x_y_ranges(right - width..=right, row.rect.center().y - 16.0..=row.rect.center().y + 16.0);
+    let r = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), add).inner;
+    // The overlay moved the cursor to its own bottom; put it back under the row.
+    ui.advance_cursor_after_rect(row.rect);
+    r
+}
+
+fn content_row(ui: &mut egui::Ui, n: usize, head: String, details: String, reserve: f32, label: String, play: bool) -> egui::Response {
     let (w, text_x, pad) = (ui.available_width().min(960.0), 84.0, 18.0);
     let wrap = (w - text_x - 96.0 - reserve).max(40.0);
     let (strong, weak, panel) = (ui.visuals().strong_text_color(), ui.visuals().weak_text_color(), ui.visuals().panel_fill);
     let p = ui.painter();
     let hg = p.layout(head.clone(), egui::FontId::new(17.0, bold()), strong, wrap);
     let has_details = !details.is_empty();
-    let mut job = egui::text::LayoutJob::simple(details, egui::FontId::proportional(14.0), weak, wrap);
+    let mut job = egui::text::LayoutJob::simple(details.clone(), egui::FontId::proportional(14.0), weak, wrap);
     job.sections[0].format.line_height = Some(20.0);
     let dg = p.layout_job(job);
     let block = hg.size().y + if has_details { 8.0 + dg.size().y } else { 0.0 };
     let h = (pad * 2.0 + block).max(88.0);
     let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Play {title}", title = head)));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+    if has_details {
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_description(details));
+    }
     let t = ui.ctx().animate_bool(r.id, r.hovered() || r.has_focus());
-    // Hover wash: strong text at alpha 34 is the old gray 51 on the dark panel.
-    let hover = tint(ui, 34);
+    // The wash of every hovered row; stronger, and it hides the buttons laid over the row.
+    let hover = tint(ui, 14);
     let p = ui.painter();
     // Inset so neighbouring rows' highlights never touch.
     p.rect_filled(rect.shrink2(vec2(4.0, 4.0)), 8, hover.gamma_multiply(t));
@@ -767,8 +901,12 @@ pub fn list_row(ui: &mut egui::Ui, n: usize, head: String, details: String, rese
     let top = rect.center().y - block / 2.0;
     p.galley(pos2(rect.left() + text_x, top), hg.clone(), strong);
     p.galley(pos2(rect.left() + text_x, top + hg.size().y + 8.0), dg, weak);
-    // Play button: outlined circle that fills with strong text on hover.
     let c = pos2(rect.right() - 48.0, rect.center().y);
+    if !play {
+        p.text(c, egui::Align2::CENTER_CENTER, icons::CARET_RIGHT, egui::FontId::new(20.0, phosphor()), weak.lerp_to_gamma(strong, t));
+        return r;
+    }
+    // Play button: outlined circle that fills with strong text on hover.
     p.circle(c, 20.0, strong.gamma_multiply(t), (2.0, strong));
     let tri = strong.lerp_to_gamma(panel, t);
     p.add(egui::Shape::convex_polygon(vec![c + vec2(-6.0, -9.0), c + vec2(10.0, 0.0), c + vec2(-6.0, 9.0)], tri, egui::Stroke::NONE));
@@ -1041,13 +1179,14 @@ pub fn person(ui: &mut egui::Ui, name: &str) -> egui::Response {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let c = pos2(rect.center().x, rect.top() + 40.0);
     let p = ui.painter();
-    p.circle(c, 39.0, if r.hovered() { DARK_BUTTON[1] } else { RAISED }, egui::Stroke::new(1.0, Color32::from_white_alpha(30)));
+    let ink = ui.visuals().text_color();
+    p.circle(c, 39.0, blank_fill(ui), egui::Stroke::new(1.0, tint(ui, if r.hovered() { 90 } else { 30 })));
     let initials: String = name.split_whitespace().filter_map(|w| w.chars().next()).take(2).flat_map(char::to_uppercase).collect();
-    p.text(c, egui::Align2::CENTER_CENTER, initials, egui::FontId::new(22.0, bold()), Color32::from_rgb(214, 211, 209));
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), egui::FontId::proportional(12.0), Color32::from_rgb(214, 211, 209));
+    p.text(c, egui::Align2::CENTER_CENTER, initials, egui::FontId::new(22.0, bold()), ink);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), egui::FontId::proportional(12.0), ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let g = p.layout_job(job);
-    p.galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 90.0), g, Color32::from_rgb(214, 211, 209));
+    p.galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 90.0), g, ink);
     focus_ring(ui, &r, 12);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1193,11 +1332,12 @@ pub fn card_play(ui: &mut egui::Ui, card: &egui::Response, rect: egui::Rect, lab
 pub fn card_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     // Clipped: a very long title would otherwise spill past the card.
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    p.rect_filled(rect, 12, RAISED);
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), egui::FontId::proportional(15.0), Color32::WHITE, rect.width() - 16.0);
+    let ink = ui.visuals().strong_text_color();
+    p.rect_filled(rect, 12, blank_fill(ui));
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), egui::FontId::proportional(15.0), ink, rect.width() - 16.0);
     job.halign = Align::Center; // each line centered around x = 0
     let g = p.layout_job(job);
-    p.galley(pos2(rect.center().x, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    p.galley(pos2(rect.center().x, rect.center().y - g.size().y / 2.0), g, ink);
 }
 
 /// Draw `text` as a QR code of egui rects (no image files); dark on white so phones scan it in any theme.
@@ -1459,6 +1599,29 @@ mod tests {
         assert!(matches!(frame(Some((id, Action::Decrement, None))).1, Some(SliderMove::By(-1.0))));
         let far = Some(ActionData::NumericValue(900.0));
         assert!(matches!(frame(Some((id, Action::SetValue, far))).1, Some(SliderMove::To(60.0))), "kept within the range");
+    }
+
+    #[test]
+    fn a_question_left_behind_is_not_waiting_on_return() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |shown: bool, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| if shown {
+                assert!(!confirm_button(ui, "Clear", "Sure?", true, None));
+            });
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            nodes.iter().find(|(_, n)| n.label() == Some("Clear")).and_then(|(_, n)| n.bounds())
+        };
+        frame(true, vec![]);
+        let at = frame(true, vec![]).unwrap();
+        for events in click(pos2(at.x0 as f32 + 5.0, at.y0 as f32 + 5.0), egui::PointerButton::Primary) {
+            frame(true, events);
+        }
+        assert!(frame(true, vec![]).is_none(), "it asks");
+        frame(false, vec![]);
+        frame(false, vec![]);
+        assert!(frame(true, vec![]).is_some(), "the button is back");
     }
 
     #[test]

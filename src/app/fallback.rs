@@ -195,10 +195,9 @@ impl App {
     pub(crate) fn ui_failed(&mut self, ctx: &egui::Context) {
         let Some(f) = &self.failed else { return };
         let (mut next, mut choose, mut close) = (false, false, false);
-        let frame = egui::Frame::popup(&ctx.global_style()).corner_radius(14).inner_margin(20);
-        let card = egui::Modal::new(egui::Id::unique("stream_failed")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+        let card = egui::Modal::new(egui::Id::unique("stream_failed")).frame(dialog_frame(&ctx.global_style())).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 72.0).min(440.0));
-            ui.label(heading_text(ui, tr("This stream didn't play"), 20.0));
+            close = dialog_head(ui, tr("This stream didn't play"));
             ui.add_space(4.0);
             ui.label(&f.request.title);
             error_caption(ui, &f.error);
@@ -210,7 +209,6 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 next = f.more && primary_button(ui, tr("Try next stream")).clicked();
                 choose = small_button(ui, tr("Choose source")).clicked();
-                close = small_button(ui, tr("Dismiss")).clicked();
             });
         });
         if !(next || choose || close || card.should_close()) {

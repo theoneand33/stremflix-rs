@@ -46,7 +46,7 @@ pub(crate) fn has_input(i: &egui::InputState) -> bool {
 pub(crate) fn ui_still_watching(ui: &mut egui::Ui, rect: egui::Rect) -> Option<bool> {
     let mut answer = None;
     egui::Area::new(ui.scope_id().with("still_watching")).order(egui::Order::Foreground).pivot(egui::Align2::CENTER_CENTER).fixed_pos(rect.center()).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(surface(250)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(12).inner_margin(16).show(ui, |ui| {
+        egui::Frame::new().fill(surface(250)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(14).inner_margin(16).show(ui, |ui| {
             ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
             // The mini player is as narrow as 240 px.
             ui.set_max_width((rect.width() - 48.0).min(360.0));
