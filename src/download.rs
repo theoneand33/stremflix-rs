@@ -587,7 +587,9 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
     ensure!(body > 0 || start > 0, "the server sent an empty file");
     let len = start + body;
     let h = |n| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let validator = h("etag").filter(|e| !e.starts_with("W/")).or_else(|| h("last-modified")).unwrap_or_else(|| if prev.0 == IMMUTABLE { IMMUTABLE.into() } else { String::new() });
+    // A matching If-Range response may omit the validator. Keep it for the next interruption.
+    let fallback = if start > 0 || prev.0 == IMMUTABLE { prev.0 } else { "" };
+    let validator = h("etag").filter(|e| !e.starts_with("W/")).or_else(|| h("last-modified")).unwrap_or_else(|| fallback.into());
     let mut f = tokio::fs::OpenOptions::new().write(true).create(true).append(start > 0).truncate(start == 0).open(&tmp).await?;
     let mut got = start;
     let mut last = Instant::now();
@@ -1007,7 +1009,9 @@ mod tests {
         let dest = reserve(dir.path(), "a.mp4").unwrap();
         std::fs::write(part(&dest), b"he").unwrap();
         let (_tx, mut rx) = tokio::sync::oneshot::channel();
-        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("v1", 5), &mut rx, |_, _, _| {}).await.unwrap();
+        let mut reported = Vec::new();
+        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("v1", 5), &mut rx, |_, _, v| reported.push(v.to_owned())).await.unwrap();
+        assert_eq!(reported.first().map(String::as_str), Some(""));
         assert_eq!(std::fs::read(dest).unwrap(), b"hello");
         let reqs = server.join().unwrap();
         assert!(reqs[0].contains("range: bytes=2-") && !reqs[1].contains("range:"));
@@ -1034,7 +1038,9 @@ mod tests {
         let dest = reserve(dir.path(), "a.mp4").unwrap();
         std::fs::write(part(&dest), b"he").unwrap();
         let (_tx, mut rx) = tokio::sync::oneshot::channel();
-        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("\"v1\"", 5), &mut rx, |_, _, _| {}).await.unwrap();
+        let mut reported = Vec::new();
+        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("\"v1\"", 5), &mut rx, |_, _, v| reported.push(v.to_owned())).await.unwrap();
+        assert_eq!(reported.first().map(String::as_str), Some("\"v1\""));
         let req = &server.join().unwrap()[0];
         assert!(req.contains("range: bytes=2-") && req.contains("if-range: \"v1\""), "{req}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
