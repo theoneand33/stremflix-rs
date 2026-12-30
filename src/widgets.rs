@@ -783,7 +783,15 @@ fn field_with_menu(ui: &mut egui::Ui, edit: egui::TextEdit, copyable: bool) -> e
     };
     let id = ui.next_auto_id();
     let before = selection(id).filter(|r| !r.is_empty());
-    let r = ui.add(edit);
+    let shown = edit.show(ui);
+    let r = shown.response.response;
+    // Once a touch screen was used, egui lets only a focused field select by dragging, so that a finger can scroll. A mouse always selects.
+    let mouse_press = ctx.input(|i| i.pointer.primary_pressed() && i.pointer.primary_down() && !i.any_touches());
+    if mouse_press && !r.sense.senses_drag() && r.is_pointer_button_down_on() && let Some(at) = r.interact_pointer_pos() {
+        r.request_focus();
+        select(id, Some(egui::text::CCursorRange::one(shown.galley.cursor_from_pos(at - shown.galley_pos))));
+        ctx.set_dragged_id(id);
+    }
     debug_assert_eq!(r.id, id, "a text field keeps its automatic id");
     let key = r.id.with("field_menu");
     let mut field: FieldMenu = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
@@ -1630,6 +1638,36 @@ mod tests {
         let pasted = click(at, Primary).into_iter().filter(|e| run(e.clone(), None).1).count();
         assert_eq!(pasted, 1);
         assert!(run(vec![], None).0.contains_key("field"), "the popup stays open");
+    }
+
+    #[test]
+    fn the_mouse_selects_in_an_unfocused_field_after_a_touch() {
+        let (from, to) = (pos2(9.0, 12.0), pos2(290.0, 12.0));
+        let touch = |phase| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: pos2(200.0, 200.0), force: None };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let copied = |finger: bool| {
+            let (ctx, mut text, mut id) = (egui::Context::default(), "some words here".to_string(), egui::Id::NULL);
+            let mut press = vec![button(from, true)];
+            let mut frames = vec![vec![], vec![touch(egui::TouchPhase::Start)], vec![touch(egui::TouchPhase::End)], vec![egui::Event::PointerMoved(from)]];
+            if finger {
+                press.insert(0, touch(egui::TouchPhase::Start));
+            }
+            // The pointer moves on after the release: the drag must have ended.
+            frames.extend([press, vec![egui::Event::PointerMoved(to)], vec![button(to, false)], vec![egui::Event::PointerMoved(from)]]);
+            for events in frames {
+                let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        id = text_field(ui, egui::TextEdit::singleline(&mut text).desired_width(300.0)).id;
+                        ui.allocate_space(vec2(300.0, 900.0));
+                    });
+                }).textures_delta.clear();
+            }
+            let range = egui::text_edit::TextEditState::load(&ctx, id).and_then(|s| s.cursor.char_range());
+            range.map(|r| r.slice_str(&text).to_string()).unwrap_or_default()
+        };
+        assert_eq!(copied(false), "some words here");
+        assert_eq!(copied(true), "", "a finger scrolls the page");
     }
 
     #[test]

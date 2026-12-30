@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::Mutex;
 
+use crate::app::pointer_input::DragPacer;
 use crate::*;
 use egui::{ViewportBuilder, ViewportClass, ViewportCommand, ViewportId};
 
@@ -87,19 +88,23 @@ thread_local! {
 }
 
 /// The app as eframe runs it.
-pub(crate) struct Shell(Rc<RefCell<App>>);
+pub(crate) struct Shell(Rc<RefCell<App>>, DragPacer);
 
 impl Shell {
     pub(crate) fn new(app: App) -> Self {
         let app = Rc::new(RefCell::new(app));
         RUNNING.set(Rc::downgrade(&app));
-        Self(app)
+        Self(app, DragPacer::default())
     }
 }
 
 impl eframe::App for Shell {
-    /// egui makes its glyph atlas as wide as the GPU allows (often 16384), and doubling a sheet that wide wastes megabytes, on the GPU and in a copy here.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+    /// Paces the mouse for egui, and caps its textures: it makes its glyph atlas as wide as the GPU allows (often 16384), and doubling a sheet that wide wastes megabytes, on the GPU and in a copy here.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // Dragging the mini player moves its window, which must not start once the button is up.
+        if input.viewport_id != View::Mini.id() {
+            self.1.pace(ctx, input);
+        }
         if let Some(side) = &mut input.max_texture_side {
             *side = (*side).min(stremflix_rs::addon::MAX_POSTER_SIDE as usize);
         }
