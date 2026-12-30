@@ -20,18 +20,21 @@ pub fn scan(dir: &Path) -> std::io::Result<Vec<LibraryItem>> {
     if !dir.is_dir() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("not a directory: {}", dir.display())));
     }
-    let mut items: Vec<LibraryItem> = walkdir::WalkDir::new(dir)
+    let mut items = Vec::new();
+    for entry in walkdir::WalkDir::new(dir)
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter(|e| is_media(e.path()))
-        .map(|e| LibraryItem {
-            title: e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            path: e.into_path(),
-        })
-        .collect();
+    {
+        // A rescan replaces the folder's index. A partial listing would drop the unreadable subtree.
+        let e = entry?;
+        if e.file_type().is_file() && is_media(e.path()) {
+            items.push(LibraryItem {
+                title: e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                path: e.into_path(),
+            });
+        }
+    }
     items.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(items)
 }
