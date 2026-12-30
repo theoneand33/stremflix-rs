@@ -123,6 +123,8 @@ enum Msg {
     DiscoverMore(DiscoverSrc, usize, Result<Vec<MetaPreview>, String>),
     /// meta, episode (series only), streams, subtitle URLs, what to autoplay on arrival, and the `nav` it was requested at
     Streams(MetaPreview, Option<Video>, Vec<Stream>, Subs, Autoplay, u64),
+    /// Saved movie path checked off the UI thread, with its navigation and availability.
+    MovieFile(u64, MetaPreview, Progress, bool),
     /// Next episode's id and its streams and subtitles, fetched ahead near the current one's end (`None` on failure).
     Preloaded(String, Option<(Vec<Stream>, Subs)>),
     /// series, its full meta (with episodes), and the `nav` it was requested at
@@ -1223,6 +1225,17 @@ impl App {
                     && let Some(Err(e)) = self.discover.page.on_page(skip, res)
                 {
                     report(&mut self.error, format!("loading more of the catalog: {e:#}"));
+                }
+            }
+            Msg::MovieFile(nav, meta, p, available) => {
+                if nav != self.nav {
+                    return;
+                }
+                if available {
+                    self.play(ctx, p.key, p.title, p.source, vec![]);
+                } else {
+                    self.enter_title();
+                    self.play_movie_stream(ctx, meta);
                 }
             }
             Msg::Streams(meta, episode, streams, subs, autoplay, nav) => {
@@ -3200,6 +3213,32 @@ mod tests {
         frame(&mut app, vec![egui::Event::Text("Later".into())]);
         frame(&mut app, vec![key(egui::Key::Enter)]);
         assert_eq!(app.lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Favs", "Later"]);
+    }
+
+    #[test]
+    fn movie_resume_looks_up_streams_when_the_saved_file_is_replaced() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let path = dir.path().join("movie.mp4");
+        let p = Progress { key: "movie:m".into(), title: "Movie".into(), source: path.to_string_lossy().into_owned(), position: 5.0, duration: 100.0, poster: None };
+        app.db.save_progress(&p).unwrap();
+        let checked = |app: &mut App| loop {
+            if let m @ Msg::MovieFile(..) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                app.handle(&ctx, m);
+                break;
+            }
+        };
+        std::fs::write(&path, "video").unwrap();
+        app.resume(&ctx, p.clone());
+        checked(&mut app);
+        assert_eq!(asked(&mut app).unwrap().source, p.source);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        app.quick_play(&ctx, app.progress_meta(&p).unwrap());
+        let nav = app.nav;
+        checked(&mut app);
+        assert!(app.nav > nav && app.loading() == Some("Movie"));
+        assert!(asked(&mut app).is_none());
     }
 
     #[test]

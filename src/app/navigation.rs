@@ -432,6 +432,11 @@ impl App {
             self.pending = Some((id, OnEpisodes::Next(Start::Top)));
             return;
         }
+        self.play_movie_stream(ctx, meta);
+    }
+
+    /// Look up a fresh stream without consulting the same saved progress again.
+    pub(crate) fn play_movie_stream(&mut self, ctx: &egui::Context, meta: MetaPreview) {
         self.fetch_details(ctx, &meta);
         self.open_streams(ctx, meta, None, Autoplay::Top(None));
     }
@@ -477,6 +482,14 @@ impl App {
                 let id = meta.id.clone();
                 self.open_meta(ctx, meta, false);
                 self.pending = Some((id, OnEpisodes::Resume(p)));
+            }
+            Some(meta) if std::path::Path::new(&p.source).is_absolute() => {
+                let nav = self.begin_nav();
+                self.opening = Some((nav, p.title.clone()));
+                self.spawn(ctx, async move {
+                    let available = tokio::fs::metadata(&p.source).await.is_ok_and(|m| m.is_file());
+                    Ok(Msg::MovieFile(nav, meta, p, available))
+                });
             }
             Some(meta) if p.source.is_empty() => self.quick_play(ctx, meta),
             _ => self.play(ctx, p.key, p.title, p.source, vec![]),

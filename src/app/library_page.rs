@@ -626,7 +626,7 @@ impl App {
         let (mut play, mut delete, mut queue) = (None, None, None);
         for (i, d) in self.downloads.iter().enumerate() {
             // Stale if the file was removed outside the app; Delete still clears the row.
-            let on_disk = d.path.exists();
+            let on_disk = d.path.is_file();
             let missing = (!on_disk).then(|| tr("File is missing").to_owned());
             let details: Vec<String> = [Some(d.path.display().to_string()), self.deletion_note(d), missing].into_iter().flatten().collect();
             let asking = self.confirm_delete_dl.as_ref() == Some(&d.path);
