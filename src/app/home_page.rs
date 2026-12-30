@@ -639,9 +639,8 @@ impl App {
         }
         if let Some(k) = remove {
             match self.db.remove_progress(&k) {
-                Ok(()) => {
-                    let until = ctx.input(|i| i.time) + 10.0;
-                    self.removed = self.recent.iter().find(|p| p.key == k).map(|p| (p.clone(), until));
+                Ok(gone) => {
+                    self.removed = Some((gone, ctx.input(|i| i.time) + 10.0));
                     self.reload_history();
                 }
                 Err(e) => report(&mut self.error, format!("removing from Continue Watching: {e:#}")),

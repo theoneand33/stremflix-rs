@@ -282,7 +282,9 @@ impl App {
             {
                 self.notice = None;
             }
-            if let Some((p, _)) = self.removed.clone() {
+            if let Some((points, _)) = self.removed.clone()
+                && let Some(p) = points.first()
+            {
                 let mut undo = false;
                 let message = trf!("Removed {title} from Continue Watching.", title = p.title);
                 let gone = toast(ui, id.with("removed"), &p.key, self.reduce_motion, |ui| {
@@ -297,7 +299,7 @@ impl App {
                     }).inner
                 });
                 if undo {
-                    self.undo_removal(&p);
+                    self.undo_removal(&points);
                 }
                 if undo || gone {
                     self.removed = None;
@@ -331,11 +333,9 @@ impl App {
         });
     }
 
-    /// Put `p` back in Continue Watching, unless it was played again since. Saved as of now, so it is newer than its removal,
-    /// which may already be on the Stremio account.
-    fn undo_removal(&mut self, p: &Progress) {
-        let res = self.db.progress(&p.key).and_then(|now| if now.is_none() { self.db.save_progress(p) } else { Ok(()) });
-        if let Err(e) = res {
+    /// Put a title's resume points back in Continue Watching, except any played again since.
+    fn undo_removal(&mut self, gone: &[Progress]) {
+        if let Err(e) = self.db.restore_progress(gone) {
             report(&mut self.error, format!("saving progress: {e:#}"));
         }
         self.reload_history();

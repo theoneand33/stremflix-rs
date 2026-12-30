@@ -417,7 +417,8 @@ impl App {
     pub(crate) fn quick_play(&mut self, ctx: &egui::Context, meta: MetaPreview) {
         let key = key::item(&meta.kind, &meta.id);
         // One from the account has no stream to resume yet: it starts like any title, at its saved position.
-        if let Some(p) = self.recent.iter().find(|p| p.key == key && !(p.source.is_empty() && meta.kind != "series")).cloned() {
+        // Not from `recent`, which has only the latest episode of a series.
+        if let Some(p) = self.db.progress(&key).ok().flatten().filter(|p| !(p.source.is_empty() && meta.kind != "series")) {
             return self.resume(ctx, p);
         }
         self.enter_title();
@@ -501,8 +502,8 @@ impl App {
         let (kind, id) = key::addon_item(&p.key)?;
         let mut meta = MetaPreview { id: id.into(), kind: kind.into(), name: p.title.clone(), poster: p.poster.clone(), ..Default::default() };
         if kind == "series" {
-            let saved = settings::EPISODE_SERIES.get_at(&self.db, &p.key).ok().flatten();
-            meta.id = saved.unwrap_or_else(|| series_id(id).into());
+            let title = self.db.title_key(&p.key).unwrap_or_else(|_| key::title(&p.key, None));
+            meta.id = key::id_of(&title, kind)?.into();
         }
         Some(meta)
     }
