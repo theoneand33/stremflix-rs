@@ -189,6 +189,7 @@ impl App {
         let nothing = count == 0 && self.episode.as_ref().and_then(|_| self.local_file(&key)).is_none();
         let asked = !self.addons_for("stream", &meta.kind, self.episode.as_ref().map_or(&meta.id, |v| &v.id)).is_empty();
         ui.set_width((screen.x - 72.0).min(if nothing { 440.0 } else { 720.0 }));
+        dialog_height(ui, screen.y);
         let mut act = None;
         if dialog_head(ui, if nothing { tr("Nothing to play yet") } else { tr("Choose a source") }) {
             act = Some(Act::Close);
@@ -299,6 +300,20 @@ mod tests {
         }
         assert!(!app.choosing);
         assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.source == "https://x.example/two")));
+    }
+
+    #[test]
+    fn the_pop_up_grows_with_its_list() {
+        let (_dir, mut app, ctx) = test_app("movie");
+        let mut height = |count: usize| {
+            app.selected.as_mut().unwrap().1 = (0..count).map(|i| stream(&i.to_string())).collect();
+            app.choosing = true;
+            settled(&mut app, &ctx);
+            ctx.memory(|m| m.area_rect(dialog_id())).unwrap().height()
+        };
+        // The second is taller than the first left the area.
+        assert!(height(6) > 550.0);
+        assert!(height(12) > 1000.0);
     }
 
     #[test]
