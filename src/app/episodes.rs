@@ -17,7 +17,10 @@ pub(crate) const NOTIFY_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 /// Drops every notified key whose series is no longer in the saved library, so stale keys don't pile up.
 pub(crate) fn prune_unsaved(seen: &mut Vec<String>, saved: &[&str]) {
-    seen.retain(|k| saved.iter().any(|id| k.strip_prefix(*id).is_some_and(|r| r.starts_with(':'))));
+    let saved: std::collections::HashSet<_> = saved.iter().copied().collect();
+    // Both series and episode IDs may contain colons. Try each possible boundary
+    // instead of scanning the entire library for every notification.
+    seen.retain(|k| k.match_indices(':').any(|(i, _)| saved.contains(&k[..i])));
 }
 
 /// Records `eps` of `series` in `seen` and returns those never seen before. A series
@@ -229,6 +232,15 @@ mod tests {
         prune_unsaved(&mut seen, &["tt1", "kitsu:7"]);
         // tt10 is a different series than tt1 even though its id starts with "tt1".
         assert_eq!(seen, ["tt1:", "tt1:e1", "kitsu:7:", "kitsu:7:e1"]);
+    }
+
+    #[test]
+    fn notification_pruning_keeps_nested_series_ids_and_exact_boundaries() {
+        let mut seen = ["a:b:1:", "a:b:10:ep", "a:b:1:a:b:1:2", "a:b:1", "別:番組:3:4"].map(String::from).to_vec();
+        prune_unsaved(&mut seen, &["a:b:1", "別:番組"]);
+        assert_eq!(seen, ["a:b:1:", "a:b:1:a:b:1:2", "別:番組:3:4"]);
+        prune_unsaved(&mut seen, &[]);
+        assert!(seen.is_empty());
     }
 
     #[test]
