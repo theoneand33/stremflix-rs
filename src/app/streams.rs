@@ -173,7 +173,7 @@ pub(crate) async fn hashed_subs(client: AddonClient, l: SubLookup, url: &str, su
         let (hash, size) = match l.hints.video_hash.clone() {
             Some(h) => (h, l.hints.video_size),
             // Playlists and YouTube pages are not the video file, so they have no hash.
-            None if stremflix_rs::addon::is_youtube(url) || is_playlist(url) => return Vec::new(),
+            None if l.hints.demuxer.is_some() || is_playlist(url) || stremflix_rs::addon::is_youtube(url) => return Vec::new(),
             None => match tokio::time::timeout_at(deadline, client.video_hash(url, &l.headers)).await {
                 Ok(Ok((h, n))) => (h, Some(n)),
                 _ => return Vec::new(),
@@ -281,6 +281,20 @@ mod tests {
         assert_eq!(filter_subs(&all, "other").len(), 2);
         assert_eq!(filter_subs(&all, "").len(), 3);
         assert!(filter_subs(&all, "xx").is_empty());
+    }
+
+    #[tokio::test]
+    async fn hashed_subs_skips_extensionless_manifests() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/stream", server.local_addr().unwrap());
+        let old = vec![("https://x.example/a.srt".to_string(), "fre".to_string())];
+        for demuxer in ["hls", "dash"] {
+            let hints = stremflix_rs::addon::BehaviorHints { demuxer: Some(demuxer), ..Default::default() };
+            let lookup = SubLookup { addons: vec![format!("{url}/manifest.json")], kind: "movie".into(), id: test_addon::META_ID.into(), hints, headers: vec![] };
+            assert_eq!(hashed_subs(AddonClient::new(), lookup, &url, old.clone()).await, old);
+            assert_eq!(server.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
     }
 
     #[tokio::test]
