@@ -2,9 +2,9 @@
 <img src="assets/icon.png" width="64" height="64" alt="">
 
 # Stremflix-rs
-![Home page with a hero title and a row of film posters](assets/screenshot.png)
+![Stremflix home page featuring Big Buck Bunny and the Blender Open Movies catalog](assets/screenshot.png)
 
-<small> Screenshot titles are the Blender Foundation's open movies (CC BY 3.0 and 4.0), resized: Big Buck Bunny, Sintel, Tears of Steel, Elephants Dream, Cosmos Laundromat. </small>
+<small>Screenshot artwork uses cropped and resized stills from Big Buck Bunny, Sintel and Tears of Steel (Blender Foundation, CC BY 3.0) and Elephants Dream (Blender Foundation and Netherlands Media Art Institute, CC BY 2.5).</small>
 
 </div>
 
