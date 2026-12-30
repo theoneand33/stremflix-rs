@@ -315,7 +315,7 @@ impl App {
             self.handle(ctx, Msg::Streams(o.meta, o.episode, streams, subs, Autoplay::Next(binge, sleep), nav));
             return self.release_unused();
         };
-        o.stream = streams.iter().find(|s| s.source().as_ref() == Some(&source)).cloned();
+        o.stream = playback_stream(&streams, &source, binge.as_deref());
         // Without a list, one is fetched if the stream fails.
         o.found = (!streams.is_empty()).then(|| Arc::new((streams.clone(), subs.clone())));
         let nav = nav.map(|_| {

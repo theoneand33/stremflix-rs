@@ -100,10 +100,13 @@ impl App {
         };
         let (streams, subs) = &*found;
         if let [first] = &r.attempt.failed[..] {
-            r.attempt.group = match streams.iter().find(|s| s.source().is_some_and(|s| same_source(&s, first))) {
-                Some(s) => s.hints.binge_group.clone(),
-                // The saved stream is no longer offered; a link that expired, for one.
-                None => self.saved_binge(&self.title_of(&o, &r)),
+            let failed = |s: &&Stream| s.source().is_some_and(|s| same_source(&s, first));
+            r.attempt.group = if let Some(s) = o.stream.as_ref().filter(failed) {
+                s.hints.binge_group.clone()
+            } else {
+                // A resume can have just a URL. Prefer its saved group even if the URL expired.
+                let saved = self.saved_binge(&self.title_of(&o, &r));
+                preferred_match(streams.iter().filter(failed), saved.as_deref()).map_or(saved, |s| s.hints.binge_group.clone())
             };
         }
         let next = untried_stream(streams, r.attempt.group.as_deref(), &r.attempt.failed).and_then(|s| Some((s.source()?, s.clone())));
@@ -260,6 +263,21 @@ mod tests {
 
     fn played(app: &App) -> Option<Request> {
         app.rx.try_iter().find_map(|m| if let Msg::Play(r, ..) = m { Some(r) } else { None })
+    }
+
+    #[test]
+    fn failover_keeps_the_played_group_when_streams_share_a_url() {
+        let (_dir, mut app) = test_app(true);
+        let ctx = egui::Context::default();
+        let hd = stream(1, Some("hd"));
+        let list = vec![stream(1, Some("sd")), hd.clone(), stream(2, Some("sd")), stream(3, Some("hd"))];
+        for (played_stream, saved) in [(Some(hd), "sd"), (None, "hd")] {
+            settings::BINGE_GROUP.set_at(&app.db, KEY, &Some(saved.into())).unwrap();
+            let mut r = request(&app, KEY, &url(1), Some(list.clone()));
+            r.origin.as_mut().unwrap().stream = played_stream;
+            app.play_failed(&ctx, r, "boom".into());
+            assert_eq!(played(&app).unwrap().source, url(3));
+        }
     }
 
     #[test]
