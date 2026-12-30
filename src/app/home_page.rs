@@ -606,7 +606,7 @@ impl App {
                 }
                 None => {
                     poster_heading(ui, &row.title);
-                    ui.spinner();
+                    card_placeholders(ui);
                 }
             }
         }
