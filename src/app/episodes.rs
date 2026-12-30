@@ -25,10 +25,10 @@ pub(crate) fn prune_unsaved(seen: &mut Vec<String>, saved: &[&str]) {
 
 /// Records `eps` of `series` in `seen` and returns those never seen before. A series
 /// with no entry yet (first run, or newly saved) is only recorded, so its backlog stays silent.
-pub(crate) fn fresh_episodes(seen: &mut Vec<String>, series: &str, eps: &[&str]) -> Vec<String> {
+pub(crate) fn fresh_episodes<'a>(seen: &mut Vec<String>, series: &str, eps: &'a [Video]) -> Vec<&'a Video> {
     let marker = format!("{series}:");
     // Scan the profile's history once, regardless of how many episodes arrived.
-    let mut unseen: std::collections::HashSet<_> = eps.iter().copied().collect();
+    let mut unseen: std::collections::HashSet<_> = eps.iter().map(|v| v.id.as_str()).collect();
     let mut known = false;
     let mut count = 0usize;
     for ep in seen.iter().filter_map(|k| k.strip_prefix(&marker)) {
@@ -43,12 +43,13 @@ pub(crate) fn fresh_episodes(seen: &mut Vec<String>, series: &str, eps: &[&str])
         seen.push(marker.clone());
     }
     let mut fresh = Vec::new();
-    for ep in eps {
-        if !ep.is_empty() && unseen.remove(*ep) {
+    for video in eps {
+        let ep = video.id.as_str();
+        if !ep.is_empty() && unseen.remove(ep) {
             seen.push(format!("{series}:{ep}"));
             count += 1;
             if known {
-                fresh.push(ep.to_string());
+                fresh.push(video);
             }
         }
     }
@@ -56,7 +57,7 @@ pub(crate) fn fresh_episodes(seen: &mut Vec<String>, series: &str, eps: &[&str])
     // keep the whole current window so an episode still listed can't be dropped and re-notified.
     let mut excess = count.saturating_sub(NOTIFIED_PER_SERIES.max(eps.len()));
     if excess > 0 {
-        let current: std::collections::HashSet<_> = eps.iter().copied().collect();
+        let current: std::collections::HashSet<_> = eps.iter().map(|v| v.id.as_str()).collect();
         seen.retain(|k| {
             let evict = excess > 0 && k.strip_prefix(&marker).is_some_and(|ep| !ep.is_empty() && !current.contains(ep));
             if evict {
@@ -203,23 +204,33 @@ pub(crate) fn start_episode(episodes: &[Video], watched: impl Fn(&Video) -> bool
 mod tests {
     use super::*;
 
+    fn fresh_ids(seen: &mut Vec<String>, series: &str, ids: &[&str]) -> Vec<String> {
+        let videos: Vec<_> = ids.iter().map(|id| Video {
+            id: id.to_string(), title: None, season: None, episode: None, released: None, thumbnail: None,
+        }).collect();
+        fresh_episodes(seen, series, &videos).into_iter().map(|v| v.id.clone()).collect()
+    }
+
     #[test]
     fn fresh_episodes_seeds_dedupes_and_roundtrips() {
         let mut seen = Vec::new();
         // First sight of a series records its backlog silently.
-        assert!(fresh_episodes(&mut seen, "tt1", &["tt1:1:1", "tt1:1:2"]).is_empty());
-        assert_eq!(fresh_episodes(&mut seen, "tt1", &["tt1:1:1", "tt1:1:2", "tt1:1:3"]), ["tt1:1:3"]);
+        assert!(fresh_ids(&mut seen, "tt1", &["tt1:1:1", "tt1:1:2"]).is_empty());
+        assert_eq!(fresh_ids(&mut seen, "tt1", &["tt1:1:1", "tt1:1:2", "tt1:1:3"]), ["tt1:1:3"]);
         // Each episode notifies once.
-        assert!(fresh_episodes(&mut seen, "tt1", &["tt1:1:3"]).is_empty());
+        assert!(fresh_ids(&mut seen, "tt1", &["tt1:1:3"]).is_empty());
         // Another series is seeded on its own.
-        assert!(fresh_episodes(&mut seen, "tt2", &["tt2:1:1"]).is_empty());
+        assert!(fresh_ids(&mut seen, "tt2", &["tt2:1:1"]).is_empty());
     }
 
     #[test]
     fn repeated_episode_ids_notify_once_in_addon_order() {
         let mut seen = vec!["tt1:".into(), "tt1:old".into(), "tt2:second".into()];
-        let batch = ["second", "old", "first", "second", "first"];
-        assert_eq!(fresh_episodes(&mut seen, "tt1", &batch), ["second", "first"]);
+        let video = |id: &str, episode| Video {
+            id: id.into(), title: None, season: Some(1), episode: Some(episode), released: None, thumbnail: None,
+        };
+        let batch = [video("second", 2), video("old", 3), video("first", 1), video("second", 4), video("first", 5)];
+        assert_eq!(fresh_episodes(&mut seen, "tt1", &batch), [&batch[0], &batch[2]]);
         assert_eq!(seen, ["tt1:", "tt1:old", "tt2:second", "tt1:second", "tt1:first"]);
         assert!(fresh_episodes(&mut seen, "tt1", &batch).is_empty());
     }
@@ -227,25 +238,25 @@ mod tests {
     #[test]
     fn episodes_still_listed_are_not_announced_again() {
         let mut seen = Vec::new();
-        fresh_episodes(&mut seen, "tt1", &["ongoing"]);
+        fresh_ids(&mut seen, "tt1", &["ongoing"]);
         for i in 0..NOTIFIED_PER_SERIES {
             let new = i.to_string();
-            assert_eq!(fresh_episodes(&mut seen, "tt1", &["ongoing", &new]), [new]);
+            assert_eq!(fresh_ids(&mut seen, "tt1", &["ongoing", &new]), [new]);
         }
-        assert!(fresh_episodes(&mut seen, "tt1", &["ongoing"]).is_empty());
+        assert!(fresh_ids(&mut seen, "tt1", &["ongoing"]).is_empty());
         assert_eq!(seen.len(), NOTIFIED_PER_SERIES + 1);
     }
 
     #[test]
     fn markers_survive_the_cap_and_other_series_are_untouched() {
         let mut seen = Vec::new();
-        fresh_episodes(&mut seen, "tt1", &["e1", "e2"]);
-        fresh_episodes(&mut seen, "tt3", &[]);
+        fresh_ids(&mut seen, "tt1", &["e1", "e2"]);
+        fresh_ids(&mut seen, "tt3", &[]);
         // Many batches for one series push it past its per-series cap.
         for batch in 0..5 {
             let eps: Vec<String> = (0..20).map(|i| format!("b{batch}e{i}")).collect();
             let refs: Vec<&str> = eps.iter().map(String::as_str).collect();
-            fresh_episodes(&mut seen, "tt3", &refs);
+            fresh_ids(&mut seen, "tt3", &refs);
         }
         let tt3: Vec<&String> = seen.iter().filter(|k| k.starts_with("tt3:") && k.as_str() != "tt3:").collect();
         assert_eq!(tt3.len(), NOTIFIED_PER_SERIES, "capped per series");
@@ -254,12 +265,12 @@ mod tests {
         assert!(seen.contains(&"tt3:".to_string()) && seen.contains(&"tt1:".to_string()));
         assert!(seen.contains(&"tt1:e1".to_string()) && seen.contains(&"tt1:e2".to_string()));
         // A series whose marker survived still notifies its next episode instead of re-seeding.
-        assert_eq!(fresh_episodes(&mut seen, "tt3", &["new"]), ["new"]);
+        assert_eq!(fresh_ids(&mut seen, "tt3", &["new"]), ["new"]);
         // A window larger than the cap is kept whole (no re-notify of episodes still listed).
         let big: Vec<String> = (0..NOTIFIED_PER_SERIES + 5).map(|i| format!("w{i}")).collect();
         let refs: Vec<&str> = big.iter().map(String::as_str).collect();
-        fresh_episodes(&mut seen, "tt3", &refs);
-        assert!(fresh_episodes(&mut seen, "tt3", &refs).is_empty());
+        fresh_ids(&mut seen, "tt3", &refs);
+        assert!(fresh_ids(&mut seen, "tt3", &refs).is_empty());
     }
 
     #[test]
@@ -282,8 +293,8 @@ mod tests {
     #[test]
     fn empty_window_still_seeds_marker() {
         let mut seen = Vec::new();
-        assert!(fresh_episodes(&mut seen, "tt1", &[]).is_empty());
-        assert_eq!(fresh_episodes(&mut seen, "tt1", &["tt1:1:5"]), ["tt1:1:5"]);
+        assert!(fresh_ids(&mut seen, "tt1", &[]).is_empty());
+        assert_eq!(fresh_ids(&mut seen, "tt1", &["tt1:1:5"]), ["tt1:1:5"]);
     }
 
     #[test]
