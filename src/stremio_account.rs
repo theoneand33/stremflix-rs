@@ -221,7 +221,8 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
 
     for (t, at) in &up.saved {
         let Some(id) = key::id_of(&t.key, &t.kind) else { continue };
-        let it = items.entry(t.key.clone()).or_insert_with(|| new_item(&t.kind, id, &t.title, &t.poster, up.now));
+        // Other devices import _ctime as the save time. Dating it at upload would make it newer than _mtime.
+        let it = items.entry(t.key.clone()).or_insert_with(|| new_item(&t.kind, id, &t.title, &t.poster, *at));
         // A history-only item takes any local save, unless it was in the library at the last sync: Stremio turns a
         // removed title into history when it is played. One already in the library still takes the newer time, or an
         // older removal on another device would win over this save.

@@ -280,6 +280,22 @@ fn progress(key: &str, source: &str, position: f64) -> Progress {
 }
 
 #[test]
+fn importing_a_delayed_save_does_not_upload_it_again() {
+    let saved = "2026-01-01T00:00:00.999Z";
+    let up = Upload {
+        saved: vec![(title("tt1"), ms(saved))],
+        now: ms("2026-01-01T00:00:01.002Z"),
+        ..Default::default()
+    };
+    let library = json!(library_changes(&up, &json!([])));
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    from_account(&json!({"addons": []}), &library).unwrap().save(&db).unwrap();
+    assert_eq!(db.saved_titles().unwrap()[0].key, "movie:tt1");
+    assert!(library_changes(&Upload::read(&db).unwrap(), &library).is_empty());
+    assert_eq!(library[0]["_ctime"], saved);
+}
+
+#[test]
 fn library_titles_follow_the_newer_change_on_every_device() {
     let (account, server) = serve(json!([]));
     let (a, b) = (Device::new(&account), Device::new(&account));
