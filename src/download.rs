@@ -51,8 +51,29 @@ pub async fn save_subtitle(dir: &Path, title: &str, lang: &str, data: &[u8]) -> 
     let path = reserve(dir, &subtitle_name(title, lang))?;
     let tmp = tempfile::TempPath::try_from_path(part(&path))?;
     tokio::fs::write(&tmp, data).await?;
-    tmp.persist_noclobber(&path).map_err(|e| e.error).with_context(|| format!("save {}", path.display()))?;
+    let saved = match tmp.persist_noclobber(&path) {
+        Ok(()) => Ok(()),
+        // Some volumes lack both no-replace rename and hard links. Unix may reject links with EPERM.
+        Err(e) if matches!(e.error.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied) => {
+            write_new_subtitle(&path, data).await
+        }
+        Err(e) => Err(e.error),
+    };
+    saved.with_context(|| format!("save {}", path.display()))?;
     Ok(path)
+}
+
+async fn write_new_subtitle(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut file = tokio::fs::File::create_new(path).await?;
+    let result = async {
+        file.write_all(data).await?;
+        file.flush().await
+    }.await;
+    if result.is_err() {
+        drop(file);
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    result
 }
 
 /// Where a download is written until it completes.
@@ -654,6 +675,15 @@ mod tests {
         });
         assert_eq!(std::fs::read(&dest).unwrap(), b"other writer");
         assert!(!part(&dest).exists());
+    }
+
+    #[tokio::test]
+    async fn subtitle_fallback_only_writes_a_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("Film eng.srt");
+        write_new_subtitle(&dest, b"first").await.unwrap();
+        assert_eq!(write_new_subtitle(&dest, b"second").await.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dest).unwrap(), b"first");
     }
 
     #[test]
