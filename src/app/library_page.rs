@@ -334,6 +334,17 @@ impl App {
             Local => return self.ui_local_files(ui),
             Saved => {}
         }
+        // Nothing to sort, filter or file yet.
+        if self.saved.is_empty() && self.lists.is_empty() {
+            self.lib_select = None;
+            muted(ui, tr("Nothing saved yet. Open a title and choose \"Add to library\"."));
+            ui.add_space(8.0);
+            let (tab, label) = if self.show_discover { (Tab::Discover, tr("Discover")) } else { (Tab::Home, tr("Home")) };
+            if primary_button(ui, label).clicked() {
+                self.go_tab(tab);
+            }
+            return;
+        }
         let mut surprise = false;
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
@@ -385,9 +396,7 @@ impl App {
             open = Some((items[pick_index(items.len(), getrandom::u32().unwrap_or(0))].clone(), false));
         }
         if items.is_empty() && children.is_empty() {
-            muted(ui, if list.is_some() { tr("No titles match in this folder.") } else if self.saved.is_empty() {
-                tr("Nothing saved yet. Open a title and choose \"Add to library\".")
-            } else { tr("No saved titles match.") });
+            muted(ui, if list.is_some() { tr("No titles match in this folder.") } else { tr("No saved titles match.") });
         }
         let shown: Vec<_> = items.iter().map(|m| key::item(&m.kind, &m.id)).collect();
         if self.lib_select.is_some() {
@@ -653,19 +662,20 @@ impl App {
         }
     }
 
-    pub(crate) fn video_form(&mut self, ui: &mut egui::Ui) {
-        if form_row(ui, tr("Video path"), &mut self.video_path, tr("Paste a local video path"), tr("Open video"), None, false) {
-            let path = PathBuf::from(self.video_path.trim());
-            self.spawn(ui.ctx(), async move {
-                anyhow::ensure!(is_media(&path) && tokio::fs::metadata(&path).await?.is_file(), "Choose a local video file");
-                Ok(Msg::Link(path.to_string_lossy().into_owned()))
-            });
-        }
+    /// Play the file typed as "Video path".
+    pub(crate) fn open_video_path(&self, ctx: &egui::Context) {
+        let path = PathBuf::from(self.video_path.trim());
+        self.spawn(ctx, async move {
+            anyhow::ensure!(is_media(&path) && tokio::fs::metadata(&path).await?.is_file(), "Choose a local video file");
+            Ok(Msg::Link(path.to_string_lossy().into_owned()))
+        });
     }
 
     fn ui_local_files(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.video_form(ui);
+        if form_row(ui, tr("Video path"), &mut self.video_path, tr("Paste a local video path"), tr("Open video"), None, false) {
+            self.open_video_path(&ctx);
+        }
         let tip = tr("Or drop a .torrent file on the window, or paste a magnet anywhere");
         if form_row(ui, "Torrent", &mut self.magnet, "magnet:?xt=urn:btih:... or /path/to/file.torrent", tr("Play torrent"), Some(tip), false) {
             let m = self.magnet.clone();

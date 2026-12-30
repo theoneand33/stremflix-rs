@@ -325,13 +325,17 @@ impl App {
                     muted(ui, if self.locked() { tr("Drop a video here to play it.") } else { tr("Addons provide movies and shows to browse. You can also import from Stremio.") });
                     if !self.locked() {
                         ui.add_space(18.0);
-                        if primary_button(ui, tr("Addons")).clicked() {
+                        if primary_button(ui, tr("Get addons")).clicked() {
+                            // Not the Store: it is empty until an addon that lists others is installed.
+                            self.store.open = false;
                             self.go_tab(Tab::Addons);
                         }
                     }
                 });
                 ui.add_space(16.0);
-                self.video_form(ui);
+                if centered_form(ui, tr("Video path"), &mut self.video_path, tr("Paste a local video path"), tr("Open video")) {
+                    self.open_video_path(&ctx);
+                }
                 if !self.locked() {
                     ui.vertical_centered(|ui| muted(ui, tr("Or drop a video anywhere to play it.")));
                 }

@@ -2532,6 +2532,7 @@ mod tests {
     fn library_controls_have_accessible_names() {
         use egui::accesskit::Role;
         let (_dir, mut app) = test_app();
+        app.toggle_saved(&MetaPreview { id: "a".into(), kind: "movie".into(), name: "A".into(), ..Default::default() });
         app.lib_query = "x".into(); // shows the clear-filter button
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -2675,11 +2676,31 @@ mod tests {
     fn fresh_profile_opens_home_and_can_reach_addons() {
         let (_dir, mut app) = test_app();
         assert!(app.tab == Tab::Home);
-        click_on(&mut app, &egui::Context::default(), App::ui_home, "Addons");
+        click_on(&mut app, &egui::Context::default(), App::ui_home, "Get addons");
         assert!(app.tab == Tab::Addons);
         app.child_pin = "1234".into();
         app.leave_hidden_tab();
-        assert!(!labels(&mut app, App::ui_home).iter().any(|l| l == "Addons"));
+        assert!(!labels(&mut app, App::ui_home).iter().any(|l| l == "Get addons"));
+    }
+
+    #[test]
+    fn empty_pages_lead_on() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let library = labels(&mut app, App::ui_library);
+        assert!(!library.iter().any(|l| l == "New folder" || l == "Filter library"), "nothing to organize: {library:?}");
+        click_on(&mut app, &ctx, App::ui_library, "Discover");
+        assert!(app.tab == Tab::Discover);
+        add_dead_addon(&mut app, false);
+        app.addons[0].1.catalogs = vec![serde_json::from_value(serde_json::json!({
+            "type": "movie", "id": "top", "name": "Popular", "extra": [{"name":"genre", "options":["Drama","Comedy"]}]
+        })).unwrap()];
+        page_frame(&ctx, vec![], |ui| app.ui_discover(ui));
+        click_on(&mut app, &ctx, App::ui_discover, "Drama");
+        app.discover.page.first(vec![]);
+        assert!(labels(&mut app, App::ui_discover).iter().any(|l| l == "Nothing in this catalog for Drama."));
+        click_on(&mut app, &ctx, App::ui_discover, "Clear filters");
+        assert!(app.discover.src.as_ref().unwrap().3.is_empty(), "the whole catalog is asked for");
     }
 
     #[test]
@@ -3154,6 +3175,7 @@ mod tests {
     fn escape_clears_the_library_filter() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
+        app.toggle_saved(&MetaPreview { id: "a".into(), kind: "movie".into(), name: "A".into(), ..Default::default() });
         click_on(&mut app, &ctx, App::ui_library, "Filter library");
         page_frame(&ctx, vec![egui::Event::Text("mov".into())], |ui| app.ui_library(ui));
         assert_eq!(app.lib_query, "mov");
