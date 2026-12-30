@@ -31,7 +31,11 @@ impl App {
                 let _slot = slots.acquire().await?;
                 tokio::task::spawn_blocking(move || {
                     let image = decode_poster(&body, target)?;
-                    disk.put(&url, &body);
+                    // The JPEG decoder can display a partial scan. Without the end marker,
+                    // let the next load try the network again instead of keeping it on disk.
+                    if !body.starts_with(&[0xff, 0xd8]) || body.ends_with(&[0xff, 0xd9]) {
+                        disk.put(&url, &body);
+                    }
                     Ok(image)
                 }).await?
             };
