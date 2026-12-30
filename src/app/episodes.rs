@@ -132,9 +132,13 @@ pub(crate) fn season_label(season: Option<u32>) -> String {
     }
 }
 
+fn is_regular(v: &Video) -> bool {
+    v.season.is_some_and(|s| s > 0)
+}
+
 /// Episodes in watch order: by season then episode, with specials (season 0), then unnumbered videos, last.
 pub(crate) fn sort_episodes(videos: &mut [Video]) {
-    videos.sort_by_key(|v| (matches!(v.season, Some(0) | None), v.season.is_none(), v.season, v.episode));
+    videos.sort_by_key(|v| (!is_regular(v), v.season.is_none(), v.season, v.episode));
 }
 
 /// The episode after `current` in `sort_episodes` order; a regular episode never rolls over into specials or unnumbered videos.
@@ -144,25 +148,25 @@ pub(crate) fn next_episode<'a>(episodes: &'a [Video], current: &str) -> Option<&
 
 pub(crate) fn next_episode_matching<'a>(episodes: &'a [Video], current: &str, accept: impl Fn(&Video) -> bool) -> Option<&'a Video> {
     let i = episodes.iter().position(|v| v.id == current)?;
-    let regular = |v: &Video| v.season.is_some_and(|s| s > 0);
-    episodes[i + 1..].iter().take_while(|n| regular(n) || !regular(&episodes[i])).find(|v| accept(v))
+    episodes[i + 1..].iter().take_while(|n| is_regular(n) || !is_regular(&episodes[i])).find(|v| accept(v))
 }
 
 /// The next `n` episodes to have ready: aired by `today` (`YYYY-MM-DD`), after the last watched one, without the ones to `skip`.
 /// Specials don't count, watched or not. An episode without a date counts as aired only where no episode has one.
 pub(crate) fn episodes_ahead<'a>(episodes: &'a [Video], n: usize, today: &str, watched: impl Fn(&Video) -> bool, skip: impl Fn(&Video) -> bool) -> Vec<&'a Video> {
-    let numbered = episodes.iter().any(|v| v.season.is_some_and(|s| s > 0));
-    let regular: Vec<&Video> = episodes.iter().filter(|v| if numbered { v.season.is_some_and(|s| s > 0) } else { v.season.is_none() }).collect();
+    let numbered = episodes.iter().any(is_regular);
+    let regular: Vec<&Video> = episodes.iter().filter(|v| if numbered { is_regular(v) } else { v.season.is_none() }).collect();
     let dated = regular.iter().any(|v| v.released.is_some());
     let aired = |v: &Video| v.released.as_deref().map_or(!dated, |d| release_day(d).is_some_and(|d| d <= today));
     let from = regular.iter().rposition(|v| watched(v)).map_or(0, |i| i + 1);
     regular[from..].iter().copied().filter(|v| aired(v) && !skip(v)).take(n).collect()
 }
 
-/// Episode to start a series at: the one after the last watched (in list order), else the first regular one.
+/// Episode to start in watch order. Specials and extras only decide this when there are no regular seasons.
 pub(crate) fn start_episode(episodes: &[Video], watched: impl Fn(&Video) -> bool) -> Option<&Video> {
-    let first = || episodes.iter().find(|v| v.season.is_some_and(|s| s > 0)).or(episodes.first());
-    episodes.iter().rposition(watched).and_then(|i| next_episode(episodes, &episodes[i].id)).or_else(first)
+    let end = episodes.partition_point(is_regular);
+    let series = if end == 0 { episodes } else { &episodes[..end] };
+    series.iter().rposition(watched).and_then(|i| series.get(i + 1)).or_else(|| series.first())
 }
 
 #[cfg(test)]
@@ -329,6 +333,9 @@ mod tests {
         assert_eq!(start(&[]), Some("Some(1):1"), "first regular episode");
         assert_eq!(start(&["Some(1):1", "Some(1):2"]), Some("Some(2):1"), "after the last watched");
         assert_eq!(start(&["Some(2):1"]), Some("Some(1):1"), "finale watched: start over");
+        assert_eq!(start(&["Some(0):1"]), Some("Some(1):1"), "a special does not start the regular season");
+        assert_eq!(start(&["Some(1):1", "Some(0):1", "None:1"]), Some("Some(1):2"), "extras do not reset progress");
+        assert_eq!(start_episode(&eps[3..], |v| v.id == "Some(0):1"), Some(&eps[4]), "no regular seasons");
     }
 
     #[test]
