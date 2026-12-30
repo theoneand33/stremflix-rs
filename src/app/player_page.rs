@@ -1284,7 +1284,7 @@ impl App {
                     let (resp, highlight) = player_button(ui, r, id, text);
                     let color = if id == "up_next_watch" || highlight { Color32::WHITE } else { Color32::from_gray(150) };
                     if id == "up_next_watch" {
-                        paint.add(glass(&ctx, r, 25, Color32::from_white_alpha(if highlight { 50 } else { 30 })));
+                        paint.add(Tone::primary(true).glass(&ctx, r, highlight));
                     } else if highlight {
                         paint.rect_filled(r, 25, Color32::from_white_alpha(20));
                     }
@@ -1313,7 +1313,7 @@ impl App {
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - 50.0), vec2(200.0, 50.0));
             let paint = ui.painter().clone();
             let (resp, highlight) = player_button(ui, r, "skip", label);
-            paint.add(glass(&ctx, r, 25, gray_fill()[highlight as usize]));
+            paint.add(Tone::secondary(true).glass(&ctx, r, highlight));
             control(ui, &resp, 25);
             paint.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(17.0), Color32::WHITE);
             if resp.clicked() && to_next {
