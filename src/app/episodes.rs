@@ -42,8 +42,9 @@ pub(crate) fn fresh_episodes(seen: &mut Vec<String>, series: &str, eps: &[&str])
     // keep the whole current window so an episode still listed can't be dropped and re-notified.
     let mut excess = seen.iter().filter(|k| k.starts_with(&marker) && **k != marker).count().saturating_sub(NOTIFIED_PER_SERIES.max(eps.len()));
     if excess > 0 {
+        let current: std::collections::HashSet<_> = eps.iter().copied().collect();
         seen.retain(|k| {
-            let evict = excess > 0 && k.starts_with(&marker) && *k != marker;
+            let evict = excess > 0 && k.strip_prefix(&marker).is_some_and(|ep| !ep.is_empty() && !current.contains(ep));
             if evict {
                 excess -= 1;
             }
@@ -174,6 +175,18 @@ mod tests {
         assert!(fresh_episodes(&mut seen, "tt1", &["tt1:1:3"]).is_empty());
         // Another series is seeded on its own.
         assert!(fresh_episodes(&mut seen, "tt2", &["tt2:1:1"]).is_empty());
+    }
+
+    #[test]
+    fn episodes_still_listed_are_not_announced_again() {
+        let mut seen = Vec::new();
+        fresh_episodes(&mut seen, "tt1", &["ongoing"]);
+        for i in 0..NOTIFIED_PER_SERIES {
+            let new = i.to_string();
+            assert_eq!(fresh_episodes(&mut seen, "tt1", &["ongoing", &new]), [new]);
+        }
+        assert!(fresh_episodes(&mut seen, "tt1", &["ongoing"]).is_empty());
+        assert_eq!(seen.len(), NOTIFIED_PER_SERIES + 1);
     }
 
     #[test]
