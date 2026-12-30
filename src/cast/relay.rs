@@ -13,11 +13,21 @@ use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 /// Real subtitle files are well under 1 MB.
 const MAX_SUBS: usize = 4 * 1024 * 1024;
+
+/// A local file can grow after the metadata check. Read one extra byte to distinguish
+/// an exact fit from an oversized file without passing truncated cues to the TV.
+async fn read_subtitle(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    reader.take(MAX_SUBS as u64 + 1).read_to_end(&mut body).await?;
+    ensure!(body.len() <= MAX_SUBS, "the file is too large");
+    Ok(body)
+}
 
 /// An [`Item`] as the device sees it.
 pub struct Media {
@@ -121,8 +131,10 @@ impl Relay {
                 body
             }
             None => {
-                ensure!(tokio::fs::metadata(&s.source).await?.len() <= MAX_SUBS as u64, "the file is too large");
-                tokio::fs::read(&s.source).await?
+                let meta = tokio::fs::metadata(&s.source).await?;
+                ensure!(meta.is_file(), "expected a regular subtitle file");
+                ensure!(meta.len() <= MAX_SUBS as u64, "the file is too large");
+                read_subtitle(tokio::fs::File::open(&s.source).await?).await?
             }
         };
         let cues = subs::parse(&file, s.delay);
@@ -230,5 +242,30 @@ async fn local(item: &Item, method: Method, asked: &HeaderMap) -> Response {
             crate::elog!("cast: {e}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn non_file_subtitles_leave_the_video_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut relay = Relay::start(std::net::Ipv4Addr::LOCALHOST.into()).await.unwrap();
+        let mut item = Item::new("movie.mp4", "mp4", vec![], "Movie").unwrap();
+        item.subtitle = Some(Subtitle { source: dir.path().to_string_lossy().into_owned(), lang: "en".into(), delay: 0.0 });
+        let (media, warning) = relay.host(item).await.unwrap();
+        assert!(media.subs.is_none());
+        assert!(warning.unwrap().contains("regular subtitle file"));
+    }
+
+    #[tokio::test]
+    async fn subtitle_read_stops_at_the_first_excess_byte() {
+        let bytes = vec![b'x'; MAX_SUBS + 2];
+        assert_eq!(read_subtitle(&bytes[..MAX_SUBS]).await.unwrap().len(), MAX_SUBS);
+        let mut growing = bytes.as_slice();
+        assert!(read_subtitle(&mut growing).await.is_err());
+        assert_eq!(growing.len(), 1);
     }
 }
