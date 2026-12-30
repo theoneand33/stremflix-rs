@@ -532,6 +532,8 @@ struct App {
     notified: Vec<String>,
     notify_check: Instant,
     notice: Option<String>,
+    /// What was last taken out of Continue Watching, and until when (egui time) it can be put back.
+    removed: Option<(Progress, f64)>,
     /// Finished downloads, newest first.
     downloads: Vec<Download>,
     queue: download::Queue,
@@ -864,6 +866,7 @@ impl App {
             notified,
             notify_check: Instant::now(),
             notice: None,
+            removed: None,
             downloads,
             queue,
             play_queue,
@@ -3246,6 +3249,36 @@ mod tests {
         assert!(labels(&mut app, App::ui_addons).iter().any(|l| l == "Importing…"));
         app.handle(&ctx, Msg::ImportFailed("no Stremio".into()));
         assert!(!app.importing);
+    }
+
+    #[test]
+    fn a_removed_resume_point_can_be_put_back() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let film = |position| Progress { key: "movie:a".into(), title: "Film".into(), source: "s".into(), position, duration: 60.0, poster: None };
+        let toasts = |app: &mut App, ui: &mut egui::Ui| app.ui_toasts(ui.ctx(), false);
+        let remove = |app: &mut App| {
+            app.db.save_progress(&film(5.0)).unwrap();
+            app.reload_history();
+            click_on(app, &ctx, App::ui_home, "Remove Film from Continue Watching");
+            assert!(app.recent.is_empty() && app.db.progress("movie:a").unwrap().is_none());
+        };
+        remove(&mut app);
+        page_frame(&ctx, vec![], |ui| toasts(&mut app, ui));
+        assert!(!click_on(&mut app, &ctx, toasts, "Undo").contains_key("Undo"));
+        assert_eq!(app.recent.iter().map(|p| p.position).collect::<Vec<_>>(), [5.0]);
+        // Played again meanwhile: the newer position stays.
+        remove(&mut app);
+        app.db.save_progress(&film(30.0)).unwrap();
+        page_frame(&ctx, vec![], |ui| toasts(&mut app, ui));
+        click_on(&mut app, &ctx, toasts, "Undo");
+        assert_eq!(app.db.progress("movie:a").unwrap().unwrap().position, 30.0);
+        // The offer ends by itself.
+        remove(&mut app);
+        let input = egui::RawInput { time: Some(ctx.input(|i| i.time) + 11.0), ..Default::default() };
+        ctx.run_ui(input, |ui| toasts(&mut app, ui)).textures_delta.clear();
+        assert!(app.removed.is_none() && app.recent.is_empty());
     }
 
     #[test]
