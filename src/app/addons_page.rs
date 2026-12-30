@@ -21,16 +21,20 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         muted(ui, tr("Import your addons, library and progress from Stremio on this device."));
-        if form_row(ui, tr("Stremio data"), &mut self.import_path, tr("Auto-detect local Stremio"), tr("Import from Stremio"), Some(tr("Import addons, library, watched titles and progress")), true) {
+        let action = if self.importing { tr("Importing…") } else { tr("Import from Stremio") };
+        if ui.add_enabled_ui(!self.importing, |ui| form_row(ui, tr("Stremio data"), &mut self.import_path, tr("Auto-detect local Stremio"), action, Some(tr("Import addons, library, watched titles and progress")), true)).inner {
+            self.importing = true;
             let path = Some(PathBuf::from(self.import_path.trim())).filter(|p| !p.as_os_str().is_empty());
-            self.spawn(&ctx, async move {
+            self.spawn_or(&ctx, Msg::ImportFailed, async move {
                 let (_, imp) = tokio::task::spawn_blocking(move || stremio_import::import(path.as_deref())).await??;
                 Ok(Msg::Imported(imp))
             });
         }
         ui.add_space(12.0);
         muted(ui, tr("Or paste the installation link provided by an addon to add its catalogs or streams."));
-        if form_row(ui, tr("Manifest URL"), &mut self.addon_url, tr("Addon link or manifest URL"), tr("Install"), None, false) {
+        let adding = self.adding.contains(self.addon_url.trim());
+        let action = if adding { tr("Installing…") } else { tr("Install") };
+        if ui.add_enabled_ui(!adding, |ui| form_row(ui, tr("Manifest URL"), &mut self.addon_url, tr("Addon link or manifest URL"), action, None, false)).inner {
             // A pasted stremio:// link becomes its manifest URL (http for loopback).
             if let Some(stremflix_rs::addon::DeepLink::Addon(u)) = stremflix_rs::addon::parse_deep_link(&self.addon_url) {
                 self.addon_url = u.into();
@@ -225,10 +229,11 @@ impl App {
         self.build_rows(ctx);
     }
 
-    pub(super) fn install_addon(&self, ctx: &egui::Context, url: String) {
+    pub(super) fn install_addon(&mut self, ctx: &egui::Context, url: String) {
         // Directory entries are previews. Always install the manifest served by the addon.
-        let client = self.client.clone();
-        self.spawn(ctx, async move {
+        self.adding.insert(url.clone());
+        let (client, failed) = (self.client.clone(), url.clone());
+        self.spawn_or(ctx, |e| Msg::InstallFailed(failed, e), async move {
             let m = client.fetch_manifest(&url).await?;
             Ok(Msg::Installed(url, m, None))
         });
