@@ -40,7 +40,7 @@ impl Device {
 }
 
 /// Containers as (part of mpv's `file-format`, MIME type, file extension).
-const FORMATS: [(&str, &str, &str); 11] = [
+const FORMATS: [(&str, &str, &str); 12] = [
     ("mp4", "video/mp4", "mp4"),
     ("webm", "video/webm", "webm"),
     ("mkv", "video/x-matroska", "mkv"),
@@ -48,6 +48,7 @@ const FORMATS: [(&str, &str, &str); 11] = [
     ("mpegts", "video/mp2t", "ts"),
     ("avi", "video/x-msvideo", "avi"),
     ("mp3", "audio/mpeg", "mp3"),
+    ("aac", "audio/aac", "aac"),
     ("flac", "audio/flac", "flac"),
     ("ogg", "application/ogg", "ogg"),
     ("wav", "audio/wav", "wav"),
@@ -395,6 +396,8 @@ mod tests {
         assert_eq!(mime("mov,mp4,m4a,3gp,3g2,mj2"), "video/mp4");
         assert_eq!(mime("mkv"), "video/x-matroska");
         assert_eq!(mime("matroska,webm"), "video/webm", "ffmpeg's name for both");
+        let aac = item("/music/recording.aac", "aac").unwrap();
+        assert_eq!((aac.mime, aac.ext), ("audio/aac", "aac"));
         assert_eq!(mime("something new"), "video/mp4");
     }
 

@@ -13,6 +13,19 @@ fn scans_fixture_folder() {
 }
 
 #[test]
+fn scans_opus_and_aac_recordings() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["voice.OPUS", "concert.aac", "voice.opus.part"] {
+        std::fs::write(dir.path().join(name), []).unwrap();
+    }
+    let items = scan(dir.path()).unwrap().items;
+    assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["concert", "voice"]);
+    assert_eq!(stremflix_rs::download::file_name("Voice", Some("voice.OPUS")), "Voice.opus");
+    let files = [("cover.jpg".into(), 20), ("concert.aac".into(), 10)];
+    assert_eq!(stremflix_rs::torrent::media_files(&files), [(1, "concert.aac".into(), 10)]);
+}
+
+#[test]
 fn media_files_go_by_extension_in_any_case() {
     use stremflix_rs::library::is_media;
     assert!(is_media(Path::new("/x/Film.MKV")) && is_media(Path::new("song.flac")));
