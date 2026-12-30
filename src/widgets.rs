@@ -832,6 +832,12 @@ pub fn dialog_frame(style: &egui::Style) -> egui::Frame {
     egui::Frame::popup(style).corner_radius(14).inner_margin(20)
 }
 
+/// Let a [`dialog_frame`] card grow to `height`, for a list that scrolls beyond it. An egui area only offers its content the
+/// height it had last frame (400 at first), so a scroll area in it would never get taller.
+pub fn dialog_height(ui: &mut egui::Ui, height: f32) {
+    ui.set_max_height(height);
+}
+
 /// Title of a [`dialog_frame`] card with its close button; true when that is pressed.
 pub fn dialog_head(ui: &mut egui::Ui, title: &str) -> bool {
     ui.horizontal(|ui| {
