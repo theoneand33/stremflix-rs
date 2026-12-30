@@ -3,6 +3,30 @@
 use crate::*;
 use super::addon_card::{addon_frame, addon_heading, remove_button};
 
+/// Remember the visible fraction so reversing a click starts where the panel is.
+#[derive(Clone, Copy)]
+struct Reveal {
+    from: f32,
+    start: f64,
+}
+
+fn fraction(ctx: &egui::Context, id: egui::Id, open: bool, reduced: bool) -> f32 {
+    let end = if open { 1.0 } else { 0.0 };
+    let Some(reveal) = ctx.data(|d| d.get_temp::<Reveal>(id)) else { return end };
+    let duration = if reduced { 0.08 } else if open { 0.2 } else { 0.15 };
+    let t = ((ctx.input(|i| i.time) - reveal.start) / duration) as f32;
+    if t >= 1.0 {
+        ctx.data_mut(|d| d.remove::<Reveal>(id));
+        return end;
+    }
+    ctx.request_repaint();
+    egui::lerp(reveal.from..=end, super::motion::ease_out(t))
+}
+
+fn details_id(url: &str) -> egui::Id {
+    egui::Id::unique(("addon details", url))
+}
+
 impl App {
     pub(crate) fn ui_addons(&mut self, ui: &mut egui::Ui) {
         browse_heading(ui, tr("Addons"));
@@ -32,14 +56,14 @@ impl App {
         }
         ui.add_space(12.0);
         muted(ui, tr("Or paste the installation link provided by an addon to add its catalogs or streams."));
-        let adding = self.adding.contains(self.addon_url.trim());
+        let adding = self.adding.contains_key(self.addon_url.trim());
         let action = if adding { tr("Installing…") } else { tr("Install") };
         if ui.add_enabled_ui(!adding, |ui| form_row(ui, tr("Manifest URL"), &mut self.addon_url, tr("Addon link or manifest URL"), action, None, false)).inner {
             // A pasted stremio:// link becomes its manifest URL (http for loopback).
             if let Some(stremflix_rs::addon::DeepLink::Addon(u)) = stremflix_rs::addon::parse_deep_link(&self.addon_url) {
                 self.addon_url = u.into();
             }
-            self.install_addon(&ctx, self.addon_url.trim().to_string());
+            self.install_addon(&ctx, self.addon_url.trim().to_string(), None);
         }
         if ui.add_enabled_ui(!self.checking_updates && !self.addons.is_empty(), |ui| secondary_button(ui, if self.checking_updates { tr("Checking…") } else { tr("Check for updates") })).inner.clicked() {
             self.checking_updates = true;
@@ -104,8 +128,9 @@ impl App {
                         swap = Some(pos);
                     }
                     let open = self.addon_details.as_ref() == Some(url);
-                    if secondary_button(ui, if open { tr("Hide details") } else { tr("Details") }).clicked() {
-                        details = Some((!open).then(|| url.clone()));
+                    let r = secondary_button(ui, if open { tr("Hide details") } else { tr("Details") });
+                    if r.clicked() {
+                        details = Some(((!open).then(|| url.clone()), r.clicked_by(egui::PointerButton::Primary)));
                     }
                     if m.behavior_hints.configurable {
                         // The second press puts the pasted-URL row away.
@@ -142,8 +167,28 @@ impl App {
                 if m.behavior_hints.configuration_required {
                     muted(ui, tr("Needs configuration before use. Press Configure."));
                 }
-                if self.addon_details.as_ref() == Some(url) {
-                    Self::ui_addon_details(ui, m);
+                let id = details_id(url);
+                let open = self.addon_details.as_ref() == Some(url);
+                let opacity = fraction(&ctx, id, open, self.reduce_motion);
+                if open || opacity > 0.0 {
+                    // Lay out at full width even while clipped, so wrapped text never reflows.
+                    let mut body = ui.new_child(UiBuilder::new().id_salt("details"));
+                    body.set_opacity(opacity);
+                    let height = if self.reduce_motion { 1.0 } else { opacity };
+                    if height < 1.0 {
+                        let measured = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| {
+                            // Repeat layout with the measured height before painting the first reveal frame.
+                            ctx.request_discard("measure addon details");
+                            0.0
+                        });
+                        let mut clip = body.clip_rect();
+                        clip.max.y = clip.bottom().min(body.max_rect().top() + measured * height);
+                        body.set_clip_rect(clip);
+                    }
+                    Self::ui_addon_details(&mut body, m);
+                    let full = body.min_rect().height();
+                    ctx.data_mut(|d| d.insert_temp(id, full));
+                    ui.add_space((full + ui.spacing().item_spacing.y) * height);
                 }
                 if let Some(link) = stremflix_rs::addon::install_link(url) {
                     ui.collapsing(tr("Install on phone (QR)"), |ui| qr_ui(ui, &link));
@@ -183,8 +228,23 @@ impl App {
                 Err(e) => report(&mut self.error, e),
             }
         }
-        if let Some(d) = details {
-            self.addon_details = d;
+        if let Some((next, pointer)) = details {
+            let start = ctx.input(|i| i.time);
+            for url in self.addon_details.iter().chain(&next) {
+                let id = details_id(url);
+                let open = self.addon_details.as_ref() == Some(url);
+                let from = fraction(&ctx, id, open, self.reduce_motion);
+                ctx.data_mut(|d| {
+                    // A reduced-motion close releases its space immediately, leaving nothing to fade.
+                    if pointer && !(self.reduce_motion && open) {
+                        d.insert_temp(id, Reveal { from, start });
+                    } else {
+                        d.remove::<Reveal>(id);
+                    }
+                });
+            }
+            self.addon_details = next;
+            ctx.request_repaint();
         }
         if reset_order {
             match settings::ADDON_ORDER.set_at(&self.db, &self.addon_order_kind, &Vec::new()) {
@@ -229,9 +289,9 @@ impl App {
         self.build_rows(ctx);
     }
 
-    pub(super) fn install_addon(&mut self, ctx: &egui::Context, url: String) {
+    pub(super) fn install_addon(&mut self, ctx: &egui::Context, url: String, feedback: Option<super::motion::Transition>) {
         // Directory entries are previews. Always install the manifest served by the addon.
-        self.adding.insert(url.clone());
+        self.adding.insert(url.clone(), feedback);
         let (client, failed) = (self.client.clone(), url.clone());
         self.spawn_or(ctx, |e| Msg::InstallFailed(failed, e), async move {
             let m = client.fetch_manifest(&url).await?;

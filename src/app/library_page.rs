@@ -3,6 +3,10 @@
 use super::motion::Transition;
 use crate::*;
 
+fn selection_check(key: &str) -> Transition {
+    Transition::single(egui::Id::unique(("library check", key)))
+}
+
 /// Size of the card in hand, relative to its size in the grid: small enough to see the drop target around it.
 const DRAG_SCALE: f32 = 0.5;
 
@@ -457,7 +461,12 @@ impl App {
                     drop_on = Some(destination);
                 }
                 if let Some(sel) = &self.lib_select {
-                    card_check(ui, &r, rect, &m.name, sel.contains(key));
+                    let selected = sel.contains(key);
+                    let check = selection_check(key);
+                    card_check(ui, &r, rect, &m.name, selected, check.icon(&ctx, self.reduce_motion));
+                    if !selected && r.clicked_by(egui::PointerButton::Primary) {
+                        check.start(&ctx);
+                    }
                     if r.clicked() {
                         toggle = Some(key);
                     }
@@ -725,4 +734,22 @@ impl App {
             self.play(&ctx, key::file(&p), it.title, p, vec![]);
         }
     }
+}
+
+#[test]
+fn selecting_a_card_animates_only_its_checkmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path().into(), vec![]).unwrap();
+    app.go_tab(Tab::Library);
+    for name in ["Alpha", "Beta"] {
+        app.toggle_saved(&MetaPreview { id: name.into(), kind: "movie".into(), name: name.into(), ..Default::default() });
+    }
+    let ctx = egui::Context::default();
+    install_fonts(&ctx);
+    let mut click = |label| crate::tests::click_on(&mut app, &ctx, App::ui_library, label);
+    click("Select");
+    click("Alpha");
+    assert!(selection_check(&key::item("movie", "Alpha")).icon(&ctx, false).0 < 1.0);
+    click("Select all");
+    assert_eq!(selection_check(&key::item("movie", "Beta")).icon(&ctx, false), (1.0, 1.0));
 }

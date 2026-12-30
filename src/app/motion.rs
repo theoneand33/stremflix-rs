@@ -1,10 +1,10 @@
-//! Shared timing for artwork, toast dismissal and the saved checkmark.
+//! Shared timing for artwork and pointer feedback.
 
 use eframe::egui;
 
 /// One pointer-triggered animation per control. Replacing the content cancels it.
 #[derive(Clone, Copy)]
-pub(super) struct Transition {
+pub(crate) struct Transition {
     slot: egui::Id,
     content: egui::Id,
 }
@@ -14,7 +14,16 @@ impl Transition {
         Self { slot, content }
     }
 
-    pub(super) fn start(self, ctx: &egui::Context) {
+    pub(super) fn single(id: egui::Id) -> Self {
+        Self::new(id, id)
+    }
+
+    pub(super) fn icon(self, ctx: &egui::Context, reduced: bool) -> (f32, f32) {
+        let t = self.progress(ctx, if reduced { 0.08 } else { 0.12 }).unwrap_or(1.0);
+        (t, if reduced { 1.0 } else { 0.95 + 0.05 * t })
+    }
+
+    pub(crate) fn start(self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         ctx.data_mut(|d| d.insert_temp(self.slot, (self.content, now)));
         ctx.request_repaint();
@@ -58,6 +67,27 @@ mod tests {
         assert_eq!(first.progress(&ctx, 0.2), Some(0.0));
         assert_eq!(Transition::new(slot, slot.with("second")).progress(&ctx, 0.2), None);
         assert_eq!(first.progress(&ctx, 0.2), None);
+    }
+
+    #[test]
+    fn icon_feedback_is_local_and_reduced_motion_only_fades() {
+        let ctx = egui::Context::default();
+        let icon = Transition::single(egui::Id::unique("selected"));
+        let other = Transition::single(egui::Id::unique("other"));
+        let frame = |time| {
+            ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |_| {}).textures_delta.clear();
+        };
+        frame(0.0);
+        icon.start(&ctx);
+        assert_eq!(icon.icon(&ctx, false), (0.0, 0.95));
+        assert_eq!(other.icon(&ctx, false), (1.0, 1.0));
+        frame(0.04);
+        let (opacity, scale) = icon.icon(&ctx, true);
+        assert!(opacity > 0.0 && opacity < 1.0);
+        assert_eq!(scale, 1.0);
+        frame(0.08);
+        assert!(icon.icon(&ctx, false).0 < 1.0);
+        assert_eq!(icon.icon(&ctx, true), (1.0, 1.0));
     }
 
     #[test]

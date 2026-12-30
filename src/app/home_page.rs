@@ -81,7 +81,7 @@ impl App {
 
     fn library_button(&mut self, ui: &mut egui::Ui, meta: &MetaPreview, saved: bool, detail: bool) {
         let check = Transition::new(ui.scope_id().with("save_check"), egui::Id::unique((&meta.kind, &meta.id)));
-        let t = check.progress(ui.ctx(), if self.reduce_motion { 0.08 } else { 0.12 }).unwrap_or(1.0);
+        let (opacity, scale) = check.icon(ui.ctx(), self.reduce_motion);
         let (icon, label) = match (saved, detail) {
             (true, true) => (icons::CHECK, tr("In library")),
             (true, false) => (icons::CHECK, tr("Remove from library")),
@@ -89,7 +89,7 @@ impl App {
         };
         let button = Button::secondary(label).large();
         let button = if detail { button.icon(icon) } else { button.icon_only(icon) };
-        let button = if saved { button.icon_look(t, if self.reduce_motion { 1.0 } else { 0.95 + 0.05 * t }) } else { button };
+        let button = if saved { button.icon_look(opacity, scale) } else { button };
         let r = button.show(ui);
         if r.clicked() && self.toggle_saved(meta) && !saved && r.clicked_by(egui::PointerButton::Primary) {
             check.start(ui.ctx());

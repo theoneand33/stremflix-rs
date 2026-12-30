@@ -3,6 +3,17 @@
 use crate::*;
 use stremflix_rs::play_queue::{Place, PlayQueue, QueueItem, What};
 
+fn queue_feedback() -> super::motion::Transition {
+    super::motion::Transition::single(egui::Id::unique("queue addition"))
+}
+
+fn add_clicked(r: &egui::Response, queue: &PlayQueue, key: &str) -> bool {
+    if r.clicked_by(egui::PointerButton::Primary) && !queue.contains(key) {
+        queue_feedback().start(&r.ctx);
+    }
+    r.clicked()
+}
+
 /// Longest wait for a series' episode list: the queued episode plays without it, only with no next one after it.
 const EPISODES_WAIT: Duration = Duration::from_secs(5);
 
@@ -69,11 +80,11 @@ pub(crate) fn queue_menu(ui: &mut egui::Ui, large: bool, queue: &PlayQueue, item
     let change = button.menu(ui, Default::default(), |ui| {
         ui.set_width(220.0);
         let item = item();
-        if menu_item(ui, icons::SKIP_FORWARD, tr("Play next")).clicked() {
-            return Some(QueueChange::Add(item, Place::Next));
-        }
-        if menu_item(ui, icons::QUEUE, tr("Add to queue")).clicked() {
-            return Some(QueueChange::Add(item, Place::Last));
+        for (icon, label, place) in [(icons::SKIP_FORWARD, tr("Play next"), Place::Next), (icons::QUEUE, tr("Add to queue"), Place::Last)] {
+            let r = menu_item(ui, icon, label);
+            if add_clicked(&r, queue, &item.key) {
+                return Some(QueueChange::Add(item, place));
+            }
         }
         (queue.contains(&item.key) && menu_item(ui, icons::X, tr("Remove from queue")).clicked()).then_some(QueueChange::Remove(item.key))
     });
@@ -320,7 +331,11 @@ impl App {
     pub(crate) fn ui_queue_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let n = self.shown_queue().count();
         let r = ui.put(rect, |ui: &mut egui::Ui| island_button(ui, icons::QUEUE, tr("Queue")));
-        count_badge(ui, rect.right_top() + vec2(-7.0, 7.0), n, 1.0);
+        let (t, scale) = queue_feedback().icon(ui.ctx(), self.reduce_motion);
+        let center = rect.right_top() + vec2(-7.0, 7.0);
+        ui.with_visual_transform(egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale), |ui| {
+            count_badge(ui, center, n, 0.6 + 0.4 * t);
+        });
         let popup = egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_END).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) {
             self.check_queue_files(ui.ctx());
@@ -338,5 +353,34 @@ impl App {
         if let Some(act) = act.and_then(|r| r.inner) {
             self.queue_act(ui.ctx(), act);
         }
+    }
+}
+
+#[test]
+fn queue_feedback_requires_a_new_pointer_addition() {
+    for (queued, keyboard) in [(false, false), (true, false), (false, true)] {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut queue = PlayQueue::default();
+        let item = queued_title(&MetaPreview { kind: "movie".into(), id: "a".into(), ..Default::default() }, None);
+        if queued {
+            queue.add(item.clone(), Place::Last);
+        }
+        let mut clicked = false;
+        let mut frame = |events| crate::tests::page_frame(&ctx, events, |ui| {
+            let r = menu_item(ui, icons::QUEUE, "Add to queue");
+            r.request_focus();
+            clicked |= add_clicked(&r, &queue, &item.key);
+        });
+        let pos = frame(vec![])["Add to queue"];
+        if keyboard {
+            frame(vec![crate::tests::key(egui::Key::Enter)]);
+        } else {
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+            }
+        }
+        assert!(clicked);
+        assert_eq!(queue_feedback().progress(&ctx, 0.12).is_some(), !queued && !keyboard);
     }
 }

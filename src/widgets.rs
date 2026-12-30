@@ -1383,13 +1383,13 @@ pub fn card_placeholders(ui: &mut egui::Ui) {
 }
 
 /// Makes a painted card a checkbox: a round check in its top-left corner, and an accent ring when selected.
-pub fn card_check(ui: &egui::Ui, card: &egui::Response, rect: egui::Rect, label: &str, selected: bool) {
+pub fn card_check(ui: &egui::Ui, card: &egui::Response, rect: egui::Rect, label: &str, selected: bool, (opacity, scale): (f32, f32)) {
     card.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, label));
     let (p, accent, c) = (ui.painter(), accent(ui.ctx()), rect.left_top() + vec2(20.0, 20.0));
     if selected {
         p.rect_stroke(rect, 12, (3.0, accent), egui::StrokeKind::Inside);
         p.circle_filled(c, 12.0, accent);
-        p.text(c, egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(15.0, phosphor()), Color32::WHITE);
+        p.text(c, egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(15.0 * scale, phosphor()), Color32::WHITE.gamma_multiply(opacity));
     } else {
         p.circle(c, 12.0, Color32::from_black_alpha(140), (2.0, Color32::WHITE));
     }
