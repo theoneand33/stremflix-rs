@@ -11,7 +11,7 @@ Stremflix-rs serves a small HTTP API so other apps on this machine can show Cont
 
 ## `GET /api/continue`
 
-Continue Watching, most recent first (up to 20 entries).
+Continue Watching, most recent first (up to 20 entries). A series appears once, with the episode watched last.
 
 ```sh
 curl http://127.0.0.1:11471/api/continue

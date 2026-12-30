@@ -230,8 +230,10 @@ impl Db {
         }
         tx.commit()?;
         // Columns added after a table first shipped; older rows take the default.
-        let added: [(&str, &str); 9] = [
+        let added: [(&str, &str); 10] = [
             ("progress", "poster TEXT"),
+            // When it came up as the next episode. Apart from `updated_at`, which would make an old position look newer than the account's.
+            ("progress", "shown_at REAL NOT NULL DEFAULT 0"),
             // Library sorts by year and rating; older rows stay NULL and sort last.
             ("saved_titles", "year INTEGER"),
             ("saved_titles", "rating REAL"),
@@ -907,14 +909,43 @@ impl Db {
         Ok(())
     }
 
-    /// Drop a resume point without marking it watched (removes it from Continue Watching).
+    /// Drop the resume points of the title `key` belongs to (every episode of a series) without marking them watched:
+    /// removes it from Continue Watching. Returns them, latest first, for [`Db::restore_progress`].
     /// Remembered ([`Mark::Unprogress`]), so an account sync doesn't bring back a resume point that is not newer.
-    pub fn remove_progress(&self, key: &str) -> Result<()> {
+    pub fn remove_progress(&self, key: &str) -> Result<Vec<Progress>> {
         self.touch();
+        let title = self.title_key(key)?;
+        let gone: Vec<Progress> = self.progress_by_title()?.into_iter().filter(|(t, _)| *t == title).map(|(_, p)| p).collect();
         self.transaction(|| {
-            self.conn.execute("DELETE FROM progress WHERE key = ?1", [key])?;
-            self.mark(Mark::Unprogress, key)
+            for p in &gone {
+                self.conn.execute("DELETE FROM progress WHERE key = ?1", [&p.key])?;
+                self.mark(Mark::Unprogress, &p.key)?;
+            }
+            Ok(())
+        })?;
+        Ok(gone)
+    }
+
+    /// Put back what [`Db::remove_progress`] returned, except what was played again since. Saved as of now, so it is newer
+    /// than its removal, which may already be on the Stremio account; a millisecond apart, to keep the order.
+    pub fn restore_progress(&self, gone: &[Progress]) -> Result<()> {
+        self.touch();
+        let now = self.now_ms()?;
+        self.transaction(|| {
+            for (p, at) in gone.iter().zip((0..=now).rev()) {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO progress (key, title, source, position, duration, poster, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7 / 1000.0)",
+                    params![p.key, p.title, p.source, p.position, p.duration, p.poster, at],
+                )?;
+            }
+            Ok(())
         })
+    }
+
+    /// [`crate::key::title`] of a progress key, with the series remembered for it.
+    pub fn title_key(&self, key: &str) -> Result<String> {
+        Ok(crate::key::title(key, crate::settings::EPISODE_SERIES.get_at(self, key)?.as_deref()))
     }
 
     /// Drop a started resume point saved at or before unix ms `until`: it was finished or removed on another device.
@@ -971,14 +1002,16 @@ impl Db {
         Ok(rows.filter_map(logged).collect())
     }
 
-    /// Replace finished playback with the next episode without resetting an existing resume point.
+    /// Replace finished playback with the next episode without resetting an existing resume point,
+    /// and bring it to the front of Continue Watching.
     pub fn finish_episode(&self, key: &str, next: &Progress, series: &str) -> Result<()> {
         self.transaction(|| {
             self.set_watched_one(key, true)?;
             crate::settings::EPISODE_SERIES.set_at(self, &next.key, &Some(series.to_owned()))?;
             if self.progress(&next.key)?.is_none() {
-                self.save_progress(next)?;
+                return self.save_progress(next);
             }
+            self.conn.execute("UPDATE progress SET shown_at = unixepoch('subsec') WHERE key = ?1", [&next.key])?;
             Ok(())
         })
     }
@@ -1054,11 +1087,20 @@ impl Db {
         Ok(st.query_map([], |r| r.get::<_, String>(0))?.filter_map(logged).collect())
     }
 
+    /// Continue Watching: the latest resume point of each title, so a series shows once. Latest first.
     pub fn recent_progress(&self, limit: usize) -> Result<Vec<Progress>> {
+        let mut seen = std::collections::HashSet::new();
+        Ok(self.progress_by_title()?.into_iter().filter_map(|(title, p)| seen.insert(title).then_some(p)).take(limit).collect())
+    }
+
+    /// Every resume point with the key of its title ([`crate::key::title`]), latest first.
+    fn progress_by_title(&self) -> Result<Vec<(String, Progress)>> {
         let mut st = self.conn.prepare(
-            "SELECT key, title, source, position, duration, poster FROM progress ORDER BY updated_at DESC, key LIMIT ?1",
+            "SELECT p.key, p.title, p.source, p.position, p.duration, p.poster, s.value
+             FROM progress p LEFT JOIN settings s ON s.key = ?1 || p.key ORDER BY max(p.updated_at, p.shown_at) DESC, p.key",
         )?;
-        Ok(st.query_map([limit as i64], row_progress)?.filter_map(logged).collect())
+        let rows = st.query_map([crate::settings::EPISODE_SERIES.key_at("")], |r| Ok((row_progress(r)?, r.get::<_, Option<String>>(6)?)))?;
+        Ok(rows.filter_map(logged).map(|(p, series)| (crate::key::title(&p.key, series.as_deref()), p)).collect())
     }
 
     /// All resume points and when each was saved, in Stremio's ISO 8601 form (`2026-01-02T03:04:05.000Z`).

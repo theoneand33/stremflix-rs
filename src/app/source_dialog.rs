@@ -103,7 +103,7 @@ impl App {
         let (Some((key, title)), Some((_, streams, subs))) = (self.play_key(), &self.selected) else { return };
         let file = self.episode.as_ref().and_then(|_| self.local_file(&key));
         // An episode in progress goes on with its saved stream, like from the series' page.
-        let saved = || self.episode.as_ref().and_then(|_| self.resume_source(self.recent.iter().find(|p| p.key == key)?));
+        let saved = || self.episode.as_ref().and_then(|_| self.resume_source(&self.db.progress(&key).ok()??));
         let has_file = file.is_some();
         if !choose && let Some(source) = file.or_else(saved).or_else(|| only_source(streams)) {
             let subs = subs.clone();
@@ -352,7 +352,8 @@ mod tests {
     fn an_episode_in_progress_goes_on_with_its_stream_also_once_selected() {
         let (_dir, mut app, ctx) = test_app("series");
         app.episodes = vec![serde_json::from_value(serde_json::json!({"id": "a:1:1", "season": 1, "episode": 1})).unwrap()];
-        app.recent = vec![Progress { key: "series:a:1:1".into(), title: "E1".into(), source: "https://x.example/saved".into(), position: 5.0, duration: 60.0, poster: None }];
+        app.db.save_progress(&Progress { key: "series:a:1:1".into(), title: "E1".into(), source: "https://x.example/saved".into(), position: 5.0, duration: 60.0, poster: None }).unwrap();
+        app.reload_history();
         for selected in [false, true] {
             assert_eq!(app.episode.is_some(), selected);
             app.press_play(&ctx, false);

@@ -154,17 +154,6 @@ pub(crate) fn episodes_ahead<'a>(episodes: &'a [Video], n: usize, today: &str, w
     regular[from..].iter().copied().filter(|v| aired(v) && !skip(v)).take(n).collect()
 }
 
-/// Series id of a local episode progress key's video id, for history saved before the series id was stored:
-/// `tt1:<season>:<episode>` → `tt1`, `kitsu:1:<episode>` → `kitsu:1` (no season). Other ids are returned unchanged.
-pub(crate) fn series_id(video: &str) -> &str {
-    let num = |x: &str| x.parse::<u32>().is_ok();
-    match video.rsplitn(3, ':').collect::<Vec<_>>()[..] {
-        [e, s, id] if num(e) && num(s) && id.contains(|c: char| c.is_ascii_digit()) => id,
-        [e, ..] if num(e) => &video[..video.len() - e.len() - 1],
-        _ => video,
-    }
-}
-
 /// Episode to start a series at: the one after the last watched (in list order), else the first regular one.
 pub(crate) fn start_episode(episodes: &[Video], watched: impl Fn(&Video) -> bool) -> Option<&Video> {
     let first = || episodes.iter().find(|v| v.season.is_some_and(|s| s > 0)).or(episodes.first());
@@ -333,11 +322,4 @@ mod tests {
         assert_eq!(episodes_ahead(&undated, 2, "2024-03-06", |_| false, |_| false).len(), 2, "an addon that gives no dates");
     }
 
-    #[test]
-    fn series_id_strips_season_and_episode() {
-        assert_eq!(series_id("tt1:1:2"), "tt1");
-        assert_eq!(series_id("tt1"), "tt1");
-        assert_eq!(series_id("kitsu:1234:5"), "kitsu:1234");
-        assert_eq!(series_id("x:a:b"), "x:a:b");
-    }
 }
