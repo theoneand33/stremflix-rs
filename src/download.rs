@@ -336,11 +336,14 @@ impl Queue {
 
     fn set_source(&mut self, db: &Db, i: usize, source: String, headers: Vec<(String, String)>) -> Result<()> {
         let j = &mut self.jobs[i];
-        // A refreshed header can select different content even at the same URL.
-        if j.source != source || j.headers != headers {
+        if j.source != source {
             db.set_download_source(&j.d, &source, &headers)?;
             j.validator = if is_torrent(&source) { IMMUTABLE.into() } else { String::new() };
             (j.source, j.headers, j.got, j.total) = (source, headers, 0, 0);
+        } else if j.headers != headers {
+            // Credentials can rotate on each lookup. Let If-Range decide whether the partial file still matches.
+            db.set_download_headers(&j.d, &headers)?;
+            j.headers = headers;
         }
         Ok(())
     }
@@ -832,17 +835,18 @@ mod tests {
         let (dir, db, mut q) = queue();
         let first = add_auto(&db, &mut q, "A").start;
         let t = &first[0];
+        std::fs::write(part(&t.path), b"ab").unwrap();
         _ = q.on_event(&db, Event::Progress { path: t.path.clone(), run: t.run, got: 2, total: 10, validator: "old".into() });
         _ = done(&mut q, &db, t, Err("403".into()));
 
         let headers = vec![("Referer".into(), "https://new.example/".into())];
         let retry = q.retry(&db, 0, t.source.clone(), headers.clone()).start;
         assert_eq!(retry[0].headers, headers);
-        assert_eq!(retry[0].prev, (String::new(), 0));
+        assert_eq!(retry[0].prev, ("old".into(), 10));
 
         let restarted = Queue::load(&db, dir.path()).unwrap().start_auto(&db).start;
         assert_eq!(restarted[0].headers, headers);
-        assert_eq!(restarted[0].prev, (String::new(), 0));
+        assert_eq!(restarted[0].prev, ("old".into(), 10));
     }
 
     #[test]
