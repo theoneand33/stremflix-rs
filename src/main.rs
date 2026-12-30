@@ -3579,6 +3579,25 @@ mod tests {
     }
 
     #[test]
+    fn only_decodable_posters_reach_the_disk_cache() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let base = test_addon::spawn(test_addon::Config { media_dir: Some(dir.path().into()), torrent: None }).unwrap();
+        let url = format!("{base}/media/{}", test_addon::POSTER_FILE);
+        let icon = include_bytes!("../assets/icon-128.png");
+        // The header still reports valid dimensions even though the pixel data is incomplete.
+        let truncated = &icon[..icon.len() / 2];
+        stremflix_rs::addon::check_poster(truncated).unwrap();
+        for body in [truncated, icon.as_slice()] {
+            std::fs::write(dir.path().join(test_addon::POSTER_FILE), body).unwrap();
+            app.fetch_poster(&ctx, url.clone());
+            let msg = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            app.handle(&ctx, msg);
+            assert_eq!(app.images.get(&url).as_deref(), (body == icon).then_some(icon.as_slice()));
+        }
+    }
+
+    #[test]
     fn a_stored_poster_is_shown_without_the_network() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();

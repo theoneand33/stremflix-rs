@@ -30,8 +30,9 @@ impl App {
                 let body = client.poster(&url).await?;
                 let _slot = slots.acquire().await?;
                 tokio::task::spawn_blocking(move || {
+                    let image = decode_poster(&body, target)?;
                     disk.put(&url, &body);
-                    decode_poster(&body, target)
+                    Ok(image)
                 }).await?
             };
             let image: anyhow::Result<_> = image.await;
