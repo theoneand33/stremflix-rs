@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::addon::{Manifest, MetaPreview, addon_base, parse_magnet_hash, parse_manifest, safe_http_url, sanitize_text, valid_id};
-use crate::library::LibraryItem;
+use crate::library::{LibraryItem, LibraryScan};
 use crate::key;
 use serde_json::{Value, json};
 
@@ -403,19 +403,22 @@ impl Db {
         Ok(rows.filter_map(logged).collect())
     }
 
-    pub fn add_library_folder(&self, folder: &Path, items: &[LibraryItem]) -> Result<()> {
+    pub fn add_library_folder(&self, folder: &Path, scan: &LibraryScan) -> Result<()> {
         let f = folder.to_string_lossy();
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("INSERT OR IGNORE INTO library_folders (path) VALUES (?1)", [&f])?;
-        // By path, not by the `folder` column: an item under nested folders is owned by whichever was scanned last, and this scan lists every file under `folder`.
+        // By path, not by the `folder` column: an item under nested folders is owned by whichever was scanned last, regardless of which folder is being rescanned.
         let stale: Vec<String> = {
             let mut st = tx.prepare("SELECT path FROM library_items")?;
-            st.query_map([], |r| r.get::<_, String>(0))?.filter_map(logged).filter(|p| Path::new(p).starts_with(folder)).collect()
+            st.query_map([], |r| r.get::<_, String>(0))?.filter_map(logged).filter(|p| {
+                let path = Path::new(p);
+                path.starts_with(folder) && !path.ancestors().any(|a| scan.skipped.contains_key(a))
+            }).collect()
         };
         for p in &stale {
             tx.execute("DELETE FROM library_items WHERE path = ?1", [p])?;
         }
-        for it in items {
+        for it in &scan.items {
             tx.execute(
                 "INSERT OR REPLACE INTO library_items (path, folder, title) VALUES (?1, ?2, ?3)",
                 params![it.path.to_string_lossy(), f, it.title],

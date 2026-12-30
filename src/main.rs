@@ -16,7 +16,7 @@ use stremflix_rs::shortcuts::{Action, Chord, Scope, Shortcuts, is_modifier};
 use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE};
 use stremflix_rs::db::{Db, Download, List, Progress, SavedTitle, Watched};
 use stremflix_rs::download::{self, State};
-use stremflix_rs::library::{LibraryItem, is_media, scan};
+use stremflix_rs::library::{LibraryItem, LibraryScan, is_media, scan};
 use eframe::glow;
 use stremflix_rs::play_queue::PlayQueue;
 use stremflix_rs::profile;
@@ -163,7 +163,7 @@ enum Msg {
     Synced(String, Result<Synced, String>, bool),
     /// Library folder and its scanned media files.
     /// Folder, whether it was a rescan of a listed folder (dropped if the folder was removed meanwhile), items.
-    Scanned(PathBuf, bool, Result<Vec<LibraryItem>, String>),
+    Scanned(PathBuf, bool, Result<LibraryScan, String>),
     /// Release page of a newer build and its download for this platform, if any.
     Update(Option<(String, Option<String>)>),
     /// The self-update finished installing, or failed.
@@ -1525,13 +1525,18 @@ impl App {
                 if rescan && !self.library_folders.contains(&dir.to_string_lossy().into_owned()) {
                     return;
                 }
-                let saved = res.map_err(anyhow::Error::msg).and_then(|items| {
-                    self.db.add_library_folder(&dir, &items)?;
+                let saved = res.map_err(anyhow::Error::msg).and_then(|scan| {
+                    self.db.add_library_folder(&dir, &scan)?;
                     settings::LAST_FOLDER.set(&self.db, &dir.to_string_lossy().into_owned())?;
-                    Ok(items.len())
+                    Ok(scan.skipped.into_values().next())
                 });
                 match saved {
-                    Ok(_) => self.reload_library(),
+                    Ok(warning) => {
+                        self.reload_library();
+                        if let Some(e) = warning {
+                            report(&mut self.error, e);
+                        }
+                    }
                     Err(e) => report(&mut self.error, e),
                 }
             }
@@ -4152,9 +4157,9 @@ mod tests {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
         let item = LibraryItem { path: "/a/1.mp4".into(), title: "1".into() };
-        app.handle(&ctx, Msg::Scanned("/a".into(), true, Ok(vec![item.clone()])));
+        app.handle(&ctx, Msg::Scanned("/a".into(), true, Ok(LibraryScan { items: vec![item.clone()], ..Default::default() })));
         assert!(app.library.is_empty() && app.library_folders.is_empty(), "folder was removed before the reply");
-        app.handle(&ctx, Msg::Scanned("/a".into(), false, Ok(vec![item])));
+        app.handle(&ctx, Msg::Scanned("/a".into(), false, Ok(LibraryScan { items: vec![item], ..Default::default() })));
         assert_eq!(app.library_folders, ["/a"], "adding a folder still works");
     }
 
