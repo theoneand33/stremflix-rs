@@ -257,7 +257,15 @@ impl App {
     /// Errors, notices and the update offer as cards in a corner: the bottom right, or the top right under the player's top bar,
     /// clear of its controls.
     pub(crate) fn ui_toasts(&mut self, ctx: &egui::Context, over_player: bool) {
-        if self.error.is_none() && self.notice.is_none() && self.update.is_none() {
+        if let Some((_, until)) = &self.removed {
+            let left = until - ctx.input(|i| i.time);
+            if left <= 0.0 {
+                self.removed = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(left));
+            }
+        }
+        if self.error.is_none() && self.notice.is_none() && self.removed.is_none() && self.update.is_none() {
             return;
         }
         let (corner, offset) = if over_player { (egui::Align2::RIGHT_TOP, vec2(-24.0, 92.0)) } else { (egui::Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0)) };
@@ -273,6 +281,27 @@ impl App {
                 && toast(ui, id.with("notice"), &n, self.reduce_motion, |ui| Some(dismissible(ui, n.as_str())))
             {
                 self.notice = None;
+            }
+            if let Some((p, _)) = self.removed.clone() {
+                let mut undo = false;
+                let message = trf!("Removed {title} from Continue Watching.", title = p.title);
+                let gone = toast(ui, id.with("removed"), &p.key, self.reduce_motion, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(32.0);
+                        ui.scope(|ui| {
+                            ui.set_max_width((ui.available_width() - 180.0).max(40.0));
+                            ui.add(egui::Label::new(message).wrap());
+                        });
+                        undo = small_button(ui, tr("Undo")).clicked();
+                        Some(small_button(ui, tr("Dismiss")))
+                    }).inner
+                });
+                if undo {
+                    self.undo_removal(&p);
+                }
+                if undo || gone {
+                    self.removed = None;
+                }
             }
             if let Some((url, asset)) = self.update.clone()
                 && toast(ui, id.with("update"), &url, self.reduce_motion, |ui| {
@@ -300,6 +329,16 @@ impl App {
                 self.update = None;
             }
         });
+    }
+
+    /// Put `p` back in Continue Watching, unless it was played again since. Saved as of now, so it is newer than its removal,
+    /// which may already be on the Stremio account.
+    fn undo_removal(&mut self, p: &Progress) {
+        let res = self.db.progress(&p.key).and_then(|now| if now.is_none() { self.db.save_progress(p) } else { Ok(()) });
+        if let Err(e) = res {
+            report(&mut self.error, format!("saving progress: {e:#}"));
+        }
+        self.reload_history();
     }
 
     /// Nav pill position: eases (cubic out) from where it is to the selected tab.
