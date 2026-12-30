@@ -1,7 +1,11 @@
 use stremflix_rs::shortcuts::{Action, Chord, Shortcuts};
 use stremflix_rs::addon::parse_manifest;
 use stremflix_rs::db::{Db, Download, QueuedDownload, Progress, SavedTitle, Watched};
-use stremflix_rs::library::LibraryItem;
+use stremflix_rs::library::{LibraryItem, LibraryScan};
+
+fn complete(items: Vec<LibraryItem>) -> LibraryScan {
+    LibraryScan { items, ..Default::default() }
+}
 
 #[test]
 fn data_survives_reopen() {
@@ -16,7 +20,7 @@ fn data_survives_reopen() {
     {
         let db = Db::open(&path).unwrap();
         db.add_addon("https://x.example/manifest.json", &manifest).unwrap();
-        db.add_library_folder("/videos".as_ref(), &[item.clone()]).unwrap();
+        db.add_library_folder("/videos".as_ref(), &complete(vec![item.clone()])).unwrap();
         db.set_setting("theme", "dark").unwrap();
         db.save_progress(&prog).unwrap();
         db.save_progress(&Progress { position: 50.0, ..prog.clone() }).unwrap(); // upsert
@@ -44,8 +48,8 @@ fn removing_a_library_folder_drops_only_its_items() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("app.db")).unwrap();
     let item = |p: &str| LibraryItem { path: p.into(), title: "t".into() };
-    db.add_library_folder("/a".as_ref(), &[item("/a/1.mp4")]).unwrap();
-    db.add_library_folder("/b".as_ref(), &[item("/b/2.mp4")]).unwrap();
+    db.add_library_folder("/a".as_ref(), &complete(vec![item("/a/1.mp4")])).unwrap();
+    db.add_library_folder("/b".as_ref(), &complete(vec![item("/b/2.mp4")])).unwrap();
     assert_eq!(db.library_folders().unwrap(), ["/a", "/b"]);
     db.remove_library_folder("/a").unwrap();
     assert_eq!(db.library_folders().unwrap(), ["/b"]);
@@ -57,10 +61,29 @@ fn rescanning_a_nested_library_folder_drops_files_that_are_gone() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("app.db")).unwrap();
     let item = |p: &str| LibraryItem { path: p.into(), title: "t".into() };
-    db.add_library_folder("/a/sub".as_ref(), &[item("/a/sub/2.mp4")]).unwrap();
-    db.add_library_folder("/a".as_ref(), &[item("/a/1.mp4"), item("/a/sub/2.mp4")]).unwrap(); // now owned by /a
-    db.add_library_folder("/a/sub".as_ref(), &[]).unwrap(); // 2.mp4 deleted from disk
+    db.add_library_folder("/a/sub".as_ref(), &complete(vec![item("/a/sub/2.mp4")])).unwrap();
+    db.add_library_folder("/a".as_ref(), &complete(vec![item("/a/1.mp4"), item("/a/sub/2.mp4")])).unwrap(); // now owned by /a
+    db.add_library_folder("/a/sub".as_ref(), &complete(vec![])).unwrap(); // 2.mp4 deleted from disk
     assert_eq!(db.library_items().unwrap(), vec![item("/a/1.mp4")]);
+}
+
+#[test]
+fn partial_scans_only_replace_readable_parts_of_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("app.db")).unwrap();
+    let item = |p: &str| LibraryItem { path: p.into(), title: "t".into() };
+    let root = "/a".as_ref();
+    let old = item("/a/locked/season/1.mp4");
+    let new = item("/a/new.mp4");
+    db.add_library_folder(root, &complete(vec![old.clone(), item("/a/locked-other/gone.mp4")])).unwrap();
+    let partial = LibraryScan {
+        items: vec![new.clone()],
+        skipped: [("/a/locked".into(), "permission denied".into())].into(),
+    };
+    db.add_library_folder(root, &partial).unwrap();
+    assert_eq!(db.library_items().unwrap(), [old, new.clone()]);
+    db.add_library_folder(root, &complete(vec![new.clone()])).unwrap();
+    assert_eq!(db.library_items().unwrap(), [new]);
 }
 
 #[test]
@@ -70,12 +93,12 @@ fn removing_a_nested_library_folder_follows_what_is_still_listed() {
     let item = |p: &str| LibraryItem { path: p.into(), title: "t".into() };
     let paths = |db: &Db| db.library_items().unwrap().into_iter().map(|i| i.path.to_string_lossy().into_owned()).collect::<Vec<_>>();
     // Parent scanned first: the nested file ends up owned by /a/sub.
-    db.add_library_folder("/a".as_ref(), &[item("/a/1.mp4"), item("/a/sub/2.mp4")]).unwrap();
-    db.add_library_folder("/a/sub".as_ref(), &[item("/a/sub/2.mp4")]).unwrap();
+    db.add_library_folder("/a".as_ref(), &complete(vec![item("/a/1.mp4"), item("/a/sub/2.mp4")])).unwrap();
+    db.add_library_folder("/a/sub".as_ref(), &complete(vec![item("/a/sub/2.mp4")])).unwrap();
     db.remove_library_folder("/a").unwrap();
     assert_eq!(paths(&db), ["/a/sub/2.mp4"], "still covered by /a/sub");
     // Child scanned first: the nested file ends up owned by /a.
-    db.add_library_folder("/a".as_ref(), &[item("/a/1.mp4"), item("/a/sub/2.mp4")]).unwrap();
+    db.add_library_folder("/a".as_ref(), &complete(vec![item("/a/1.mp4"), item("/a/sub/2.mp4")])).unwrap();
     db.remove_library_folder("/a/sub").unwrap();
     assert_eq!(paths(&db), ["/a/1.mp4", "/a/sub/2.mp4"], "still covered by /a");
     db.remove_library_folder("/a").unwrap();
