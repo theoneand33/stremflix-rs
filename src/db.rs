@@ -668,6 +668,12 @@ impl Db {
         Ok(rows.filter_map(logged).collect())
     }
 
+    /// Refresh request headers without losing the validator used by If-Range.
+    pub fn set_download_headers(&self, d: &Download, headers: &[(String, String)]) -> Result<()> {
+        self.conn.execute("UPDATE downloads SET headers = ?1 WHERE path = ?2", params![serde_json::to_string(headers)?, d.path.to_string_lossy()])?;
+        Ok(())
+    }
+
     /// Give a failed download another source, so what was fetched from the old one is no longer continued.
     pub fn set_download_source(&self, d: &Download, source: &str, headers: &[(String, String)]) -> Result<()> {
         self.conn.execute("UPDATE downloads SET source = ?1, headers = ?2, validator = '', total = 0 WHERE path = ?3", params![source, serde_json::to_string(headers)?, d.path.to_string_lossy()])?;

@@ -340,6 +340,10 @@ impl Queue {
             db.set_download_source(&j.d, &source, &headers)?;
             j.validator = if is_torrent(&source) { IMMUTABLE.into() } else { String::new() };
             (j.source, j.headers, j.got, j.total) = (source, headers, 0, 0);
+        } else if j.headers != headers {
+            // Credentials can rotate on each lookup. Let If-Range decide whether the partial file still matches.
+            db.set_download_headers(&j.d, &headers)?;
+            j.headers = headers;
         }
         Ok(())
     }
@@ -824,6 +828,25 @@ mod tests {
         let t = add(&db, &mut q, "M").start;
         _ = done(&mut q, &db, &t[0], Err("404".into()));
         assert!(!q.jobs()[0].can_retry());
+    }
+
+    #[test]
+    fn retry_uses_refreshed_headers_at_the_same_url() {
+        let (dir, db, mut q) = queue();
+        let first = add_auto(&db, &mut q, "A").start;
+        let t = &first[0];
+        std::fs::write(part(&t.path), b"ab").unwrap();
+        _ = q.on_event(&db, Event::Progress { path: t.path.clone(), run: t.run, got: 2, total: 10, validator: "old".into() });
+        _ = done(&mut q, &db, t, Err("403".into()));
+
+        let headers = vec![("Referer".into(), "https://new.example/".into())];
+        let retry = q.retry(&db, 0, t.source.clone(), headers.clone()).start;
+        assert_eq!(retry[0].headers, headers);
+        assert_eq!(retry[0].prev, ("old".into(), 10));
+
+        let restarted = Queue::load(&db, dir.path()).unwrap().start_auto(&db).start;
+        assert_eq!(restarted[0].headers, headers);
+        assert_eq!(restarted[0].prev, ("old".into(), 10));
     }
 
     #[test]
