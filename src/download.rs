@@ -51,19 +51,18 @@ pub async fn save_subtitle(dir: &Path, title: &str, lang: &str, data: &[u8]) -> 
     let path = reserve(dir, &subtitle_name(title, lang))?;
     let tmp = tempfile::TempPath::try_from_path(part(&path))?;
     tokio::fs::write(&tmp, data).await?;
-    let saved = match tmp.persist_noclobber(&path) {
-        Ok(()) => Ok(()),
-        // Some volumes lack both no-replace rename and hard links. Unix may reject links with EPERM.
-        Err(e) if matches!(e.error.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied) => {
-            write_new_subtitle(&path, data).await
-        }
-        Err(e) => Err(e.error),
-    };
-    saved.with_context(|| format!("save {}", path.display()))?;
+    publish_subtitle(tmp, &path, data).await.with_context(|| format!("save {}", path.display()))?;
     Ok(path)
 }
 
-async fn write_new_subtitle(path: &Path, data: &[u8]) -> std::io::Result<()> {
+async fn publish_subtitle(tmp: tempfile::TempPath, path: &Path, data: &[u8]) -> std::io::Result<()> {
+    match tmp.persist_noclobber(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => return Err(e.error),
+        // Volumes without no-replace rename or hard links report different errors across platforms.
+        // We still have the bytes and exclusive creation protects the destination independently.
+        Err(_) => {}
+    }
     let mut file = tokio::fs::File::create_new(path).await?;
     let result = async {
         file.write_all(data).await?;
@@ -681,8 +680,10 @@ mod tests {
     async fn subtitle_fallback_only_writes_a_new_file() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("Film eng.srt");
-        write_new_subtitle(&dest, b"first").await.unwrap();
-        assert_eq!(write_new_subtitle(&dest, b"second").await.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        // A missing temporary file forces a non-collision publish error on every filesystem.
+        let missing = || tempfile::TempPath::try_from_path(part(&dest)).unwrap();
+        publish_subtitle(missing(), &dest, b"first").await.unwrap();
+        assert_eq!(publish_subtitle(missing(), &dest, b"second").await.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(dest).unwrap(), b"first");
     }
 
