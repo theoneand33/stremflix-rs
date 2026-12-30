@@ -774,17 +774,37 @@ fn field_with_menu(ui: &mut egui::Ui, edit: egui::TextEdit, copyable: bool) -> e
 /// `tip`: hover text of the button.
 pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, action: &str, tip: Option<&str>, allow_blank: bool) -> bool {
     field_row(ui, label, |ui, l| {
-        let width = field_width(ui, action_width(ui, action));
-        let r = text_field(ui, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width)).labelled_by(l);
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let valid = allow_blank || !text.trim().is_empty();
-        let b = ui.add_enabled_ui(valid, |ui| primary_button(ui, action)).inner;
-        let b = match tip {
-            Some(t) => b.on_hover_text(t),
-            None => b,
-        };
-        (b.clicked() || enter) && valid
+        let (r, go) = action_field(ui, text, hint, action, tip, allow_blank);
+        r.labelled_by(l);
+        go
     })
+}
+
+/// The field and button of a [`form_row`]: the field, and whether to act.
+fn action_field(ui: &mut egui::Ui, text: &mut String, hint: &str, action: &str, tip: Option<&str>, allow_blank: bool) -> (egui::Response, bool) {
+    let width = field_width(ui, action_width(ui, action));
+    let r = text_field(ui, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width));
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let valid = allow_blank || !text.trim().is_empty();
+    let b = ui.add_enabled_ui(valid, |ui| primary_button(ui, action)).inner;
+    let b = match tip {
+        Some(t) => b.on_hover_text(t),
+        None => b,
+    };
+    (r, (b.clicked() || enter) && valid)
+}
+
+/// A [`form_row`] in the middle of the page, with its label only for screen readers.
+pub fn centered_form(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, action: &str) -> bool {
+    let after = action_width(ui, action);
+    let size = vec2(field_width(ui, after) + after, 32.0);
+    ui.vertical_centered(|ui| {
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            let (r, go) = action_field(ui, text, hint, action, None, false);
+            r.accessible_name(label);
+            go
+        }).inner
+    }).inner
 }
 
 /// Spinner and what it waits for.

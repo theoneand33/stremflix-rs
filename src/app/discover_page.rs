@@ -123,7 +123,10 @@ impl App {
                 d.extras.extend(p.map(|o| (e.name.clone(), o)));
             }
         }
+        // What an empty grid can offer to drop. A required filter always has a value.
+        let filters: Vec<(String, String)> = d.extras.iter().filter(|(n, _)| !cur.2.is_required(n)).cloned().collect();
         ui.add_space(16.0);
+        let mut clear = false;
         let (mut want, mut open, mut quick, mut more, mut retry) = (Vec::new(), None, None, false, false);
         match &self.discover.page.items {
             None => {
@@ -131,6 +134,12 @@ impl App {
             }
             Some(items) if items.is_empty() && self.discover.error.is_some() => {
                 retry = load_error(ui, self.discover.error.as_deref().unwrap_or_default());
+            }
+            Some(items) if items.is_empty() && !filters.is_empty() => {
+                let picked = filters.iter().map(|(_, value)| value.as_str()).collect::<Vec<_>>().join(", ");
+                muted(ui, trf!("Nothing in this catalog for {filters}.", filters = picked));
+                ui.add_space(8.0);
+                clear = small_button(ui, tr("Clear filters")).clicked();
             }
             Some(items) if items.is_empty() => {
                 muted(ui, tr("Nothing in this catalog."));
@@ -164,6 +173,10 @@ impl App {
                 }
                 more = near_end;
             }
+        }
+        if clear {
+            self.discover.extras.retain(|e| !filters.contains(e));
+            ctx.request_repaint();
         }
         if retry {
             // Forgetting the selection loads it again on the next frame.
