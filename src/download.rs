@@ -588,6 +588,8 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
             continue;
         }
         let resp = resp.error_for_status()?;
+        // reqwest can return a redirect without a usable Location. Its body is not the file.
+        ensure!(resp.status().is_success(), "unexpected download response: {}", resp.status());
         let cr = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
         let start = if have > 0 { resume_start(have, resp.status().as_u16(), cr, prev.1) } else { 0 };
         // Some servers ignore If-Range even when a different file has the same size.
@@ -1046,8 +1048,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn json_responses_are_not_saved_as_media() {
+    async fn redirects_still_download_the_target_file() {
+        let (addr, server) = serve(vec![
+            b"HTTP/1.1 302 Found\r\nLocation: /video\r\nContent-Length: 5\r\nConnection: close\r\n\r\nmoved",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = reserve(dir.path(), "a.mp4").unwrap();
+        let (_tx, mut rx) = tokio::sync::oneshot::channel();
+        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("", 0), &mut rx, |_, _, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"hello");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn unfollowed_redirects_and_json_are_not_saved_as_media() {
         for (prefix, response) in [
+            ("", &b"HTTP/1.1 300 Multiple Choices\r\nContent-Length: 5\r\nConnection: close\r\n\r\nmoved"[..]),
+            ("he", b"HTTP/1.1 302 Found\r\nContent-Length: 5\r\nConnection: close\r\n\r\nmoved"),
             ("", &b"HTTP/1.1 200 OK\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"[..]),
             ("he", b"HTTP/1.1 200 OK\r\nContent-Type: application/problem+json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"),
             ("he", b"HTTP/1.1 206 Partial Content\r\nContent-Type: text/json\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{}\n"),
