@@ -582,6 +582,9 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
     let kind = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
     ensure!(!["mpegurl", "dash+xml"].iter().any(|t| kind.contains(t)), "{kind} is a streaming playlist, not a video file, so it can't be downloaded");
     ensure!(!kind.starts_with("text/html"), "the server sent a web page, not a video file");
+    // Some providers return an error document with HTTP 200 even for a direct video URL.
+    let media_type = kind.split(';').next().unwrap_or_default().trim();
+    ensure!(!matches!(media_type, "application/json" | "text/json") && !media_type.ends_with("+json"), "the server sent JSON instead of a media file");
     // A live or endless stream has no length; refusing it keeps a download from filling the disk.
     let Some(body) = resp.content_length() else { anyhow::bail!("the server gave no file size (likely a live stream), so it can't be downloaded") };
     ensure!(body > 0 || start > 0, "the server sent an empty file");
@@ -979,6 +982,25 @@ mod tests {
                 .collect()
         });
         (addr, h)
+    }
+
+    #[tokio::test]
+    async fn json_responses_are_not_saved_as_media() {
+        for (prefix, response) in [
+            ("", &b"HTTP/1.1 200 OK\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"[..]),
+            ("he", b"HTTP/1.1 200 OK\r\nContent-Type: application/problem+json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"),
+            ("he", b"HTTP/1.1 206 Partial Content\r\nContent-Type: text/json\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{}\n"),
+        ] {
+            let (addr, server) = serve(vec![response]);
+            let dir = tempfile::tempdir().unwrap();
+            let dest = reserve(dir.path(), "a.mp4").unwrap();
+            std::fs::write(part(&dest), prefix).unwrap();
+            let (_tx, mut rx) = tokio::sync::oneshot::channel();
+            let result = fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("v1", 5), &mut rx, |_, _, _| {}).await;
+            server.join().unwrap();
+            assert!(result.is_err() && !dest.exists());
+            assert_eq!(std::fs::read(part(&dest)).unwrap(), prefix.as_bytes());
+        }
     }
 
     #[tokio::test]
