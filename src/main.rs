@@ -2704,6 +2704,25 @@ mod tests {
     }
 
     #[test]
+    fn a_home_row_keeps_its_place_while_it_loads() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let film = MetaPreview { id: "a".into(), kind: "movie".into(), name: "A".into(), ..Default::default() };
+        for title in ["Slow", "Next"] {
+            app.rows.push(Row { title: title.into(), src: (String::new(), "movie".into(), title.into()), page: Paged::default(), error: None });
+        }
+        app.rows[1].page.first(vec![film.clone()]);
+        page_frame(&ctx, vec![], |ui| app.ui_home(ui));
+        let mut next = || page_frame(&ctx, vec![], |ui| app.ui_home(ui))["Next"].y;
+        let loading = next();
+        app.rows[0].page.first(vec![film]);
+        let mut next = || page_frame(&ctx, vec![], |ui| app.ui_home(ui))["Next"].y;
+        next();
+        assert!((next() - loading).abs() < 1.0);
+    }
+
+    #[test]
     fn discover_types_switch_catalogs_and_preserve_compatible_filters() {
         let (_dir, mut app) = test_app();
         add_dead_addon(&mut app, false);

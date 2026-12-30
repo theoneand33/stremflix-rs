@@ -1370,6 +1370,23 @@ fn strip_arrow(ui: &egui::Ui, id: egui::Id, icon: &str, label: &str, center: egu
     r.clicked()
 }
 
+/// Stands in for a [`card_strip`] while it loads, as tall as one, so what is below it stays in place.
+pub fn card_placeholders(ui: &mut egui::Ui) {
+    let slot = CARD * GROW + vec2(0.0, CAPTION_H);
+    let step = slot.x + ui.spacing().item_spacing.x;
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), slot.y), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let first = egui::Rect::from_center_size(rect.min + CARD * GROW / 2.0, CARD);
+    for i in 0..(rect.width() / step).ceil() as usize {
+        painter.rect_filled(first.translate(vec2(i as f32 * step, 0.0)), 12, blank_fill(ui));
+    }
+    egui::Spinner::new().paint_at(ui, egui::Rect::from_center_size(first.center(), vec2(24.0, 24.0)));
+}
+
 /// Makes a painted card a checkbox: a round check in its top-left corner, and an accent ring when selected.
 pub fn card_check(ui: &egui::Ui, card: &egui::Response, rect: egui::Rect, label: &str, selected: bool) {
     card.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, label));
