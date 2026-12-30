@@ -728,13 +728,18 @@ pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
             return None;
         }
         let tag = if base == stem { "" } else { base.strip_prefix(&stem)?.strip_prefix('.')? };
+        let path = e.path();
+        let kind = e.file_type().ok()?;
+        if !kind.is_file() && !(kind.is_symlink() && path.is_file()) {
+            return None;
+        }
         // Keep descriptive suffixes such as "en-forced" out of mpv's language field.
         let lang = match tag.split_once(['-', '_']) {
             Some((code, region)) if language_code(code) && region_code(region) => format!("{code}-{region}"),
             _ if language_code(tag) => tag.to_owned(),
             _ => String::new(),
         };
-        Some((e.path().to_string_lossy().into_owned(), lang))
+        Some((path.to_string_lossy().into_owned(), lang))
     }).collect();
     out.sort();
     out
@@ -1481,6 +1486,31 @@ mod tests {
         let tracks = parse_tracks(r#"[{"id":1,"type":"sub","selected":true,"main-selection":1},{"id":2,"type":"sub","selected":true,"main-selection":0}]"#);
         assert!(tracks[0].secondary);
         assert_eq!(selected(&tracks, "sub").unwrap().id, 2);
+    }
+
+    #[test]
+    fn subtitle_directories_do_not_displace_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("Movie.mkv");
+        let sub = dir.path().join("Movie.en.srt");
+        std::fs::write(&video, "").unwrap();
+        std::fs::write(&sub, "").unwrap();
+        std::fs::create_dir(dir.path().join("Movie.en.ass")).unwrap();
+        assert_eq!(sidecar_subs(&video), [(sub.to_string_lossy().into_owned(), "en".into())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subtitle_links_must_point_to_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("Movie.mkv");
+        let link = dir.path().join("Movie.en.srt");
+        std::fs::write(&video, "").unwrap();
+        std::os::unix::fs::symlink("translation.srt", &link).unwrap();
+        std::os::unix::fs::symlink(".", dir.path().join("Movie.folder.srt")).unwrap();
+        assert!(sidecar_subs(&video).is_empty());
+        std::fs::write(dir.path().join("translation.srt"), "").unwrap();
+        assert_eq!(sidecar_subs(&video), [(link.to_string_lossy().into_owned(), "en".into())]);
     }
 
     #[test]
