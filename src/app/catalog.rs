@@ -33,7 +33,18 @@ impl Paged {
     }
 
     pub(crate) fn first(&mut self, items: Vec<MetaPreview>) {
-        *self = Self { fetched: items.len(), items: Some(items), ..Self::new(self.skippable) };
+        *self = Self::new(self.skippable);
+        self.append(items);
+    }
+
+    fn append(&mut self, page: Vec<MetaPreview>) {
+        self.fetched += page.len();
+        let items = self.items.get_or_insert_with(Vec::new);
+        let key = |m: &MetaPreview| (m.kind.clone(), m.id.clone());
+        let mut seen: std::collections::HashSet<_> = items.iter().map(key).collect();
+        let before = items.len();
+        items.extend(page.into_iter().filter(|m| seen.insert(key(m))).take(ROW_CAP - before));
+        self.exhausted = items.len() == before;
     }
 
     pub(crate) fn has_more(&self) -> bool {
@@ -56,8 +67,7 @@ impl Paged {
         self.loading_more = false;
         Some(match res {
             Ok(page) => {
-                self.fetched += page.len();
-                self.exhausted = !append_page(self.items.get_or_insert_with(Vec::new), page);
+                self.append(page);
                 Ok(())
             }
             Err(e) => {
@@ -154,14 +164,6 @@ pub(crate) struct Discover {
     pub(crate) error: Option<String>,
 }
 
-/// Add a catalog page to `items`, skipping ids already there and stopping at `ROW_CAP`. False when it added nothing.
-pub(crate) fn append_page(items: &mut Vec<MetaPreview>, page: Vec<MetaPreview>) -> bool {
-    let mut seen: std::collections::HashSet<String> = items.iter().map(|m| m.id.clone()).collect();
-    let before = items.len();
-    items.extend(page.into_iter().filter(|m| seen.insert(m.id.clone())).take(ROW_CAP - before));
-    items.len() > before
-}
-
 pub(crate) fn title_kind(kind: &str) -> &str {
     match kind {
         "movie" => tr("Movie"),
@@ -200,6 +202,18 @@ mod tests {
         assert_eq!(p.next_page(true), None, "in flight");
         assert_eq!(p.on_page(1, Err("down".into())), Some(Err("down".into())));
         assert_eq!(p.next_page(true), None, "exhausted after a failure");
+    }
+
+    #[test]
+    fn catalog_pages_keep_the_first_of_each_type_and_id_without_changing_skip() {
+        let title = |kind: &str, name: &str| MetaPreview { kind: kind.into(), id: "1".into(), name: name.into(), ..Default::default() };
+        let mut page = Paged::new(true);
+        page.first(vec![title("movie", "First"), title("movie", "Repeat")]);
+        assert_eq!(page.next_page(true), Some(2));
+        assert_eq!(page.on_page(2, Ok(vec![title("movie", "Again"), title("series", "Show")])), Some(Ok(())));
+        assert_eq!(page.next_page(true), Some(4));
+        let names: Vec<_> = page.items.unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["First", "Show"]);
     }
 
     #[test]
