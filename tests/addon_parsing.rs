@@ -212,6 +212,19 @@ fn meta_trailers() {
 }
 
 #[test]
+fn meta_keeps_the_first_valid_video_per_id_in_addon_order() {
+    let m = parse_meta(br#"{"meta":{"id":"show","type":"series","name":"Show","videos":[
+        {"id":"pilot","season":"invalid"},
+        {"id":"pilot","season":1,"episode":1,"title":"First"},
+        {"id":"alternate","season":1,"episode":1,"title":"Alternate cut"},
+        {"id":"pilot","season":1,"episode":1,"title":"Repeat"},
+        {"id":"next","season":1,"episode":2,"title":"Next"}
+    ]}}"#).unwrap();
+    let videos: Vec<_> = m.videos.iter().map(|v| (v.id.as_str(), v.title.as_deref())).collect();
+    assert_eq!(videos, [("pilot", Some("First")), ("alternate", Some("Alternate cut")), ("next", Some("Next"))]);
+}
+
+#[test]
 fn meta_videos_parsing() {
     let m = parse_meta(br#"{"meta": {"id": "tt9", "type": "series", "name": "Show", "videos": [
         {"id": "tt9:1:2", "name": "Pilot\u0007 ", "season": 1, "episode": 2, "released": "2020-01-01T00:00:00.000Z", "thumbnail": "https://img.example/e.jpg"},

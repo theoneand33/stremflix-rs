@@ -832,7 +832,9 @@ pub fn parse_meta(body: &[u8]) -> Result<Meta> {
         })
         .take(MAX_TAGS)
         .collect();
-    m.videos.retain(|v| valid_id(&v.id));
+    // Playback advances from the first occurrence of an ID. A repeat can loop back to the same episode.
+    let mut seen = std::collections::HashSet::new();
+    m.videos.retain(|v| valid_id(&v.id) && seen.insert(v.id.clone()));
     for v in &mut m.videos {
         opt_text(&mut v.title, MAX_TEXT);
         opt_text(&mut v.released, 64);
