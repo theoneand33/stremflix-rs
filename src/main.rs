@@ -4365,6 +4365,26 @@ mod tests {
     }
 
     #[test]
+    fn the_picker_keeps_the_clicked_stream_when_urls_match() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let movie = MetaPreview { kind: "movie".into(), id: "a".into(), name: "A".into(), ..Default::default() };
+        let first = Stream { name: Some("720p".into()), url: Some("https://x.example/video".into()), ..Default::default() };
+        let mut picked = Stream { name: Some("1080p".into()), ..first.clone() };
+        picked.hints.request_headers = vec![("Referer".into(), "https://hd.example/".into())];
+        picked.hints.demuxer = Some("hls");
+        let subs = vec![("https://x.example/title.srt".into(), "eng".into())];
+        app.handle(&ctx, Msg::Streams(movie, None, vec![first, picked.clone()], subs.clone(), Autoplay::Off, app.nav));
+        click_on(&mut app, &ctx, App::ui_home, "Quality");
+        click_on(&mut app, &ctx, App::ui_home, "1080p");
+        click_on(&mut app, &ctx, App::ui_home, "Play 1080p");
+        let r = asked(&mut app).unwrap();
+        assert_eq!(r.origin.unwrap().stream, Some(picked));
+        assert_eq!(r.subs, subs);
+    }
+
+    #[test]
     fn picker_filters_stay_with_the_list_and_play_the_visible_source() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();

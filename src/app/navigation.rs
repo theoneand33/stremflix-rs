@@ -173,13 +173,17 @@ impl App {
 
     /// The open title, when `key` is played from its page as `source`; `None` for anything else (a file, a trailer).
     pub(crate) fn origin(&self, key: &str, source: &str, binge: Option<&str>) -> Option<Origin> {
+        self.origin_for(key, |streams| playback_stream(streams, source, binge))
+    }
+
+    pub(crate) fn origin_for(&self, key: &str, select: impl FnOnce(&[Stream]) -> Option<Stream>) -> Option<Origin> {
         let (m, streams, subs) = self.selected.as_ref().filter(|_| self.play_key().is_some_and(|(k, _)| k == key))?;
         Some(Origin {
             meta: m.clone(),
             background: m.background.clone().or_else(|| self.selected_details()?.background.clone()),
             episodes: self.episodes.clone(),
             episode: self.episode.clone(),
-            stream: playback_stream(streams, source, binge),
+            stream: select(streams),
             found: (!streams.is_empty()).then(|| Arc::new((streams.clone(), subs.clone()))),
         })
     }
