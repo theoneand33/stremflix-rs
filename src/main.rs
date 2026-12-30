@@ -2723,6 +2723,25 @@ mod tests {
     }
 
     #[test]
+    fn right_clicking_a_card_opens_its_menu_without_the_button() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        app.saved = vec![SavedTitle { key: "movie:a".into(), title: "Film".into(), kind: "movie".into(), poster: None, year: None, rating: None, last_watched: None }];
+        let frame = |app: &mut App, events| page_frame(&ctx, events, |ui| app.ui_library(ui));
+        frame(&mut app, vec![]);
+        let seen = frame(&mut app, vec![]);
+        assert!(!seen.contains_key("Actions for Film") && !seen.contains_key("Mark watched"));
+        // On its play button, in the middle.
+        let pos = seen["Play Film"];
+        for pressed in [true, false] {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        frame(&mut app, vec![]);
+        assert!(frame(&mut app, vec![]).contains_key("Mark watched"));
+    }
+
+    #[test]
     fn discover_types_switch_catalogs_and_preserve_compatible_filters() {
         let (_dir, mut app) = test_app();
         add_dead_addon(&mut app, false);

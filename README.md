@@ -63,9 +63,11 @@ The header shows Home, Discover and Library. Discover keeps the same name at eve
 
 ### Library and Home rows
 
+Right-click a title's card to choose a source, mark it watched or unwatched, save or remove it, or change its membership in existing folders. For a series, Choose source opens the episode list.
+
 Settings → Customize Home offers three Library options, all off by default.
 
-- **Show poster actions and right-click menus** adds a three-dot button to title cards. Use it or right-click to choose a source, mark a title watched or unwatched, save or remove it, or change its membership in existing folders. For a series, Choose source opens the episode list.
+- **Show a menu button on posters** adds a three-dot button that opens the same menu.
 - **Show unwatched filter and episode counts in Library** adds an Unwatched filter to Saved titles. Badges show how many episodes remain out of the total listed by the addon. Series without an episode list stay visible without a badge.
 - **Show storage usage in Library downloads** adds **Check storage usage** to Library → Downloads. Press it to measure completed movies, episodes, other downloads and partial files on disk. Press again to refresh the snapshot.
 
