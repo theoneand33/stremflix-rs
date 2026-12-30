@@ -526,8 +526,11 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
         let resp = resp.error_for_status()?;
         let cr = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
         let start = if have > 0 { resume_start(have, resp.status().as_u16(), cr, prev.1) } else { 0 };
-        // A 206 that doesn't continue our `.part` (the file changed): ask again for the whole file.
-        if have > 0 && start == 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        // Some servers ignore If-Range even when a different file has the same size.
+        // A 206 may omit the validator, so compare only when the server repeats it.
+        let field = if prev.0.starts_with('"') { reqwest::header::ETAG } else { reqwest::header::LAST_MODIFIED };
+        let changed = prev.0 != IMMUTABLE && resp.headers().get(field).is_some_and(|v| v != prev.0);
+        if have > 0 && (start == 0 || changed) && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
             have = 0;
             continue;
         }
@@ -922,6 +925,21 @@ mod tests {
         assert!(reqs[0].contains("range: bytes=2-") && !reqs[1].contains("range:"), "{reqs:?}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"world-new");
         assert_eq!(*seen.borrow(), "\"v2\"");
+    }
+
+    #[tokio::test]
+    async fn fetch_restarts_when_a_same_size_file_changed() {
+        let (addr, server) = serve(vec![
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\nETag: \"v2\"\r\nConnection: close\r\n\r\nrld",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nETag: \"v2\"\r\nConnection: close\r\n\r\nworld",
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = reserve(dir.path(), "a.mp4").unwrap();
+        std::fs::write(part(&dest), b"he").unwrap();
+        let (_tx, mut rx) = tokio::sync::oneshot::channel();
+        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("\"v1\"", 5), &mut rx, |_, _, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"world");
+        assert!(!server.join().unwrap()[1].contains("range:"));
     }
 
     #[tokio::test]
