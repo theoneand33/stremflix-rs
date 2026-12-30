@@ -2,6 +2,22 @@
 use stremflix_rs::addon::{AddonClient, HASH_CHUNK, PlayTarget, opensubtitles_hash};
 
 #[tokio::test]
+async fn video_hash_requires_consistent_ranges() {
+    use axum::http::{HeaderMap, StatusCode};
+    for tail in ["bytes 65536-131071/200000", "bytes 65536-65537/131072", "bytes 65536-131072/131072"] {
+        let app = axum::Router::new().route("/video", axum::routing::get(move |headers: HeaderMap| async move {
+            let range = if headers["range"] == "bytes=0-65535" { "bytes 0-65535/131072" } else { tail };
+            (StatusCode::PARTIAL_CONTENT, [("content-range", range)], vec![0u8; HASH_CHUNK])
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/video", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert!(AddonClient::new().video_hash(&url, &[]).await.is_err(), "{tail}");
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn client_against_test_addon() {
     let cfg = test_addon::Config {
         media_dir: None,

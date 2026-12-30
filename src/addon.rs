@@ -1206,6 +1206,13 @@ impl Default for AddonClient {
     }
 }
 
+/// Inclusive start, inclusive end and complete file size from a byte Content-Range.
+pub(crate) fn byte_range(header: &str) -> Option<(u64, u64, u64)> {
+    let (range, total) = header.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+}
+
 impl AddonClient {
     pub fn new() -> Self {
         Self { http: Default::default() }
@@ -1324,7 +1331,8 @@ impl AddonClient {
 
     /// Up to `HASH_CHUNK` bytes of `url` from `start`, and the file size from `Content-Range` (or a 200's length).
     async fn chunk_at(&self, url: &Url, headers: &[(String, String)], start: u64) -> Result<(Vec<u8>, u64)> {
-        let mut req = self.http()?.get(url.clone()).header("Range", format!("bytes={start}-{}", start + HASH_CHUNK as u64 - 1));
+        let end = start + HASH_CHUNK as u64 - 1;
+        let mut req = self.http()?.get(url.clone()).header("Range", format!("bytes={start}-{end}"));
         // Headers are appended, so a stream's own User-Agent replaces the default instead of adding a second one.
         if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
             req = req.header(reqwest::header::USER_AGENT, user_agent());
@@ -1334,14 +1342,10 @@ impl AddonClient {
         }
         let mut resp = req.send().await?;
         ensure!(resp.status().is_success(), "HTTP {}", resp.status());
-        // `bytes <first>-<last>/<total>`; a slice from elsewhere would hash wrong.
-        let range = resp.headers().get("content-range").and_then(|v| v.to_str().ok()?.strip_prefix("bytes ").map(String::from));
-        let range = range.and_then(|r| {
-            let (span, total) = r.split_once('/')?;
-            Some((span.split('-').next()?.parse::<u64>().ok()?, total.parse::<u64>().ok()?))
-        });
+        let range = resp.headers().get("content-range").and_then(|v| byte_range(v.to_str().ok()?));
         let size = match (resp.status().as_u16(), range) {
-            (206, Some((first, t))) if first == start => t,
+            // Some servers send the entire remainder. Only the requested chunk is hashed.
+            (206, Some((first, last, total))) if first == start && end <= last && last < total => total,
             // No range support: the head still reads, but the tail request then lands in `bail!` below.
             (200, _) if start == 0 => resp.content_length().context("no length")?,
             _ => bail!("no range support"),
@@ -1360,7 +1364,8 @@ impl AddonClient {
         let url = safe_http_url(url).context("not an http(s) URL")?;
         let (head, size) = self.chunk_at(&url, headers, 0).await?;
         ensure!(size >= HASH_CHUNK as u64 && head.len() == HASH_CHUNK, "file too small to hash");
-        let (tail, _) = self.chunk_at(&url, headers, size - HASH_CHUNK as u64).await?;
+        let (tail, tail_size) = self.chunk_at(&url, headers, size - HASH_CHUNK as u64).await?;
+        ensure!(tail_size == size, "video size changed during subtitle lookup");
         ensure!(tail.len() == HASH_CHUNK, "short read");
         Ok((opensubtitles_hash(size, &head, &tail), size))
     }
