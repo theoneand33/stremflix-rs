@@ -6,8 +6,9 @@ use crate::*;
 
 /// What was clicked in the list of streams.
 pub(crate) enum StreamAct {
-    /// Key, title, source and subtitles.
-    Play(String, String, String, Subs),
+    /// Index in the original list, before the picker filtered it.
+    Pick(usize),
+    File(String, String, String, Subs),
     /// The download, its source, headers, file hint and binge group.
     Download(Download, String, Vec<(String, String)>, Option<String>, Option<String>),
     /// Ask the addons: an episode played from its file or saved stream has no list yet.
@@ -35,7 +36,7 @@ impl App {
         if let Some(path) = &file
             && list_row(ui, 1, tr("Downloaded file").into(), path.clone(), 0.0).clicked()
         {
-            act = Some(StreamAct::Play(key.0.clone(), key.1.clone(), path.clone(), subs.clone()));
+            act = Some(StreamAct::File(key.0.clone(), key.1.clone(), path.clone(), subs.clone()));
         }
         if streams.is_empty() {
             if self.no_streams.as_ref() == Some(&key.0) {
@@ -66,7 +67,7 @@ impl App {
             }
             if r.clicked() {
                 match (s.source(), &s.external_url) {
-                    (Some(src), _) => act = Some(StreamAct::Play(key.0.clone(), key.1.clone(), src, subs.clone())),
+                    (Some(_), _) => act = Some(StreamAct::Pick(index)),
                     // `external_url` is http(s) only (checked in `parse_streams`).
                     (None, Some(u)) => ui.ctx().open_url(egui::OpenUrl::new_tab(u)),
                     (None, None) => {}
@@ -78,7 +79,15 @@ impl App {
 
     pub(crate) fn stream_act(&mut self, ctx: &egui::Context, act: StreamAct) {
         match act {
-            StreamAct::Play(key, title, source, subs) => self.play(ctx, key, title, source, subs),
+            StreamAct::Pick(index) => {
+                let Some((key, title)) = self.play_key() else { return };
+                let Some(origin) = self.origin_for(&key, |streams| streams.get(index).cloned()) else { return };
+                let Some(source) = origin.stream.as_ref().and_then(Stream::source) else { return };
+                let subs = origin.found.as_ref().map(|f| f.1.clone()).unwrap_or_default();
+                let nav = Some(self.begin_nav());
+                self.start_play(ctx, Request { key, title, source, subs, sleep: None, origin: Some(origin), nav, attempt: Attempt::default() });
+            }
+            StreamAct::File(key, title, source, subs) => self.play(ctx, key, title, source, subs),
             StreamAct::Download(d, source, headers, hint, group) => {
                 self.follow_download(&d, group);
                 self.download_stream(ctx, d, source, headers, hint);
