@@ -701,11 +701,21 @@ pub fn prefer_lang(slang: &str, lang: &str) -> Option<String> {
     valid_langs(&list.join(","))
 }
 
-/// Index of the first addon subtitle whose language matches a `slang` token, in preference order.
-/// Compares primary subtags case-insensitively; `en` and `eng` are different tokens, list both.
+/// Prefer the requested variant, then the first match for its primary language before trying
+/// the next preference. `en` and `eng` are different tokens, list both.
 fn pick_sub(subs: &[(String, String)], slang: &str) -> Option<usize> {
-    let primary = |l: &str| l.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
-    slang.split(',').map(primary).find_map(|want| subs.iter().position(|(_, l)| primary(l) == want))
+    fn primary(tag: &str) -> &str {
+        tag.split(['-', '_']).next().unwrap_or_default()
+    }
+    slang.split(',').find_map(|want| {
+        if want.contains(['-', '_']) {
+            let tag = want.replace('_', "-");
+            if let Some(i) = subs.iter().position(|(_, l)| l.replace('_', "-").eq_ignore_ascii_case(&tag)) {
+                return Some(i);
+            }
+        }
+        subs.iter().position(|(_, l)| primary(l).eq_ignore_ascii_case(primary(want)))
+    })
 }
 
 fn region_code(s: &str) -> bool {
@@ -1652,6 +1662,15 @@ mod tests {
         assert_eq!(prefer_lang("fr,de,es,it,pt,ja,ko,ru", "en").as_deref(), Some("en,fr,de,es,it,pt,ja,ko"));
         assert_eq!(prefer_lang("en", "English"), None);
         assert_eq!(prefer_lang("en", " "), None);
+    }
+
+    #[test]
+    fn subtitle_variants_respect_language_priority() {
+        let subs = ["pt-PT", "pt_br", "pt-BR", "en-US"].map(|l| (String::new(), l.to_owned()));
+        assert_eq!(pick_sub(&subs, "pt-BR"), Some(1));
+        assert_eq!(pick_sub(&subs, "pt"), Some(0));
+        assert_eq!(pick_sub(&subs, "pt-AO,en-US"), Some(0));
+        assert_eq!(pick_sub(&subs, "en-US,pt-BR"), Some(3));
     }
 
     #[test]
