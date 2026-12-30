@@ -187,7 +187,9 @@ impl App {
                                     caption(ui, tr("Installed"));
                                 }
                             } else {
-                                if primary_button(ui, tr("Install")).on_hover_text(host(url)).clicked() {
+                                if self.adding.contains(url) {
+                                    small_button_enabled(ui, tr("Installing…"), false);
+                                } else if primary_button(ui, tr("Install")).on_hover_text(host(url)).clicked() {
                                     install = Some(url.clone());
                                 }
                                 if let Some((_, label)) = CATEGORIES.iter().skip(1).find(|(key, _)| provides(m, key)) {

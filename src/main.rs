@@ -102,6 +102,9 @@ enum Msg {
     /// Play key and its TheIntroDB spans.
     IntroDb(String, Vec<Skip>),
     Installed(String, Manifest, Option<String>),
+    /// The addon at this URL could not be installed: why.
+    InstallFailed(String, String),
+    ImportFailed(String),
     /// Manifests fetched again on locking a profile, for addons stored before the `adult` flag was kept.
     Rated(Vec<(String, Manifest)>),
     /// Fresh manifest (or error) per installed addon URL, from "Check for updates".
@@ -558,6 +561,10 @@ struct App {
     watched_keys: std::collections::HashSet<String>,
     /// Stremio data path to import from; empty = auto-detect.
     import_path: String,
+    /// An import from Stremio is running.
+    importing: bool,
+    /// URLs of addons being installed.
+    adding: std::collections::HashSet<String>,
     /// Stremio account sign-in form, and the signed-in email (set while a `stremio_auth` key is stored).
     login: (String, String),
     account: Option<String>,
@@ -879,6 +886,8 @@ impl App {
             watched,
             watched_keys: Default::default(),
             import_path: String::new(),
+            importing: false,
+            adding: Default::default(),
             login: Default::default(),
             account,
             account_busy: false,
@@ -1107,8 +1116,20 @@ impl App {
                 self.build_rows(ctx);
             }
             Msg::Rated(_) => {}
-            Msg::Installed(..) if self.locked() => report(&mut self.error, tr("this profile is child-safe: unlock it in Settings to add addons")),
+            Msg::InstallFailed(url, e) => {
+                self.adding.remove(&url);
+                report(&mut self.error, e);
+            }
+            Msg::ImportFailed(e) => {
+                self.importing = false;
+                report(&mut self.error, e);
+            }
+            Msg::Installed(url, ..) if self.locked() => {
+                self.adding.remove(&url);
+                report(&mut self.error, tr("this profile is child-safe: unlock it in Settings to add addons"));
+            }
             Msg::Installed(url, m, replaces) => {
+                self.adding.remove(&url);
                 let saved = self.db.add_addon(&url, &m);
                 if let Err(e) = &saved {
                     report(&mut self.error, format!("saving addon: {e:#}"));
@@ -1418,8 +1439,9 @@ impl App {
                 }
             }
             // An import that was running when the profile was locked.
-            Msg::Imported(_) if self.locked() => {}
+            Msg::Imported(_) if self.locked() => self.importing = false,
             Msg::Imported(imp) => {
+                self.importing = false;
                 if let Err(e) = imp.save(&self.db) {
                     report(&mut self.error, format!("saving import: {e:#}"));
                     return;
@@ -3207,6 +3229,23 @@ mod tests {
         turn(&mut app, "Scroll forward");
         let end = turn(&mut app, "Scroll forward");
         assert!(end.contains_key("T11") && !end.contains_key("Scroll forward"), "nothing after the last card");
+    }
+
+    #[test]
+    fn an_install_shows_until_its_addon_answers() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // never answers
+        let url = format!("http://{}/manifest.json", l.local_addr().unwrap());
+        app.addon_url = url.clone();
+        assert!(click_on(&mut app, &ctx, App::ui_addons, "Install").contains_key("Installing…"));
+        app.handle(&ctx, Msg::InstallFailed(url.clone(), "offline".into()));
+        assert!(labels(&mut app, App::ui_addons).iter().any(|l| l == "Install"), "it can be tried again");
+        assert!(app.addon_url == url && app.error.is_some());
+        app.importing = true;
+        assert!(labels(&mut app, App::ui_addons).iter().any(|l| l == "Importing…"));
+        app.handle(&ctx, Msg::ImportFailed("no Stremio".into()));
+        assert!(!app.importing);
     }
 
     #[test]
