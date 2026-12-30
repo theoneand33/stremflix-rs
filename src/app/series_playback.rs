@@ -105,6 +105,7 @@ fn track_choice(t: &Track) -> TrackChoice {
 }
 
 fn find_track(tracks: &[Track], kind: &str, choice: &TrackChoice) -> Option<i64> {
+    let variant = choice.lang.as_deref().and_then(lang::variant);
     tracks.iter().filter(|t| t.kind == kind && !t.secondary && t.forced == choice.forced).filter_map(|t| {
         let title = choice.title.as_ref().zip(t.title.as_ref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
         // Language alone cannot distinguish the main soundtrack from commentary.
@@ -116,7 +117,9 @@ fn find_track(tracks: &[Track], kind: &str, choice: &TrackChoice) -> Option<i64>
             (None, _) if title => false,
             _ => return None,
         };
-        Some(((exact, t.selected), t.id))
+        // A different episode may label the saved variant with another code (pt-BR and pob).
+        let same_variant = variant.is_some() && t.lang.as_deref().and_then(lang::variant) == variant;
+        Some(((exact, same_variant, t.selected), t.id))
     }).max_by_key(|(score, _)| *score).map(|(_, id)| id)
 }
 
@@ -177,6 +180,29 @@ mod tests {
             assert_eq!(choices.speed(speed), speed);
             assert_eq!(choices.take_tracks(&tracks), [None, None]);
         }
+    }
+
+    #[test]
+    fn remembered_variants_outrank_the_next_episodes_default_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("profile.db")).unwrap();
+        let mut first = PlaybackChoices::load(&db, true, Some(&episode("a", "1")));
+        let tracks = parse_tracks(r#"[{"type":"audio","id":1,"lang":"en-GB"},{"type":"sub","id":2,"lang":"pt-BR"}]"#);
+        let mut langs = Default::default();
+        for track in &tracks {
+            first.save_track(&db, &mut langs, &track.kind, Some(track)).unwrap();
+        }
+        let next = || PlaybackChoices::load(&db, true, Some(&episode("a", "2")));
+        let tracks = parse_tracks(r#"[
+            {"type":"audio","id":3,"lang":"en-US","selected":true},
+            {"type":"sub","id":4,"lang":"pt-PT","selected":true},
+            {"type":"audio","id":5,"lang":"eng_GB"},
+            {"type":"sub","id":6,"lang":"pob"},
+            {"type":"sub","id":7,"lang":"pt-BR"}
+        ]"#);
+        assert_eq!(next().take_tracks(&tracks[..4]), [Some(5), Some(6)]);
+        assert_eq!(next().take_tracks(&tracks), [Some(5), Some(7)]);
+        assert_eq!(next().take_tracks(&tracks[..2]), [Some(3), Some(4)]);
     }
 
     #[test]

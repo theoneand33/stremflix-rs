@@ -27,7 +27,7 @@ pub fn same(a: &str, b: &str) -> bool {
 }
 
 /// Normalized region and script suffix. OpenSubtitles encodes the Brazilian region in the code itself.
-pub(crate) fn variant(tag: &str) -> Option<String> {
+pub fn variant(tag: &str) -> Option<String> {
     if tag.eq_ignore_ascii_case("pob") {
         Some("br".into())
     } else {
