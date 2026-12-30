@@ -26,6 +26,15 @@ pub fn same(a: &str, b: &str) -> bool {
     a == b && !matches!(&*a, "" | "und" | "mul" | "zxx" | "mis")
 }
 
+/// Normalized region and script suffix. OpenSubtitles encodes the Brazilian region in the code itself.
+pub(crate) fn variant(tag: &str) -> Option<String> {
+    if tag.eq_ignore_ascii_case("pob") {
+        Some("br".into())
+    } else {
+        tag.split_once(['-', '_']).map(|(_, variant)| variant.replace('_', "-").to_ascii_lowercase())
+    }
+}
+
 /// The primary subtag, lowercase, as its ISO 639-1 code where the table has one.
 fn primary(tag: &str) -> String {
     let p = tag.trim().split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
