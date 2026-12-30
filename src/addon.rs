@@ -654,8 +654,8 @@ pub fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_TEXT && !s.chars().any(|c| c.is_control() || c == '/')
 }
 
-/// `localhost` or a loopback IP: only this machine can reach it.
-fn is_loopback(u: &Url) -> bool {
+/// Hosts for which local addon install links default to plain HTTP.
+fn local_addon_host(u: &Url) -> bool {
     match u.host() {
         Some(url::Host::Domain(d)) => d == "localhost",
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -664,13 +664,22 @@ fn is_loopback(u: &Url) -> bool {
     }
 }
 
+/// A phone or TV resolves loopback on itself. Reject alternate spellings too,
+/// without changing the transport used to install an addon on this computer.
+pub(crate) fn device_url(source: &str) -> Option<Url> {
+    let u = safe_http_url(source)?;
+    let local = local_addon_host(&u) || match u.host()? {
+        url::Host::Domain("localhost.") => true,
+        url::Host::Ipv6(ip) => ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()),
+        _ => false,
+    };
+    (!local).then_some(u)
+}
+
 /// The `stremio://` install link for an https manifest URL (what a phone's Stremio opens).
 /// `None` unless the link parses back to the same URL, and for loopback hosts a phone cannot reach.
 pub fn install_link(manifest_url: &str) -> Option<String> {
-    let u = safe_http_url(manifest_url)?;
-    if is_loopback(&u) {
-        return None;
-    }
+    let u = device_url(manifest_url)?;
     let link = format!("stremio://{}", u.as_str().split_once("://")?.1);
     (parse_deep_link(&link) == Some(DeepLink::Addon(u))).then_some(link)
 }
@@ -703,7 +712,7 @@ pub fn parse_deep_link(s: &str) -> Option<DeepLink> {
         return None;
     }
     // Local addons (the SDK's own landing page links) serve plain http.
-    let scheme = if is_loopback(&u) { "http" } else { "https" };
+    let scheme = if local_addon_host(&u) { "http" } else { "https" };
     safe_http_url(&format!("{scheme}://{rest}")).map(DeepLink::Addon)
 }
 
@@ -1034,6 +1043,9 @@ mod configure_tests {
         // A phone cannot reach loopback.
         assert_eq!(install_link("http://127.0.0.1:7070/manifest.json"), None);
         assert_eq!(install_link("https://localhost/manifest.json"), None);
+        assert_eq!(install_link("https://localhost./manifest.json"), None);
+        assert_eq!(install_link("https://[::ffff:127.0.0.2]/manifest.json"), None);
+        assert!(install_link("https://localhost.example/manifest.json").is_some());
     }
 
     #[test]

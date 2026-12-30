@@ -6,7 +6,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use url::Url;
 
 mod chromecast;
 mod discovery;
@@ -92,7 +91,7 @@ impl Item {
         // An unknown container is offered as MP4: the device looks at the bytes, or refuses it.
         let &(_, mime, ext) = FORMATS.iter().find(|(f, ..)| format.contains(f)).unwrap_or(&FORMATS[0]);
         let item = Self { source: source.into(), headers, mime, ext, title: title.into(), start: 0.0, dur: 0.0, subtitle: None };
-        if item.is_playlist() && (crate::addon::safe_http_url(source).is_none() || is_loopback(source)) {
+        if item.is_playlist() && crate::addon::device_url(source).is_none() {
             return Err("This HLS playlist can't be cast: the TV can't open it from this computer");
         }
         // The device opens a playlist's segments by itself, so nothing here can add headers or a proxy to them.
@@ -105,15 +104,6 @@ impl Item {
     fn is_playlist(&self) -> bool {
         self.ext == "m3u8"
     }
-}
-
-fn is_loopback(source: &str) -> bool {
-    Url::parse(source).is_ok_and(|u| match u.host() {
-        Some(url::Host::Domain(d)) => d == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -407,6 +397,10 @@ mod tests {
         assert!(item("https://a.example/v.mpd", "dash").is_err());
         assert!(item("https://a.example/v.m3u8", "hls").is_ok());
         assert!(item("http://127.0.0.1:7070/v.m3u8", "hls").is_err(), "segments on this machine's loopback");
+        assert!(item("http://localhost./v.m3u8", "hls").is_err());
+        assert!(item("http://[::ffff:127.0.0.2]/v.m3u8", "hls").is_err());
+        assert!(item("http://[::ffff:192.0.2.1]/v.m3u8", "hls").is_ok());
+        assert!(item("http://localhost./v.mp4", "mp4").is_ok(), "the relay can open local files");
         assert!(item("/v/a.m3u8", "hls").is_err(), "a path on this machine");
         let headers = vec![("Referer".to_string(), "https://a.example".to_string())];
         assert!(Item::new("https://a.example/v.m3u8", "hls", headers.clone(), "T").is_err());
