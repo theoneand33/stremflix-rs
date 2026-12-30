@@ -543,7 +543,7 @@ impl App {
         let sub_addons = self.addons_for("subtitles", kind, id);
         let (kind, vid) = (kind.to_owned(), id.to_owned());
         async move {
-            let (mut streams, mut subs, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut streams, mut errors) = (Vec::new(), Vec::new());
             let ask_streams = |u: String| {
                 let (c, k, i) = (client.clone(), kind.clone(), vid.clone());
                 async move { c.streams(&u, &k, &i).await }
@@ -560,14 +560,10 @@ impl App {
                     Err(e) => errors.push(format!("{e:#}")),
                 }
             }
-            // Subtitles are optional; a failing subtitle addon must not block playback.
-            for s in sub_res.into_iter().flatten() {
-                subs.extend(s.into_iter().map(|s| (s.url, s.lang)));
-            }
             if streams.is_empty() && !errors.is_empty() {
                 anyhow::bail!("no streams: {}", errors.join("; "));
             }
-            Ok((streams, subs))
+            Ok((streams, addon_subs(sub_res)))
         }
     }
 }

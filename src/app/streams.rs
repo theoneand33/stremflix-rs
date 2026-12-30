@@ -144,7 +144,13 @@ pub(crate) async fn file_subs(client: AddonClient, addons: Vec<String>, kind: St
         let (c, k, i) = (client.clone(), kind.clone(), id.clone());
         async move { tokio::time::timeout_at(deadline, c.subtitles(&u, &k, &i, &[])).await? }
     };
-    concurrently(addons, ask).await.into_iter().flatten().flatten().map(|s| (s.url, s.lang)).collect()
+    addon_subs(concurrently(addons, ask).await)
+}
+
+/// Keep addon priority and distinct language labels. Failed addons contribute no tracks.
+pub(crate) fn addon_subs(results: Vec<anyhow::Result<Vec<stremflix_rs::addon::Subtitle>>>) -> Subs {
+    let mut seen = std::collections::HashSet::new();
+    results.into_iter().flatten().flatten().map(|s| (s.url, s.lang)).filter(|track| seen.insert(track.clone())).collect()
 }
 
 /// Inputs of [`hashed_subs`].
@@ -187,7 +193,7 @@ pub(crate) async fn hashed_subs(client: AddonClient, l: SubLookup, url: &str, su
             let (c, k, i, e) = (client.clone(), l.kind.clone(), l.id.clone(), extra.clone());
             async move { tokio::time::timeout_at(deadline, c.subtitles(&u, &k, &i, &e)).await? }
         };
-        concurrently(l.addons.clone(), ask).await.into_iter().flatten().flatten().map(|s| (s.url, s.lang)).collect::<Subs>()
+        addon_subs(concurrently(l.addons.clone(), ask).await)
     };
     let mut out = ask.await;
     for s in subs {
@@ -281,6 +287,29 @@ mod tests {
         assert_eq!(filter_subs(&all, "other").len(), 2);
         assert_eq!(filter_subs(&all, "").len(), 3);
         assert!(filter_subs(&all, "xx").is_empty());
+    }
+
+    #[test]
+    fn addon_subs_keeps_priority_and_distinct_languages_across_failures() {
+        let track = |url: &str, lang: &str| stremflix_rs::addon::Subtitle { id: None, url: url.into(), lang: lang.into() };
+        let out = addon_subs(vec![
+            Ok(vec![track("b", "fre")]),
+            Err(anyhow::anyhow!("offline")),
+            Ok(vec![track("a", "fre"), track("b", "fre"), track("b", "eng")]),
+        ]);
+        assert_eq!(out, [("b".into(), "fre".into()), ("a".into(), "fre".into()), ("b".into(), "eng".into())]);
+    }
+
+    #[tokio::test]
+    async fn overlapping_addons_load_each_subtitle_once() {
+        let base = test_addon::spawn(test_addon::Config { media_dir: None, torrent: None }).unwrap();
+        let addons = vec![format!("{base}/manifest.json"); 2];
+        let expected = [(format!("{base}/subs/test-en.vtt"), "eng".to_string())];
+        let client = AddonClient::new();
+        let hints = stremflix_rs::addon::BehaviorHints { video_hash: Some("8e245d9679d31e12".into()), ..Default::default() };
+        let lookup = SubLookup { addons, kind: "movie".into(), id: test_addon::META_ID.into(), hints, headers: vec![] };
+        assert_eq!(file_subs(client.clone(), lookup.addons.clone(), lookup.kind.clone(), lookup.id.clone()).await, expected);
+        assert_eq!(hashed_subs(client, lookup, "/local/file.mkv", vec![]).await, expected);
     }
 
     #[tokio::test]
