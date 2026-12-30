@@ -15,9 +15,25 @@ fn millis(s: &str) -> Option<u64> {
     secs.checked_mul(1000)?.checked_add(ms.parse::<u64>().ok().filter(|&m| m < 1000)?)
 }
 
-/// Cues of an SRT or WebVTT file, shifted by `delay` seconds; empty when it is neither. Text that isn't UTF-8 is read as well as it can be.
+/// Only switch away from UTF-8 when a byte order mark identifies UTF-16.
+fn decode(file: &[u8]) -> std::borrow::Cow<'_, str> {
+    let (order, bytes) = match file {
+        [0xff, 0xfe, rest @ ..] => (u16::from_le_bytes as fn([u8; 2]) -> u16, rest),
+        [0xfe, 0xff, rest @ ..] => (u16::from_be_bytes as fn([u8; 2]) -> u16, rest),
+        _ => return String::from_utf8_lossy(file),
+    };
+    let (pairs, tail) = bytes.as_chunks::<2>();
+    let mut text: String = char::decode_utf16(pairs.iter().copied().map(order))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+    if !tail.is_empty() {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    text.into()
+}
+
+/// Cues of an SRT or WebVTT file, shifted by `delay` seconds; empty when it is neither.
 pub fn parse(file: &[u8], delay: f64) -> Vec<Cue> {
-    let text = String::from_utf8_lossy(file).replace("\r\n", "\n").replace('\r', "\n");
+    let text = decode(file).replace("\r\n", "\n").replace('\r', "\n");
     // The empty line between cues may hold spaces.
     let text = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     let shift = |t: u64| (t as f64 + delay * 1000.0).max(0.0) as u64;
@@ -51,6 +67,29 @@ pub fn to_srt(cues: &[Cue]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf16_subtitles_preserve_text_and_delay_in_both_byte_orders() {
+        let srt = "\u{feff}1\r\n00:00:01,125 --> 00:00:02,625\r\nCafé 東京 🐈\r\n";
+        for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+            let file: Vec<_> = srt.encode_utf16().flat_map(encode).collect();
+            let cues = parse(&file, 0.5);
+            assert_eq!(to_vtt(&cues), "WEBVTT\n\n00:00:01.625 --> 00:00:03.125\nCafé 東京 🐈\n\n");
+            assert_eq!(to_srt(&cues), "1\n00:00:01,625 --> 00:00:03,125\nCafé 東京 🐈\n\n");
+        }
+    }
+
+    #[test]
+    fn malformed_text_does_not_discard_webvtt_cues() {
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:02.000\nHi";
+        let mut utf16: Vec<_> = std::iter::once(0xfeff).chain(vtt.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        utf16.extend([0x00, 0xd8, 0x41]); // unpaired surrogate and a truncated code unit
+        let mut utf8 = vtt.as_bytes().to_vec();
+        utf8.extend([0xff, 0xfe]);
+        for file in [utf16, utf8] {
+            assert_eq!(to_srt(&parse(&file, 0.0)), "1\n00:00:01,000 --> 00:00:02,000\nHi��\n\n");
+        }
+    }
 
     #[test]
     fn srt_to_vtt() {
