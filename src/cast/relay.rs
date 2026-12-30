@@ -122,13 +122,8 @@ impl Relay {
     async fn cues(&self, s: &Subtitle) -> Result<Vec<subs::Cue>> {
         let file = match crate::addon::safe_http_url(&s.source) {
             Some(url) => {
-                let mut r = self.shared.client.get(url).header(header::USER_AGENT, crate::addon::user_agent()).send().await?.error_for_status()?;
-                let mut body = Vec::new();
-                while let Some(c) = r.chunk().await? {
-                    ensure!(body.len() + c.len() <= MAX_SUBS, "the file is too large");
-                    body.extend_from_slice(&c);
-                }
-                body
+                let resp = self.shared.client.get(url).header(header::USER_AGENT, crate::addon::user_agent()).send().await?;
+                crate::addon::complete_body(resp, MAX_SUBS).await?
             }
             None => {
                 let meta = tokio::fs::metadata(&s.source).await?;
@@ -248,6 +243,27 @@ async fn local(item: &Item, method: Method, asked: &HeaderMap) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn online_subtitles_require_a_complete_response_even_if_a_cue_parses() {
+        let app = axum::Router::new().route("/{total}", axum::routing::get(|Path(total): Path<String>| async move {
+            let cue = "1\n00:00:01,000 --> 00:00:02,000\nHi\n";
+            let size = if total == "complete" { cue.len() } else { 999 };
+            (StatusCode::PARTIAL_CONTENT, [("content-range", format!("bytes 0-{}/{size}", cue.len() - 1))], cue)
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut relay = Relay::start(std::net::Ipv4Addr::LOCALHOST.into()).await.unwrap();
+        for (path, complete) in [("partial", false), ("complete", true)] {
+            let mut item = Item::new("movie.mp4", "mp4", vec![], "Movie").unwrap();
+            item.subtitle = Some(Subtitle { source: format!("{base}/{path}"), lang: "en".into(), delay: 0.0 });
+            let (media, warning) = relay.host(item).await.unwrap();
+            assert_eq!(media.subs.is_some(), complete);
+            assert_eq!(warning.is_none(), complete);
+        }
+        server.abort();
+    }
 
     #[tokio::test]
     async fn non_file_subtitles_leave_the_video_available() {
