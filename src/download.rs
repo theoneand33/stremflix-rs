@@ -52,7 +52,27 @@ pub fn subtitle_name(title: &str, lang: &str) -> String {
 
 /// Write `data` to a free `subtitle_name` in `dir`; the path it landed at.
 pub async fn save_subtitle(dir: &Path, title: &str, lang: &str, data: &[u8]) -> Result<PathBuf> {
-    let path = reserve(dir, &subtitle_name(title, lang))?;
+    write_subtitle(reserve(dir, &subtitle_name(title, lang))?, data).await
+}
+
+/// Use the local video's actual stem so the player discovers the file on the next open.
+pub async fn save_for_video(source: &Path, downloads: &Path, title: &str, lang: &str, data: &[u8]) -> Result<PathBuf> {
+    if !source.is_file() {
+        return save_subtitle(downloads, title, lang, data).await;
+    }
+    let dir = source.parent().context("missing video directory")?;
+    let stem = source.file_stem().and_then(|s| s.to_str()).context("invalid video name")?;
+    // Keep the copy number after a dot even when the addon supplies no language.
+    let tag = if lang.trim().is_empty() { "und".into() } else { safe_stem(lang) };
+    let name = format!("{stem}.{tag}.srt");
+    // A truncated video stem would not match. Keep the original save behavior for oversized names.
+    match reserve_fitting(dir, &name)? {
+        Some(path) => write_subtitle(path, data).await,
+        None => save_subtitle(dir, title, lang, data).await,
+    }
+}
+
+async fn write_subtitle(path: PathBuf, data: &[u8]) -> Result<PathBuf> {
     let tmp = tempfile::TempPath::try_from_path(part(&path))?;
     tokio::fs::write(&tmp, data).await?;
     publish_subtitle(tmp, &path, data).await.with_context(|| format!("save {}", path.display()))?;
@@ -88,15 +108,24 @@ pub fn part(path: &Path) -> PathBuf {
 
 /// Claim a free path for `name` in `dir` (`name (2).ext`, ... if taken) by creating its `.part` file.
 fn reserve(dir: &Path, name: &str) -> Result<PathBuf> {
+    reserve_fitting(dir, name)?.context("file name too long")
+}
+
+/// None when the next available copy would exceed the filename budget.
+fn reserve_fitting(dir: &Path, name: &str) -> Result<Option<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "mkv"));
     for n in 1..1000 {
-        let path = dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") });
+        let candidate = if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") };
+        if candidate.len() + ".part".len() > 255 {
+            return Ok(None);
+        }
+        let path = dir.join(candidate);
         if path.exists() {
             continue;
         }
         match std::fs::OpenOptions::new().write(true).create_new(true).open(part(&path)) {
-            Ok(_) => return Ok(path),
+            Ok(_) => return Ok(Some(path)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e).with_context(|| format!("create {}", part(&path).display())),
         }
@@ -641,6 +670,38 @@ fn finish(part: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn long_video_stems_keep_each_copy_that_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        let stem = "v".repeat(238);
+        let video = dir.path().join(format!("{stem}.mkv"));
+        std::fs::write(&video, "").unwrap();
+        for suffix in [".en.srt", ".en (2).srt"] {
+            let path = save_for_video(&video, dir.path(), "Movie", "en", b"text").await.unwrap();
+            assert_eq!(path, dir.path().join(format!("{stem}{suffix}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_subtitles_reopen_with_the_local_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("Movie.2026.mkv");
+        std::fs::write(&video, "").unwrap();
+        let downloads = dir.path().join("downloads");
+        for name in ["Movie.2026.pt-BR.srt", "Movie.2026.pt-BR (2).srt"] {
+            assert_eq!(save_for_video(&video, &downloads, "Movie", "pt-BR", b"text").await.unwrap(), dir.path().join(name));
+        }
+        let tracks = crate::player::sidecar_subs(&video);
+        assert_eq!(tracks.iter().map(|(_, lang)| lang.as_str()).collect::<Vec<_>>(), ["pt-br", "pt-br"]);
+        for lang in ["", "", "../eng"] {
+            let path = save_for_video(&video, &downloads, "Movie", lang, b"text").await.unwrap();
+            assert_eq!(path.parent(), Some(dir.path()));
+        }
+        assert_eq!(crate::player::sidecar_subs(&video).len(), 5);
+        let remote = Path::new("https://example.org/video");
+        assert_eq!(save_for_video(remote, &downloads, "Movie", "eng", b"text").await.unwrap(), downloads.join("Movie eng.srt"));
+    }
 
     #[test]
     fn file_names_stay_in_the_folder() {
