@@ -298,6 +298,10 @@ impl App {
     }
 
     pub(crate) fn ui_home(&mut self, ui: &mut egui::Ui) {
+        if self.reduce_motion {
+            // The rows' arrows jump instead of sliding.
+            ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
+        }
         if self.selected.is_none() && self.search_page.is_some() {
             return self.ui_search(ui);
         }
@@ -474,54 +478,52 @@ impl App {
         }
         if !self.recent.is_empty() {
             poster_heading(ui, tr("Continue Watching"));
-            egui::ScrollArea::horizontal().id_salt("recent").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for p in &self.recent {
-                        let (r, rect) = card(ui, CARD, &p.title);
-                        self.paint_poster(ui, &r, rect, &p.poster, &p.title, &mut want);
-                        if self.switches.poster_menu && let Some(meta) = self.progress_meta(p) {
-                            self.poster_menu(ui, &r, rect, &meta);
-                        }
-                        // Unknown duration: no total and no progress bar.
-                        let at = if p.duration > 0.0 { format!("{} / {}", fmt_time(p.position), fmt_time(p.duration)) } else { fmt_time(p.position) };
-                        card_caption(ui, &r, &p.title, &at);
-                        let r = r.on_hover_text(format!("{} ({at})", p.title));
-                        if p.duration > 0.0 {
-                            let frac = (p.position / p.duration).clamp(0.0, 1.0) as f32;
-                            let bar = egui::Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 10.0), pos2(rect.right() - 10.0, rect.bottom() - 6.0));
-                            ui.painter().rect_filled(bar, 2, Color32::from_gray(90));
-                            ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 2, accent(ui.ctx()));
-                        }
-                        // Corner X, shown like the play button; registered after the card so it takes the click.
-                        let x = egui::Rect::from_center_size(rect.right_top() + vec2(-18.0, 18.0), vec2(28.0, 28.0));
-                        let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Remove from Continue Watching"));
-                        xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Remove {title} from Continue Watching", title = p.title)));
-                        if r.contains_pointer() || xr.has_focus() {
-                            ui.painter().circle_filled(x.center(), 14.0, Color32::from_black_alpha(if xr.hovered() { 210 } else { 140 }));
-                            ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::new(16.0, phosphor()), Color32::WHITE);
-                        }
-                        // Beside it, for one that has a position to give up.
-                        let over_at = x.center() - vec2(34.0, 0.0);
-                        if p.position > 0.0 {
-                            let or = ui.interact(egui::Rect::from_center_size(over_at, vec2(28.0, 28.0)), r.id.with("start over"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Start over"));
-                            or.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Start {title} over", title = p.title)));
-                            if r.contains_pointer() || or.has_focus() {
-                                ui.painter().circle_filled(over_at, 14.0, Color32::from_black_alpha(if or.hovered() { 210 } else { 140 }));
-                                ui.painter().text(over_at, egui::Align2::CENTER_CENTER, icons::ARROW_COUNTER_CLOCKWISE, egui::FontId::new(16.0, phosphor()), Color32::WHITE);
-                            }
-                            if or.clicked() {
-                                over = Some(p.clone());
-                            }
-                        }
-                        if xr.clicked() {
-                            remove = Some(p.key.clone());
-                        } else if card_play(ui, &r, rect, &p.title) {
-                            cont = Some(p.clone());
-                        } else if r.clicked() {
-                            resume = Some(p.clone());
-                        }
+            card_strip(ui, "recent", self.recent.len(), |ui, i| {
+                let p = &self.recent[i];
+                let (r, rect) = card(ui, CARD, &p.title);
+                self.paint_poster(ui, &r, rect, &p.poster, &p.title, &mut want);
+                if self.switches.poster_menu && let Some(meta) = self.progress_meta(p) {
+                    self.poster_menu(ui, &r, rect, &meta);
+                }
+                // Unknown duration: no total and no progress bar.
+                let at = if p.duration > 0.0 { format!("{} / {}", fmt_time(p.position), fmt_time(p.duration)) } else { fmt_time(p.position) };
+                card_caption(ui, &r, &p.title, &at);
+                let r = r.on_hover_text(format!("{} ({at})", p.title));
+                if p.duration > 0.0 {
+                    let frac = (p.position / p.duration).clamp(0.0, 1.0) as f32;
+                    let bar = egui::Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 10.0), pos2(rect.right() - 10.0, rect.bottom() - 6.0));
+                    ui.painter().rect_filled(bar, 2, Color32::from_gray(90));
+                    ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 2, accent(ui.ctx()));
+                }
+                // Corner X, shown like the play button; registered after the card so it takes the click.
+                let x = egui::Rect::from_center_size(rect.right_top() + vec2(-18.0, 18.0), vec2(28.0, 28.0));
+                let xr = ui.interact(x, r.id.with("remove"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Remove from Continue Watching"));
+                xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Remove {title} from Continue Watching", title = p.title)));
+                if r.contains_pointer() || xr.has_focus() {
+                    ui.painter().circle_filled(x.center(), 14.0, Color32::from_black_alpha(if xr.hovered() { 210 } else { 140 }));
+                    ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::X, egui::FontId::new(16.0, phosphor()), Color32::WHITE);
+                }
+                // Beside it, for one that has a position to give up.
+                let over_at = x.center() - vec2(34.0, 0.0);
+                if p.position > 0.0 {
+                    let or = ui.interact(egui::Rect::from_center_size(over_at, vec2(28.0, 28.0)), r.id.with("start over"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Start over"));
+                    or.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Start {title} over", title = p.title)));
+                    if r.contains_pointer() || or.has_focus() {
+                        ui.painter().circle_filled(over_at, 14.0, Color32::from_black_alpha(if or.hovered() { 210 } else { 140 }));
+                        ui.painter().text(over_at, egui::Align2::CENTER_CENTER, icons::ARROW_COUNTER_CLOCKWISE, egui::FontId::new(16.0, phosphor()), Color32::WHITE);
                     }
-                });
+                    if or.clicked() {
+                        over = Some(p.clone());
+                    }
+                }
+                if xr.clicked() {
+                    remove = Some(p.key.clone());
+                } else if card_play(ui, &r, rect, &p.title) {
+                    cont = Some(p.clone());
+                } else if r.clicked() {
+                    resume = Some(p.clone());
+                }
+                r
             });
         }
         let mut fresh: Vec<(&MetaPreview, &Video)> = self
@@ -533,47 +535,45 @@ impl App {
         fresh.sort_by(|a, b| b.1.released.cmp(&a.1.released));
         if !fresh.is_empty() {
             poster_heading(ui, tr("New Episodes"));
-            egui::ScrollArea::horizontal().id_salt("new_episodes").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (m, v) in fresh {
-                        let label = format!("{} S{}E{}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0));
-                        let (r, rect) = card(ui, CARD, &label);
-                        self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
-                        self.poster_menu(ui, &r, rect, m);
-                        card_caption(ui, &r, &m.name, &format!("S{}E{}{}", v.season.unwrap_or(0), v.episode.unwrap_or(0), v.title.as_deref().map(|t| format!(" · {t}")).unwrap_or_default()));
-                        if r.on_hover_text(label).clicked() {
-                            fresh_click = Some((m.clone(), v.id.clone()));
-                        }
-                    }
-                });
+            card_strip(ui, "new_episodes", fresh.len(), |ui, i| {
+                let (m, v) = fresh[i];
+                let label = format!("{} S{}E{}", m.name, v.season.unwrap_or(0), v.episode.unwrap_or(0));
+                let (r, rect) = card(ui, CARD, &label);
+                self.paint_poster(ui, &r, rect, &m.poster, &m.name, &mut want);
+                self.poster_menu(ui, &r, rect, m);
+                card_caption(ui, &r, &m.name, &format!("S{}E{}{}", v.season.unwrap_or(0), v.episode.unwrap_or(0), v.title.as_deref().map(|t| format!(" · {t}")).unwrap_or_default()));
+                let r = r.on_hover_text(label);
+                if r.clicked() {
+                    fresh_click = Some((m.clone(), v.id.clone()));
+                }
+                r
             });
         }
         if !self.switches.hide_watched && !self.watched.is_empty() {
             poster_heading(ui, tr("Watch It Again"));
-            egui::ScrollArea::horizontal().id_salt("watched").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for w in &self.watched {
-                        let (r, rect) = card(ui, CARD, &w.title);
-                        self.paint_poster(ui, &r, rect, &w.poster, &w.title, &mut want);
-                        let seen = match w.episodes {
-                            0 => tr("Watched").into(),
-                            1 => tr("1 episode watched").into(),
-                            n => trf!("{n} episodes watched", n),
-                        };
-                        card_caption(ui, &r, &w.title, &seen);
-                        let meta = key::split(&w.key).map(|(kind, id)| MetaPreview { id: id.into(), kind: kind.into(), name: w.title.clone(), poster: w.poster.clone(), ..Default::default() });
-                        if let Some(m) = &meta { self.poster_menu(ui, &r, rect, m); }
-                        if card_play(ui, &r, rect, &w.title) {
-                            quick = meta.clone();
-                        }
-                        let hint = format!("{} · {seen}", w.title);
-                        if r.on_hover_text(hint).clicked()
-                            && let Some(meta) = meta
-                        {
-                            open = Some((meta, false));
-                        }
-                    }
-                });
+            card_strip(ui, "watched", self.watched.len(), |ui, i| {
+                let w = &self.watched[i];
+                let (r, rect) = card(ui, CARD, &w.title);
+                self.paint_poster(ui, &r, rect, &w.poster, &w.title, &mut want);
+                let seen = match w.episodes {
+                    0 => tr("Watched").into(),
+                    1 => tr("1 episode watched").into(),
+                    n => trf!("{n} episodes watched", n),
+                };
+                card_caption(ui, &r, &w.title, &seen);
+                let meta = key::split(&w.key).map(|(kind, id)| MetaPreview { id: id.into(), kind: kind.into(), name: w.title.clone(), poster: w.poster.clone(), ..Default::default() });
+                if let Some(m) = &meta { self.poster_menu(ui, &r, rect, m); }
+                if card_play(ui, &r, rect, &w.title) {
+                    quick = meta.clone();
+                }
+                let hint = format!("{} · {seen}", w.title);
+                let r = r.on_hover_text(hint);
+                if r.clicked()
+                    && let Some(meta) = meta
+                {
+                    open = Some((meta, false));
+                }
+                r
             });
         }
         let (mut more, mut retry) = (Vec::new(), Vec::new());

@@ -3174,6 +3174,42 @@ mod tests {
     }
 
     #[test]
+    fn a_rows_arrows_turn_it_a_page_at_a_time() {
+        let (_dir, mut app) = test_app();
+        app.reduce_motion = true;
+        app.recent = (0..12).map(|i| Progress { key: format!("movie:{i}"), title: format!("T{i}"), source: "s".into(), position: 5.0, duration: 60.0, poster: None }).collect();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        // As on a page that scrolls, there is no height left for the row.
+        let frame = |app: &mut App, events| page_frame(&ctx, events, |ui| {
+            ui.set_max_height(1.0);
+            app.ui_home(ui);
+        });
+        frame(&mut app, vec![]);
+        let card = frame(&mut app, vec![])["T1"];
+        let hover = frame(&mut app, vec![egui::Event::PointerMoved(card)]);
+        assert!(!hover.contains_key("Scroll back"), "it starts at its first card");
+        let turn = |app: &mut App, label: &str| {
+            let pos = frame(app, vec![])[label];
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+            }
+            // The arrow asks, the row takes it up, and the frame after shows it.
+            frame(app, vec![]);
+            frame(app, vec![]);
+            frame(app, vec![])
+        };
+        let first = frame(&mut app, vec![])["T0"].x;
+        // Four whole cards fit in 800 px.
+        let seen = turn(&mut app, "Scroll forward");
+        assert!((seen["T4"].x - first).abs() < 1.0, "first card at {first}, then {seen:?}");
+        assert!((turn(&mut app, "Scroll back")["T0"].x - first).abs() < 1.0);
+        turn(&mut app, "Scroll forward");
+        let end = turn(&mut app, "Scroll forward");
+        assert!(end.contains_key("T11") && !end.contains_key("Scroll forward"), "nothing after the last card");
+    }
+
+    #[test]
     fn pointer_dismissal_keeps_the_notice_until_its_exit_finishes() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
