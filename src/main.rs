@@ -265,7 +265,7 @@ fn episode_row(ui: &mut egui::Ui, v: &Video, watched: bool, today: &str, reserve
     list_row(ui, n, if watched { format!("{head}  {}", icons::CHECK) } else { head }, date, reserve)
 }
 
-/// Size of the "Mark watched" pill overlaid on episode rows, left of the play circle.
+/// Size of the "Mark watched" button overlaid on episode rows, left of the play circle.
 const EPISODE_BUTTON: egui::Vec2 = egui::Vec2::new(150.0, 32.0);
 
 /// OS media controls, sending their events to the UI thread; `None` (logged) where unavailable.

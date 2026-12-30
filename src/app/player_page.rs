@@ -46,17 +46,17 @@ const FRAME_FORWARD: &[&str] = &["frame-step"];
 fn playback_actions(ui: &mut egui::Ui, title: &str, undo: Option<f64>, local: bool, mut command: impl FnMut(&[&str])) -> Option<f64> {
     let mut restore = None;
     chip_row(ui, |ui| {
-        if ui.add_enabled_ui(undo.is_some(), |ui| small_button(ui, tr("Undo seek"))).inner.clicked() {
+        if ui.add_enabled_ui(undo.is_some(), |ui| secondary_button(ui, tr("Undo seek"))).inner.clicked() {
             restore = undo;
         }
-        if small_button(ui, tr("Copy title")).clicked() {
+        if secondary_button(ui, tr("Copy title")).clicked() {
             ui.ctx().copy_text(title.to_owned());
         }
     });
     if local {
         chip_row(ui, |ui| {
             for (label, step) in [(tr("Previous frame"), FRAME_BACK), (tr("Next frame"), FRAME_FORWARD)] {
-                if small_button(ui, label).clicked() {
+                if secondary_button(ui, label).clicked() {
                     command(step);
                 }
             }
@@ -887,10 +887,10 @@ impl App {
                                     }
                                 });
                                 ui.add_space(8.0);
-                                find_tvs |= ui.add_enabled_ui(!searching, |ui| block_button(ui, if searching { tr("Searching…") } else { tr("Search again") })).inner.clicked();
+                                find_tvs |= ui.add_enabled_ui(!searching, |ui| Button::secondary(if searching { tr("Searching…") } else { tr("Search again") }).wide().show(ui)).inner.clicked();
                                 if on.is_some() {
                                     ui.add_space(8.0);
-                                    if block_button(ui, tr("Stop casting")).clicked() {
+                                    if Button::secondary(tr("Stop casting")).wide().show(ui).clicked() {
                                         cast = Some(None);
                                     }
                                 }
@@ -934,7 +934,7 @@ impl App {
                                     field_label(ui, tr("Boost"));
                                     chip_row(ui, |ui| {
                                         for (name, db) in BOOSTS {
-                                            if pill(ui, tr(name), t.boost == db, egui::Role::RadioButton).clicked() {
+                                            if chip(ui, tr(name), t.boost == db, egui::Role::RadioButton).clicked() {
                                                 t.boost = db;
                                                 save = Some(settings::BOOST.entry(&db));
                                             }
@@ -966,7 +966,7 @@ impl App {
                                 }
                                 if kind == "sub" {
                                     ui.add_space(8.0);
-                                    if block_button(ui, tr("Load subtitle file")).on_hover_text(tr("Or drop the file on the player")).clicked() {
+                                    if Button::secondary(tr("Load subtitle file")).wide().show(ui).on_hover_text(tr("Or drop the file on the player")).clicked() {
                                         p.panel.sub_open = !p.panel.sub_open;
                                     }
                                     if p.panel.sub_open {
@@ -974,13 +974,13 @@ impl App {
                                         let r = text_field(ui, egui::TextEdit::singleline(&mut p.panel.sub_path).hint_text("/path/to/subtitles.srt").desired_width(f32::INFINITY)).accessible_name(tr("Path of the subtitle file"));
                                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                         caption(ui, tr("Or drop the file on the player"));
-                                        if small_button(ui, tr("Load")).clicked() || enter {
+                                        if secondary_button(ui, tr("Load")).clicked() || enter {
                                             load_sub = Some(p.panel.sub_path.clone());
                                         }
                                     }
                                     menu_heading(ui, tr("Search"));
                                     let s = &mut p.search;
-                                    if block_button(ui, if s.open { tr("Hide search") } else { tr("Search subtitles") }).clicked() {
+                                    if Button::secondary(if s.open { tr("Hide search") } else { tr("Search subtitles") }).wide().show(ui).clicked() {
                                         s.open = !s.open;
                                         search_req = s.open && s.results.is_empty() && !s.busy;
                                     }
@@ -995,7 +995,7 @@ impl App {
                                             // shortcut: first 100 matches only; type a filter to narrow.
                                             for f in hits.into_iter().take(100) {
                                                 ui.horizontal(|ui| {
-                                                    if small_button(ui, tr("Save")).on_hover_text(tr("Save next to the video or in downloads")).clicked() {
+                                                    if secondary_button(ui, tr("Save")).on_hover_text(tr("Save next to the video or in downloads")).clicked() {
                                                         sub_act = Some((true, f.clone()));
                                                     }
                                                     if menu_row(ui, &format!("{} · {}", f.lang, f.addon), false).clicked() {
@@ -1013,7 +1013,7 @@ impl App {
                                     field_label(ui, tr("Font"));
                                     chip_row(ui, |ui| {
                                         for (name, font) in SUB_FONTS {
-                                            if pill(ui, tr(name), self.sub_font == font, egui::Role::RadioButton).clicked() {
+                                            if chip(ui, tr(name), self.sub_font == font, egui::Role::RadioButton).clicked() {
                                                 (self.sub_font, self.font_entry) = (font.into(), font.into());
                                                 if let Err(e) = p.player.set_sub_font(font).and_then(|()| settings::SUB_FONT.set(&self.db, &self.sub_font)) {
                                                     report(&mut self.error, format!("setting the subtitle font: {e:#}"));
@@ -1022,7 +1022,7 @@ impl App {
                                         }
                                         // One named in Settings.
                                         if !SUB_FONTS.iter().any(|(_, f)| *f == self.sub_font) {
-                                            pill(ui, &self.sub_font, true, egui::Role::RadioButton);
+                                            chip(ui, &self.sub_font, true, egui::Role::RadioButton);
                                         }
                                     });
                                     swatch_row(ui, tr("Color"), &SUB_COLORS, &mut style.color);
@@ -1069,7 +1069,7 @@ impl App {
                                     }
                                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                     let to = parse_time(&p.panel.jump).filter(|t| *t <= st.dur);
-                                    if (ui.add_enabled_ui(to.is_some(), |ui| small_button(ui, tr("Go"))).inner.clicked() || enter)
+                                    if (ui.add_enabled_ui(to.is_some(), |ui| secondary_button(ui, tr("Go"))).inner.clicked() || enter)
                                         && let Some(t) = to
                                     {
                                         seek = Some((t, false));
@@ -1092,7 +1092,7 @@ impl App {
                                 menu_heading(ui, tr("Speed"));
                                 chip_row(ui, |ui| {
                                     for sp in SPEEDS {
-                                        if pill(ui, &format!("{sp}x"), (st.speed - sp).abs() < 0.01, egui::Role::RadioButton).clicked() {
+                                        if chip(ui, &format!("{sp}x"), (st.speed - sp).abs() < 0.01, egui::Role::RadioButton).clicked() {
                                             cmd(&["set", "speed", &sp.to_string()]);
                                             if let Err(e) = p.choices.save_speed(&self.db, &mut self.default_speed, sp) {
                                                 report(&mut self.error, format!("saving playback speed: {e:#}"));
@@ -1105,22 +1105,22 @@ impl App {
                                     None | Some(Sleep::End) => tr("Sleep timer").into(),
                                 });
                                 chip_row(ui, |ui| {
-                                    if pill(ui, tr("Off"), self.sleep.is_none(), egui::Role::RadioButton).clicked() {
+                                    if chip(ui, tr("Off"), self.sleep.is_none(), egui::Role::RadioButton).clicked() {
                                         self.sleep = None;
                                     }
                                     for m in [15u64, 30, 60, 90] {
-                                        if pill(ui, &trf!("{m} min", m), matches!(self.sleep, Some(Sleep::Timed(_, c)) if c == m), egui::Role::RadioButton).clicked() {
+                                        if chip(ui, &trf!("{m} min", m), matches!(self.sleep, Some(Sleep::Timed(_, c)) if c == m), egui::Role::RadioButton).clicked() {
                                             self.sleep = Some(Sleep::Timed(Instant::now() + Duration::from_secs(m * 60), m));
                                         }
                                     }
-                                    if pill(ui, tr("End of episode"), self.sleep == Some(Sleep::End), egui::Role::RadioButton).clicked() {
+                                    if chip(ui, tr("End of episode"), self.sleep == Some(Sleep::End), egui::Role::RadioButton).clicked() {
                                         self.sleep = Some(Sleep::End);
                                     }
                                 });
                                 menu_heading(ui, tr("Video"));
                                 chip_row(ui, |ui| {
                                     for (i, (name, v)) in ASPECTS.iter().enumerate() {
-                                        if pill(ui, tr(name), p.aspect == i, egui::Role::RadioButton).clicked() {
+                                        if chip(ui, tr(name), p.aspect == i, egui::Role::RadioButton).clicked() {
                                             p.aspect = i;
                                             cmd(&["set", "video-aspect-override", v]);
                                         }
@@ -1141,7 +1141,7 @@ impl App {
                                 field_label(ui, tr("Rotate"));
                                 chip_row(ui, |ui| {
                                     for deg in ROTATIONS {
-                                        if pill(ui, &format!("{deg}°"), p.panel.rotate == deg, egui::Role::RadioButton).clicked() {
+                                        if chip(ui, &format!("{deg}°"), p.panel.rotate == deg, egui::Role::RadioButton).clicked() {
                                             p.panel.rotate = deg;
                                             cmd(&["set", "video-rotate", &deg.to_string()]);
                                         }
@@ -1165,19 +1165,19 @@ impl App {
                                     }
                                 }
                                 ui.add_space(8.0);
-                                if block_button(ui, tr("Copy frame to clipboard")).clicked() {
+                                if Button::secondary(tr("Copy frame to clipboard")).wide().show(ui).clicked() {
                                     quick = Some(Quick::CopyFrame);
                                 }
                                 menu_heading(ui, tr("Loop"));
                                 chip_row(ui, |ui| {
-                                    // A pill, not a switch row: the panel must stay short enough to clear the seek bar at 700 px.
-                                    if pill(ui, tr("Repeat"), p.repeat, egui::Role::CheckBox).clicked() {
+                                    // A chip, not a switch row: the panel must stay short enough to clear the seek bar at 700 px.
+                                    if chip(ui, tr("Repeat"), p.repeat, egui::Role::CheckBox).clicked() {
                                         p.repeat = !p.repeat;
                                         cmd(&["set", "loop-file", if p.repeat { "inf" } else { "no" }]);
                                     }
                                     for (i, (name, prop)) in [("A", "ab-loop-a"), ("B", "ab-loop-b")].into_iter().enumerate() {
                                         let label = p.ab[i].map_or(trf!("Set {name}", name), |t| format!("{name} {t:.0}s"));
-                                        if pill(ui, &label, p.ab[i].is_some(), egui::Role::Button).clicked() {
+                                        if chip(ui, &label, p.ab[i].is_some(), egui::Role::Button).clicked() {
                                             cmd(&["set", prop, &st.pos.to_string()]);
                                             // Keep A before B so the labels match the loop mpv plays.
                                             if set_ab(&mut p.ab, i, st.pos) {
@@ -1186,7 +1186,7 @@ impl App {
                                             }
                                         }
                                     }
-                                    if pill(ui, tr("Clear"), false, egui::Role::Button).clicked() {
+                                    if secondary_button(ui, tr("Clear")).clicked() {
                                         p.ab = [None; 2];
                                         cmd(&["set", "ab-loop-a", "no"]);
                                         cmd(&["set", "ab-loop-b", "no"]);
@@ -1202,7 +1202,7 @@ impl App {
                                 let stats = self.shortcuts.key(Action::Stats).map_or(tr("Playback stats").into(), |c| trf!("Playback stats ({key})", key = c.label()));
                                 switch_row(ui, &stats, &mut p.stats);
                                 ui.add_space(8.0);
-                                external = block_button(ui, tr("Open in external player")).on_hover_text(trf!("Pause here and open in: {player}", player = self.external_player)).clicked();
+                                external = Button::secondary(tr("Open in external player")).wide().show(ui).on_hover_text(trf!("Pause here and open in: {player}", player = self.external_player)).clicked();
                             }
                         });
                     });
@@ -1276,10 +1276,10 @@ impl App {
                 };
                 line(&[(heading, bold(), Color32::WHITE), (&series, bold(), Color32::from_gray(170))], 17.0, card.top() + 24.0);
                 line(&[(&label, egui::FontFamily::Proportional, Color32::from_gray(225))], 16.0, card.top() + 58.0);
-                // Buttons: Dismiss (text) and Watch now (glass pill), bottom-right.
+                // Buttons: Dismiss (text) and Watch now (primary), bottom-right.
                 let by = card.bottom() - 42.0;
-                let watch = egui::Rect::from_center_size(pos2(card.right() - 20.0 - 80.0, by), vec2(160.0, 50.0));
-                let dismiss = egui::Rect::from_center_size(pos2(watch.left() - 16.0 - 60.0, by), vec2(120.0, 50.0));
+                let watch = egui::Rect::from_center_size(pos2(card.right() - 20.0 - 80.0, by), vec2(160.0, LARGE));
+                let dismiss = egui::Rect::from_center_size(pos2(watch.left() - 16.0 - 60.0, by), vec2(120.0, LARGE));
                 for (r, glyph, family, text, id) in [(dismiss, icons::X, phosphor(), tr("Dismiss"), "up_next_dismiss"), (watch, icons::PLAY, fill(), tr("Watch now"), "up_next_watch")] {
                     let (resp, highlight) = player_button(ui, r, id, text);
                     let color = if id == "up_next_watch" || highlight { Color32::WHITE } else { Color32::from_gray(150) };
@@ -1310,7 +1310,7 @@ impl App {
         {
             let to_next = has_next && sk.kind == SkipKind::Credits;
             let label = if to_next { next_label } else { tr(sk.kind.label()) };
-            let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - 50.0), vec2(200.0, 50.0));
+            let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - LARGE), vec2(200.0, LARGE));
             let paint = ui.painter().clone();
             let (resp, highlight) = player_button(ui, r, "skip", label);
             paint.add(Tone::secondary(true).glass(&ctx, r, highlight));

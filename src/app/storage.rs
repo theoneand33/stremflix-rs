@@ -41,7 +41,7 @@ impl App {
             loading(ui, tr("Loading…"));
             return;
         }
-        if small_button(ui, tr("Check storage usage")).clicked() {
+        if secondary_button(ui, tr("Check storage usage")).clicked() {
             let mut files: Vec<_> = self.downloads.iter().map(|d| {
                 let category = match d.kind.as_str() { "movie" => 0, "series" => 1, _ => 2 };
                 (category, d.path.clone())

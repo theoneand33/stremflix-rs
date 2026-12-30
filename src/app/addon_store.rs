@@ -95,7 +95,7 @@ impl App {
                 .hint_text(tr("Search addons"))).accessible_name(tr("Search addons")).changed() {
                 self.store.extra_pages = 0;
             }
-            refresh = small_button_enabled(ui, tr("Refresh"), can_refresh).clicked();
+            refresh = Button::secondary(tr("Refresh")).enabled(can_refresh).show(ui).clicked();
         });
         self.store.sync(&self.addons, refresh);
         if self.store.sources.is_empty() {
@@ -106,7 +106,7 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             for &(key, label) in CATEGORIES {
-                if pill(ui, tr(label), self.store.category == key, egui::Role::RadioButton).clicked() {
+                if chip(ui, tr(label), self.store.category == key, egui::Role::RadioButton).clicked() {
                     self.store.category = key;
                     self.store.extra_pages = 0;
                 }
@@ -143,7 +143,7 @@ impl App {
             }
             if self.store.query.trim().is_empty() && self.store.category.is_empty() {
                 muted(ui, tr("No addons in these catalogs."));
-            } else if small_button(ui, tr("No matches · Clear filters")).clicked() {
+            } else if secondary_button(ui, tr("No matches · Clear filters")).clicked() {
                 self.store.query.clear();
                 self.store.category = "";
             }
@@ -188,7 +188,7 @@ impl App {
                                 }
                             } else {
                                 if self.adding.contains(url) {
-                                    small_button_enabled(ui, tr("Installing…"), false);
+                                    Button::secondary(tr("Installing…")).enabled(false).show(ui);
                                 } else if primary_button(ui, tr("Install")).on_hover_text(host(url)).clicked() {
                                     install = Some(url.clone());
                                 }
@@ -201,7 +201,7 @@ impl App {
                 }
             });
         }
-        if more && small_button(ui, tr("Show more")).clicked() {
+        if more && secondary_button(ui, tr("Show more")).clicked() {
             self.store.extra_pages += 1;
         }
         self.confirm_uninstall = confirm;

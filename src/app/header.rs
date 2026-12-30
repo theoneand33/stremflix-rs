@@ -292,8 +292,8 @@ impl App {
                             ui.set_max_width((ui.available_width() - 180.0).max(40.0));
                             ui.add(egui::Label::new(message).wrap());
                         });
-                        undo = small_button(ui, tr("Undo")).clicked();
-                        Some(small_button(ui, tr("Dismiss")))
+                        undo = secondary_button(ui, tr("Undo")).clicked();
+                        Some(secondary_button(ui, tr("Dismiss")))
                     }).inner
                 });
                 if undo {
@@ -312,7 +312,7 @@ impl App {
                             ui.spinner();
                             ui.label(tr("Installing…"));
                         } else if let Some(asset) = asset
-                            && small_button(ui, tr("Install")).on_hover_text(tr("Download it and replace this build; it runs after a restart")).clicked()
+                            && secondary_button(ui, tr("Install")).on_hover_text(tr("Download it and replace this build; it runs after a restart")).clicked()
                         {
                             self.installing = true;
                             let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
@@ -322,7 +322,7 @@ impl App {
                             });
                         }
                         ui.hyperlink_to(tr("Release page"), &url);
-                        (!self.installing).then(|| small_button(ui, tr("Dismiss")))
+                        (!self.installing).then(|| secondary_button(ui, tr("Dismiss")))
                     }).inner
                 })
             {

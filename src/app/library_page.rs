@@ -257,26 +257,26 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
             field_label(ui, &if hidden > 0 { trf!("{n} selected ({hidden} not shown)", n, hidden) } else { trf!("{n} selected", n) });
-            if small_button(ui, tr("Select all")).on_hover_text(tr("Every title shown below")).clicked() {
+            if secondary_button(ui, tr("Select all")).on_hover_text(tr("Every title shown below")).clicked() {
                 self.lib_select.as_mut().unwrap().add(shown.iter().cloned());
             }
             if n == 0 {
                 return;
             }
-            if small_button(ui, tr("Clear selection")).clicked() {
+            if secondary_button(ui, tr("Clear selection")).clicked() {
                 self.lib_select.as_mut().unwrap().clear();
                 return;
             }
             self.folder_menu(ui, &picked, true);
             if let Some(id) = self.lib_list
-                && small_button(ui, tr("Remove from folder")).on_hover_text(tr("They stay saved")).clicked()
+                && secondary_button(ui, tr("Remove from folder")).on_hover_text(tr("They stay saved")).clicked()
             {
                 self.change_members(id, &picked, false);
                 return;
             }
             let sel = self.lib_select.as_mut().unwrap();
             if !sel.confirm {
-                sel.confirm = small_button(ui, tr("Remove from library")).clicked();
+                sel.confirm = secondary_button(ui, tr("Remove from library")).clicked();
                 return;
             }
             match widgets::confirm(ui, &if n == 1 { tr("Remove 1 title?").into() } else { trf!("Remove {n} titles?", n) }) {
@@ -318,7 +318,7 @@ impl App {
                 if section == Calendar && !self.show_calendar {
                     continue;
                 }
-                if pill(ui, label, section == self.library_section, egui::Role::RadioButton).clicked() {
+                if chip(ui, label, section == self.library_section, egui::Role::RadioButton).clicked() {
                     self.library_section = section;
                     self.delete_list = None;
                     if section == Calendar {
@@ -348,7 +348,7 @@ impl App {
         let mut surprise = false;
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
-            if self.switches.library_progress && pill(ui, tr("Unwatched"), self.unwatched_only, egui::Role::CheckBox).clicked() {
+            if self.switches.library_progress && chip(ui, tr("Unwatched"), self.unwatched_only, egui::Role::CheckBox).clicked() {
                 self.unwatched_only = !self.unwatched_only;
             }
             let before = self.lib_sort;
@@ -368,18 +368,17 @@ impl App {
             });
             let edit = text_field(ui, egui::TextEdit::singleline(&mut self.lib_query).hint_text(tr("Filter by title")).desired_width(180.0)).accessible_name(tr("Filter library"));
             // `lost_focus`: egui takes the focus on Escape before this runs.
-            if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && small_button(ui, icons::X).accessible_name(tr("Clear filter")).on_hover_text(tr("Clear filter")).clicked()) {
+            if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) || (!self.lib_query.is_empty() && Button::secondary(tr("Clear filter")).icon_only(icons::X).show(ui).clicked()) {
                 self.lib_query.clear();
             }
             if self.saved.is_empty() {
                 self.lib_select = None;
-            } else if small_button(ui, if self.lib_select.is_some() { tr("Done") } else { tr("Select") }).on_hover_text(tr("Pick several titles to organize or remove")).clicked() {
+            } else if secondary_button(ui, if self.lib_select.is_some() { tr("Done") } else { tr("Select") }).on_hover_text(tr("Pick several titles to organize or remove")).clicked() {
                 self.lib_select = if self.lib_select.is_some() { None } else { Some(Selection::default()) };
             }
             if !self.saved.is_empty() && self.lib_select.is_none() {
-                let label = format!("{}  {}", icons::SHUFFLE, tr("Surprise me"));
                 let any = self.saved.iter().any(|t| self.listed(t));
-                surprise = small_button_enabled(ui, &label, any).on_hover_text(tr("Open one of these titles at random")).clicked();
+                surprise = Button::secondary(tr("Surprise me")).icon(icons::SHUFFLE).enabled(any).show(ui).on_hover_text(tr("Open one of these titles at random")).clicked();
             }
         });
         self.folder_controls(ui);
@@ -592,12 +591,12 @@ impl App {
                         (format!("{got} / {total}{speed}"), j.got as f32 / j.total.max(1) as f32)
                     }
                 };
-                if small_button(ui, if matches!(j.state, State::Failed | State::DiskFull) { tr("Remove") } else { tr("Cancel") }).clicked() {
+                if secondary_button(ui, if matches!(j.state, State::Failed | State::DiskFull) { tr("Remove") } else { tr("Cancel") }).clicked() {
                     act = Some((i, 2));
                 }
                 match j.state {
-                    State::Active | State::Queued if small_button(ui, tr("Pause")).clicked() => act = Some((i, 0)),
-                    State::Paused | State::Failed | State::DiskFull if small_button(ui, tr("Resume")).clicked() => act = Some((i, 1)),
+                    State::Active | State::Queued if secondary_button(ui, tr("Pause")).clicked() => act = Some((i, 0)),
+                    State::Paused | State::Failed | State::DiskFull if secondary_button(ui, tr("Resume")).clicked() => act = Some((i, 1)),
                     _ => {}
                 }
                 ui.add(egui::ProgressBar::new(frac).desired_width(160.0).text(RichText::new(txt).color(ui.visuals().strong_text_color())));
@@ -624,12 +623,11 @@ impl App {
             let asking = self.confirm_delete_dl.as_ref() == Some(&d.path);
             let r = ui.add_enabled_ui(on_disk, |ui| list_row(ui, i + 1, d.title.clone(), details.join("\n"), FILE_ACTIONS)).inner;
             row_actions(ui, &r, FILE_ACTIONS, |ui| {
-                if !asking && small_button(ui, tr("Delete")).on_hover_text(tr("Delete the downloaded file")).clicked() {
+                if !asking && secondary_button(ui, tr("Delete")).on_hover_text(tr("Delete the downloaded file")).clicked() {
                     self.confirm_delete_dl = Some(d.path.clone());
                 }
                 if on_disk {
-                    let button = small_round_pill(ui, icons::QUEUE);
-                    queue = queue_menu(ui, button, &self.play_queue, || queued_file(d.key(), &d.title, &d.path)).or(queue.take());
+                    queue = queue_menu(ui, false, &self.play_queue, || queued_file(d.key(), &d.title, &d.path)).or(queue.take());
                 }
             });
             if asking {
@@ -687,10 +685,10 @@ impl App {
         let (mut rescan, mut forget) = (None, None);
         for f in &self.library_folders {
             side_row(ui, |ui| {
-                if small_button(ui, tr("Remove")).on_hover_text(tr("Take this folder out of the library; its files stay on disk")).clicked() {
+                if secondary_button(ui, tr("Remove")).on_hover_text(tr("Take this folder out of the library; its files stay on disk")).clicked() {
                     forget = Some(f.clone());
                 }
-                if small_button(ui, tr("Rescan")).on_hover_text(tr("Look for added and removed files")).clicked() {
+                if secondary_button(ui, tr("Rescan")).on_hover_text(tr("Look for added and removed files")).clicked() {
                     rescan = Some(f.clone());
                 }
                 f.clone()
@@ -711,10 +709,9 @@ impl App {
             text_field(ui, egui::TextEdit::singleline(&mut self.local_query).hint_text(tr("Filter local files"))).accessible_name(tr("Filter local files"));
         }
         for (i, it) in self.library.iter().filter(|it| title_matches(&it.title, &self.local_query)).enumerate() {
-            let r = list_row(ui, i + 1, it.title.clone(), it.path.display().to_string(), SMALL_ROUND + 12.0);
-            row_actions(ui, &r, SMALL_ROUND, |ui| {
-                let button = small_round_pill(ui, icons::QUEUE);
-                queue = queue_menu(ui, button, &self.play_queue, || queued_file(key::file(&it.path.to_string_lossy()), &it.title, &it.path)).or(queue.take());
+            let r = list_row(ui, i + 1, it.title.clone(), it.path.display().to_string(), SMALL_ICON + 12.0);
+            row_actions(ui, &r, SMALL_ICON, |ui| {
+                queue = queue_menu(ui, false, &self.play_queue, || queued_file(key::file(&it.path.to_string_lossy()), &it.title, &it.path)).or(queue.take());
             });
             if r.clicked() {
                 play = Some(it.clone());

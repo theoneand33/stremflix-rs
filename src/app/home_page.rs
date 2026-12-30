@@ -82,13 +82,15 @@ impl App {
     fn library_button(&mut self, ui: &mut egui::Ui, meta: &MetaPreview, saved: bool, detail: bool) {
         let check = Transition::new(ui.scope_id().with("save_check"), egui::Id::unique((&meta.kind, &meta.id)));
         let t = check.progress(ui.ctx(), if self.reduce_motion { 0.08 } else { 0.12 }).unwrap_or(1.0);
-        let r = if saved {
-            saved_button(ui, detail, t, if self.reduce_motion { 1.0 } else { 0.95 + 0.05 * t })
-        } else if detail {
-            dark_pill(ui, icons::PLUS, tr("Add to library"))
-        } else {
-            round_button(ui, icons::PLUS, tr("Add to library"))
+        let (icon, label) = match (saved, detail) {
+            (true, true) => (icons::CHECK, tr("In library")),
+            (true, false) => (icons::CHECK, tr("Remove from library")),
+            (false, _) => (icons::PLUS, tr("Add to library")),
         };
+        let button = Button::secondary(label).large();
+        let button = if detail { button.icon(icon) } else { button.icon_only(icon) };
+        let button = if saved { button.icon_look(t, if self.reduce_motion { 1.0 } else { 0.95 + 0.05 * t }) } else { button };
+        let r = button.show(ui);
         if r.clicked() && self.toggle_saved(meta) && !saved && r.clicked_by(egui::PointerButton::Primary) {
             check.start(ui.ctx());
         }
@@ -344,10 +346,10 @@ impl App {
                 ui.add_space(40.0);
                 muted(ui, tr("No titles available in your Home catalogs."));
                 ui.horizontal(|ui| {
-                    if small_button(ui, tr("Retry")).clicked() {
+                    if secondary_button(ui, tr("Retry")).clicked() {
                         self.build_rows(&ctx);
                     }
-                    if !self.locked() && small_button(ui, tr("Manage addons")).clicked() {
+                    if !self.locked() && secondary_button(ui, tr("Manage addons")).clicked() {
                         self.go_tab(Tab::Addons);
                     }
                 });
@@ -375,8 +377,8 @@ impl App {
         if let Some((meta, ..)) = &self.selected {
             let pinned = self.pins.iter().any(|m| m.kind == meta.kind && m.id == meta.id);
             let pin = ui.horizontal_wrapped(|ui| {
-                let pin = small_button(ui, if pinned { tr("Unpin from Home") } else { tr("Pin to Home") }).clicked();
-                if small_button(ui, tr("Copy title")).clicked() {
+                let pin = secondary_button(ui, if pinned { tr("Unpin from Home") } else { tr("Pin to Home") }).clicked();
+                if secondary_button(ui, tr("Copy title")).clicked() {
                     ctx.copy_text(title_key(meta, self.episode.as_ref()).1);
                 }
                 pin
@@ -406,7 +408,7 @@ impl App {
                     scroll_below_header(ui, r.rect);
                 }
                 let seen = self.watched_keys.contains(&key.0);
-                if small_button(ui, if seen { tr("Mark unwatched") } else { tr("Mark watched") }).clicked() {
+                if secondary_button(ui, if seen { tr("Mark unwatched") } else { tr("Mark watched") }).clicked() {
                     toggle = Some((key.0.clone(), !seen));
                 }
                 // Last and truncated: a long title would push the button out of the window.
@@ -434,7 +436,7 @@ impl App {
                 for (season, mark, unmark) in [(Some(self.season), tr("Mark season watched"), tr("Mark season unwatched")), (None, tr("Mark series watched"), tr("Mark series unwatched"))] {
                     let keys: Vec<String> = self.episodes.iter().filter(|v| season.is_none_or(|s| v.season == s)).map(|v| key::item(&meta.kind, &v.id)).collect();
                     let all = keys.iter().all(|k| self.watched_keys.contains(k));
-                    if small_button(ui, if all { unmark } else { mark }).clicked() {
+                    if secondary_button(ui, if all { unmark } else { mark }).clicked() {
                         bulk = Some((keys, !all));
                     }
                 }
@@ -445,7 +447,7 @@ impl App {
             for v in self.episodes.iter().filter(|v| v.season == self.season) {
                 let k = key::item(&meta.kind, &v.id);
                 let seen = self.watched_keys.contains(&k);
-                let r = episode_row(ui, v, seen, &today, EPISODE_BUTTON.x + SMALL_ROUND + 24.0);
+                let r = episode_row(ui, v, seen, &today, EPISODE_BUTTON.x + SMALL_ICON + 24.0);
                 if self.episode.as_ref() == Some(v) {
                     // Same inset and radius as the row's hover fill.
                     ui.painter().rect_stroke(r.rect.shrink(4.0), 8, (2.0, accent(ui.ctx())), egui::StrokeKind::Inside);
@@ -453,10 +455,9 @@ impl App {
                 // Overlaid left of the play circle; the topmost widget wins the click.
                 let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
                 let label = if seen { tr("Mark unwatched") } else { tr("Mark watched") };
-                let mark = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, label)).inner;
-                let q = egui::Rect::from_min_size(b.min - vec2(SMALL_ROUND + 8.0, 0.0), vec2(SMALL_ROUND, b.height()));
-                let button = small_round_pill(ui, icons::QUEUE);
-                queue = ui.scope_builder(UiBuilder::new().max_rect(q), |ui| queue_menu(ui, button, &self.play_queue, || queued_title(meta, Some(v)))).inner.or(queue);
+                let mark = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| secondary_button(ui, label)).inner;
+                let q = egui::Rect::from_min_size(b.min - vec2(SMALL_ICON + 8.0, 0.0), vec2(SMALL_ICON, b.height()));
+                queue = ui.scope_builder(UiBuilder::new().max_rect(q), |ui| queue_menu(ui, false, &self.play_queue, || queued_title(meta, Some(v)))).inner.or(queue);
                 // The overlay moved the cursor to the button's bottom; put it back under the row.
                 ui.advance_cursor_after_rect(r.rect);
                 if mark.clicked() {
@@ -793,7 +794,7 @@ impl App {
             let col_w = rect.width().min(1024.0);
             let col = egui::Rect::from_min_max(pos2(rect.center().x - col_w / 2.0, rect.top() + HEADER_H + 16.0), pos2(rect.center().x + col_w / 2.0, rect.bottom() - 40.0));
             ui.scope_builder(UiBuilder::new().max_rect(col).layout(Layout::bottom_up(Align::LEFT)), |ui| {
-                ui.allocate_ui_with_layout(vec2(col_w, 47.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(col_w, LARGE), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     let next = self.episode.as_ref().or_else(|| self.next_up().map(|(v, _)| v));
                     // A narrow window has no room for the episode beside the other buttons.
@@ -802,21 +803,21 @@ impl App {
                     (do_play, choose) = (main.clicked(), arrow.clicked());
                     let started = self.play_key().and_then(|(k, _)| self.db.progress(&k).ok().flatten()).filter(|p| p.position > 0.0);
                     if let Some(p) = started
-                        && round_button(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Start over")).clicked()
+                        && Button::secondary(tr("Start over")).large().icon_only(icons::ARROW_COUNTER_CLOCKWISE).show(ui).clicked()
                     {
                         *over = Some(p);
                     }
                     self.library_button(ui, meta, in_lib, true);
-                    // One pill: addons often send several trailers under the title's own name.
+                    // One button: addons often send several trailers under the title's own name.
                     match trailers.as_slice() {
                         [] => {}
                         [t] => {
-                            if dark_pill(ui, icons::PLAY, tr("Trailer")).clicked() {
+                            if Button::secondary(tr("Trailer")).large().icon(icons::PLAY).show(ui).clicked() {
                                 *trailer = Some(t.clone());
                             }
                         }
                         many => {
-                            let r = dark_pill(ui, icons::PLAY, tr("Trailers"));
+                            let r = Button::secondary(tr("Trailers")).large().icon(icons::PLAY).show(ui);
                             egui::Popup::menu(&r).show(|ui| {
                                 ui.set_width(200.0);
                                 for (i, t) in many.iter().enumerate() {
@@ -876,8 +877,8 @@ impl App {
                     ui.add(egui::Label::new(ui.painter().layout_job(job)));
                 }
                 ui.add_space(14.0);
-                let row_w = split_button_width(ui, tr("Play")) + if meta.kind == "series" { 2.0 } else { 3.0 } * (10.0 + 47.0);
-                ui.allocate_ui_with_layout(vec2(row_w, 47.0), Layout::left_to_right(Align::Center), |ui| {
+                let row_w = split_button_width(ui, tr("Play")) + if meta.kind == "series" { 2.0 } else { 3.0 } * (10.0 + LARGE);
+                ui.allocate_ui_with_layout(vec2(row_w, LARGE), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (main, arrow) = split_button(ui, tr("Play"), tr("Choose source"));
                     (do_play, choose) = (main.clicked(), arrow.clicked());
@@ -915,7 +916,7 @@ impl App {
     /// The banner's queue button. A series has none: its episodes are queued one by one.
     fn title_queue_menu(&mut self, ui: &mut egui::Ui, meta: &MetaPreview) {
         if meta.kind != "series"
-            && let Some(change) = queue_menu(ui, round_pill(ui, icons::QUEUE), &self.play_queue, || queued_title(meta, None))
+            && let Some(change) = queue_menu(ui, true, &self.play_queue, || queued_title(meta, None))
         {
             self.apply_queue_change(change);
         }

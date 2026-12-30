@@ -62,9 +62,11 @@ pub(crate) fn queued_file(key: String, title: &str, path: &std::path::Path) -> Q
     QueueItem { key, title: title.into(), what: What::File { path: path.to_string_lossy().into_owned() } }
 }
 
-/// `button` as a menu that puts `item` in the queue, or takes it out.
-pub(crate) fn queue_menu(ui: &mut egui::Ui, button: GlassButton, queue: &PlayQueue, item: impl FnOnce() -> QueueItem) -> Option<QueueChange> {
-    let (r, change) = menu_button(ui, button, Default::default(), |ui| {
+/// Queue button with a menu that puts `item` in the queue, or takes it out. `large` beside a banner's Play.
+pub(crate) fn queue_menu(ui: &mut egui::Ui, large: bool, queue: &PlayQueue, item: impl FnOnce() -> QueueItem) -> Option<QueueChange> {
+    let button = Button::secondary(tr("Add to queue")).icon_only(icons::QUEUE);
+    let button = if large { button.large() } else { button };
+    let change = button.menu(ui, Default::default(), |ui| {
         ui.set_width(220.0);
         let item = item();
         if menu_item(ui, icons::SKIP_FORWARD, tr("Play next")).clicked() {
@@ -75,7 +77,6 @@ pub(crate) fn queue_menu(ui: &mut egui::Ui, button: GlassButton, queue: &PlayQue
         }
         (queue.contains(&item.key) && menu_item(ui, icons::X, tr("Remove from queue")).clicked()).then_some(QueueChange::Remove(item.key))
     });
-    r.accessible_name(tr("Add to queue")).on_hover_text(tr("Add to queue"));
     change.and_then(|c| c.inner)
 }
 

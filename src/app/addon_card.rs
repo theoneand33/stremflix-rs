@@ -51,7 +51,7 @@ pub(super) fn remove_button(ui: &mut egui::Ui, url: &str, confirm: &mut Option<S
             Some(false) => *confirm = None,
             None => {}
         }
-    } else if small_button(ui, tr("Uninstall")).clicked() {
+    } else if secondary_button(ui, tr("Uninstall")).clicked() {
         *confirm = Some(url.to_string());
     }
     false

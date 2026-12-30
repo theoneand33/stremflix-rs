@@ -46,7 +46,7 @@ impl App {
         // Where they don't fit in one row (a narrow window, a long translation) the key and its buttons go below the label.
         let narrow = {
             let width = |text: &str, font| ui.painter().layout_no_wrap(text.into(), font, Color32::WHITE).size().x;
-            let buttons: f32 = [tr("Change"), tr("Clear"), tr("Reset")].iter().map(|t| width(t, egui::FontId::new(14.0, bold())) + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x).sum();
+            let buttons: f32 = [tr("Change"), tr("Clear"), tr("Reset")].iter().map(|t| small_button_width(ui, t) + ui.spacing().item_spacing.x).sum();
             let label = width(action.label(), egui::FontId::proportional(15.0)).max(LABEL_WIDTH);
             let key = (width(&shown, egui::FontId::proportional(14.0)) + 20.0).max(KEY_WIDTH);
             // Each spacer is a widget too, with a gap of its own.
@@ -73,7 +73,7 @@ impl App {
                 // It keeps every key, even those that move or drop the focus.
                 ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
                 let pressed = ui.input_mut(|i| take_key(&mut i.events));
-                let cancel = small_button(ui, tr("Cancel")).clicked();
+                let cancel = secondary_button(ui, tr("Cancel")).clicked();
                 match pressed {
                     _ if cancel || !r.has_focus() => self.shortcut_edit = None,
                     Some(Recorded::Cancel) => self.shortcut_edit = None,
@@ -88,14 +88,14 @@ impl App {
             if !narrow {
                 ui.add_space((KEY_WIDTH - r.rect.width()).max(0.0));
             }
-            if small_button(ui, tr("Change")).accessible_name(trf!("Change the key for {action}", action = action.label())).clicked() {
+            if secondary_button(ui, tr("Change")).accessible_name(trf!("Change the key for {action}", action = action.label())).clicked() {
                 self.shortcut_edit = Some(ShortcutEdit::Recording { action, refused: None, focused: false });
             }
-            let clear = ui.add_enabled_ui(chord.is_some(), |ui| small_button(ui, tr("Clear"))).inner;
+            let clear = ui.add_enabled_ui(chord.is_some(), |ui| secondary_button(ui, tr("Clear"))).inner;
             if clear.accessible_name(trf!("Clear the key for {action}", action = action.label())).clicked() {
                 self.set_shortcuts(&[(action, None)]);
             }
-            let reset = ui.add_enabled_ui(self.shortcuts.is_custom(action), |ui| small_button(ui, tr("Reset"))).inner;
+            let reset = ui.add_enabled_ui(self.shortcuts.is_custom(action), |ui| secondary_button(ui, tr("Reset"))).inner;
             if reset.accessible_name(trf!("Reset the key for {action}", action = action.label())).clicked() {
                 match action.default_key() {
                     Some(c) => wanted = Some(c),
@@ -121,7 +121,7 @@ impl App {
                     if primary_button(ui, tr("Use it here")).clicked() {
                         let taken = holders.iter().map(|a| (*a, None));
                         self.set_shortcuts(&taken.chain([(action, Some(chord))]).collect::<Vec<_>>());
-                    } else if small_button(ui, tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    } else if secondary_button(ui, tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.shortcut_edit = None;
                     }
                 });

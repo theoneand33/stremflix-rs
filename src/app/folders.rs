@@ -19,7 +19,7 @@ fn breadcrumbs(ui: &mut egui::Ui, folders: &[List], current: Option<i64>, mut an
     let mut next = current;
     chip_row(ui, |ui| {
         let mut crumb = |ui: &mut egui::Ui, id, name: &str| {
-            let r = pill(ui, name, current == id, egui::Role::Button);
+            let r = chip(ui, name, current == id, egui::Role::Button);
             if current != id {
                 ancestor(&r, id, name);
             }
@@ -102,9 +102,10 @@ impl App {
 
     pub(crate) fn folder_menu(&mut self, ui: &mut egui::Ui, titles: &[SavedTitle], bulk: bool) {
         let label = tr("Add to folder");
-        let button = if bulk { small_pill(ui, label) } else { round_pill(ui, icons::LIST_PLUS) };
+        let button = Button::secondary(label);
+        let button = if bulk { button } else { button.large().icon_only(icons::LIST_PLUS) };
         let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let r = menu_button(ui, button, config, |ui| {
+        let open = button.menu(ui, config, |ui| {
             ui.set_width(320.0);
             ui.spacing_mut().button_padding = vec2(12.0, 6.0);
             let mut change = None;
@@ -136,7 +137,7 @@ impl App {
                         let r = text_field(ui, edit)
                             .accessible_name(tr("New folder name"));
                         let named = !picker.name.trim().is_empty();
-                        small_button_enabled(ui, tr("Create"), named).clicked() || (named && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        Button::secondary(tr("Create")).enabled(named).show(ui).clicked() || (named && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     })
                     .inner
                 })
@@ -155,10 +156,9 @@ impl App {
                 }
             }
         });
-        if r.1.is_none() {
+        if open.is_none() {
             self.folder_picker = FolderPicker::default();
         }
-        r.0.accessible_name(label).on_hover_text(label);
     }
 
     pub(crate) fn change_members(&mut self, id: i64, titles: &[SavedTitle], on: bool) {
@@ -229,8 +229,8 @@ impl App {
             let named = !self.list_name.trim().is_empty();
             let selected = self.lib_select.as_ref().map_or(0, |s| self.saved.iter().filter(|t| s.contains(&t.key)).count());
             let action = if selected > 0 { tr("New folder from selection") } else { tr("New folder") };
-            let create = small_button_enabled(ui, action, named).clicked() || (named && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-            let merge = selected >= 2 && small_button_enabled(ui, tr("Merge into group"), named).clicked();
+            let create = Button::secondary(action).enabled(named).show(ui).clicked() || (named && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let merge = selected >= 2 && Button::secondary(tr("Merge into group")).enabled(named).show(ui).clicked();
             if create || merge {
                 let picked = self.lib_select.as_ref().map(|s| s.titles(&self.saved)).unwrap_or_default();
                 let res = self.db.create_folder(self.lib_list, &self.list_name, &picked, merge);
@@ -240,7 +240,7 @@ impl App {
                 self.lists_changed(res.map(|_| ()));
             }
             if let Some(id) = self.lib_list {
-                if small_button_enabled(ui, tr("Rename"), named).clicked() {
+                if Button::secondary(tr("Rename")).enabled(named).show(ui).clicked() {
                     let res = self.db.rename_list(id, &self.list_name);
                     if res.is_ok() {
                         self.list_name.clear();
@@ -259,7 +259,7 @@ impl App {
                         Some(false) => self.delete_list = None,
                         None => {}
                     }
-                } else if small_button(ui, tr("Delete folder")).clicked() {
+                } else if secondary_button(ui, tr("Delete folder")).clicked() {
                     self.delete_list = Some(id);
                 }
             }

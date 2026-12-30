@@ -63,7 +63,7 @@ impl App {
         if kinds.len() > 1 {
             ui.horizontal_wrapped(|ui| {
                 for k in &kinds {
-                    if pill(ui, kind_label(k), d.kind == *k, egui::Role::RadioButton).clicked() {
+                    if chip(ui, kind_label(k), d.kind == *k, egui::Role::RadioButton).clicked() {
                         d.kind = k.to_string();
                     }
                 }
@@ -82,7 +82,7 @@ impl App {
             filter_strip(ui, "catalogs", |ui| {
                 for (_, _, c) in &in_kind {
                     let name = c.name.as_deref().unwrap_or(&c.id);
-                    if filter_chip(ui, name, c.id == d.cat.1, 38.0).clicked() {
+                    if chip(ui, name, c.id == d.cat.1, egui::Role::RadioButton).clicked() {
                         d.cat.1.clone_from(&c.id);
                     }
                 }
@@ -96,11 +96,11 @@ impl App {
             // Genres are a browsing row. Other filters retain their names and dropdowns.
             if e.name == "genre" {
                 filter_strip(ui, (&d.cat, &e.name), |ui| {
-                    if optional && filter_chip(ui, tr("All"), at.is_none(), 30.0).clicked() {
+                    if optional && chip(ui, tr("All"), at.is_none(), egui::Role::RadioButton).clicked() {
                         pick = Some(None);
                     }
                     for o in &e.options {
-                        if filter_chip(ui, o, at == Some(o), 30.0).clicked() {
+                        if chip(ui, o, at == Some(o), egui::Role::RadioButton).clicked() {
                             pick = Some(Some(o.clone()));
                         }
                     }
@@ -139,7 +139,7 @@ impl App {
                 let picked = filters.iter().map(|(_, value)| value.as_str()).collect::<Vec<_>>().join(", ");
                 muted(ui, trf!("Nothing in this catalog for {filters}.", filters = picked));
                 ui.add_space(8.0);
-                clear = small_button(ui, tr("Clear filters")).clicked();
+                clear = secondary_button(ui, tr("Clear filters")).clicked();
             }
             Some(items) if items.is_empty() => {
                 muted(ui, tr("Nothing in this catalog."));

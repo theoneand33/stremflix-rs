@@ -78,11 +78,11 @@ impl FilePick {
                     out = one.map(Picked::Play);
                 }
             }
-            if ui.add_enabled_ui(!self.picked.is_empty(), |ui| small_button(ui, tr("Download"))).inner.clicked() {
+            if ui.add_enabled_ui(!self.picked.is_empty(), |ui| secondary_button(ui, tr("Download"))).inner.clicked() {
                 out = Some(Picked::Download);
             }
             let all = self.picked.len() == self.files.len();
-            if small_button(ui, if all { tr("Select none") } else { tr("Select all") }).clicked() {
+            if secondary_button(ui, if all { tr("Select none") } else { tr("Select all") }).clicked() {
                 self.picked = if all { BTreeSet::new() } else { self.files.iter().map(|f| f.0).collect() };
             }
         });
