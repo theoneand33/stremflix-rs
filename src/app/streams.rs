@@ -70,6 +70,17 @@ pub(crate) fn binge_source(streams: &[Stream], group: &str) -> Option<String> {
     streams.iter().filter(|s| s.hints.binge_group.as_deref() == Some(group)).find_map(Stream::source)
 }
 
+/// A URL can be shared by several groups with different headers and demuxer hints.
+/// Keep the first match when the saved group is absent or belongs to another source.
+pub(crate) fn playback_stream(streams: &[Stream], source: &str, binge: Option<&str>) -> Option<Stream> {
+    let mut matches = streams.iter().filter(|s| s.source().as_deref() == Some(source));
+    let first = matches.next()?;
+    if binge.is_none() || first.hints.binge_group.as_deref() == binge {
+        return Some(first.clone());
+    }
+    Some(matches.find(|s| s.hints.binge_group.as_deref() == binge).unwrap_or(first).clone())
+}
+
 /// Progress-key prefix of trailers, which are never saved to history; `/` keeps it off any `<kind>:<id>` key.
 pub(crate) const TRAILER: &str = "trailer/";
 

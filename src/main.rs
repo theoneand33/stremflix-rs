@@ -1242,11 +1242,11 @@ impl App {
                 }
                 let mut streams = streams;
                 prefer_quality(&mut streams, &self.quality);
-                let (src, sleep) = match &autoplay {
-                    Autoplay::Off => (None, None),
-                    Autoplay::Only => (only_source(&streams), None),
-                    Autoplay::Top(binge) => (binge.as_ref().and_then(|g| binge_source(&streams, g)).or_else(|| streams.iter().find_map(Stream::source)), None),
-                    Autoplay::Next(binge, sleep) => (next_source(&streams, binge.as_deref()), *sleep),
+                let (src, group, sleep) = match &autoplay {
+                    Autoplay::Off => (None, None, None),
+                    Autoplay::Only => (only_source(&streams), None, None),
+                    Autoplay::Top(binge) => (binge.as_ref().and_then(|g| binge_source(&streams, g)).or_else(|| streams.iter().find_map(Stream::source)), binge.as_deref(), None),
+                    Autoplay::Next(binge, sleep) => (next_source(&streams, binge.as_deref()), binge.as_deref(), *sleep),
                 };
                 self.stream_picker = Default::default();
                 let none = streams.is_empty();
@@ -1267,7 +1267,7 @@ impl App {
                 } else {
                     match (src, self.play_key()) {
                         (Some(source), Some((key, title))) => {
-                            let origin = self.origin(&key, &source);
+                            let origin = self.origin(&key, &source, group);
                             let nav = Some(self.begin_nav());
                             self.start_play(ctx, Request { key, title, source, subs, sleep, origin, nav, attempt: Attempt::default() });
                         }
@@ -4434,14 +4434,45 @@ mod tests {
         let plain = Stream { url: Some("https://x.example/b".into()), ..Default::default() };
         app.episode = Some(v);
         app.selected = Some((m.clone(), vec![hd, plain], vec![]));
-        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/a").unwrap());
+        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/a", None).unwrap());
         assert_eq!(app.saved_binge(&m).as_deref(), Some("hd"));
         app.selected = Some((m.clone(), vec![], vec![]));
-        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/a").unwrap());
+        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/a", None).unwrap());
         assert_eq!(app.saved_binge(&m).as_deref(), Some("hd"), "resume has no stream list");
         app.selected.as_mut().unwrap().1 = vec![Stream { url: Some("https://x.example/b".into()), ..Default::default() }];
-        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/b").unwrap());
+        app.remember_episode_stream(&app.origin("series:s:1:1", "https://x.example/b", None).unwrap());
         assert_eq!(app.saved_binge(&m), None, "a known stream without a group clears it");
+    }
+
+    #[test]
+    fn autoplay_keeps_the_group_hints_when_streams_share_a_url() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let meta = MetaPreview { id: "a".into(), kind: "movie".into(), name: "a".into(), ..Default::default() };
+        let first = Stream { url: Some("https://x.example/a".into()), ..Default::default() };
+        let mut hd = first.clone();
+        hd.hints.binge_group = Some("hd".into());
+        hd.hints.request_headers = vec![("Referer".into(), "https://hd.example/".into())];
+        hd.hints.demuxer = Some("hls");
+        let streams = vec![first.clone(), hd.clone()];
+        for mode in [Autoplay::Top(Some("hd".into())), Autoplay::Next(Some("hd".into()), None)] {
+            let nav = app.nav;
+            app.handle(&ctx, Msg::Streams(meta.clone(), None, streams.clone(), vec![], mode, nav));
+            let request = asked(&mut app).unwrap();
+            assert_eq!(request.origin.unwrap().stream.as_ref(), Some(&hd));
+        }
+        let origin = Origin { meta, ..Default::default() };
+        let key = origin.key().0;
+        app.handover = Some(Handover { key: key.clone(), on_page: false, sleep: None, lookup: None });
+        app.play_next_from(&ctx, origin.clone(), streams.clone(), vec![], Some("hd".into()), None);
+        assert_eq!(asked(&mut app).unwrap().origin.unwrap().stream.as_ref(), Some(&hd));
+        for (group, expected) in [("hd", &hd), ("missing", &first)] {
+            settings::BINGE_GROUP.set_at(&app.db, &key, &Some(group.into())).unwrap();
+            app.play_queued_from(&ctx, QueuedStreams {
+                origin: origin.clone(), meta: None, streams: streams.clone(), subs: vec![], saved: first.source(), sleep: None, nav: None,
+            });
+            assert_eq!(asked(&mut app).unwrap().origin.unwrap().stream.as_ref(), Some(expected));
+        }
     }
 
     #[test]

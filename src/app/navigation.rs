@@ -103,7 +103,7 @@ impl App {
 
     /// Resolve `source` (http URL, magnet, or local path) and start playback.
     pub(crate) fn play(&mut self, ctx: &egui::Context, key: String, title: String, source: String, subs: Subs) {
-        let origin = self.origin(&key, &source);
+        let origin = self.origin(&key, &source, None);
         let nav = Some(self.begin_nav());
         self.start_play(ctx, Request { key, title, source, subs, sleep: None, origin, nav, attempt: Attempt::default() });
     }
@@ -172,14 +172,14 @@ impl App {
     }
 
     /// The open title, when `key` is played from its page as `source`; `None` for anything else (a file, a trailer).
-    pub(crate) fn origin(&self, key: &str, source: &str) -> Option<Origin> {
+    pub(crate) fn origin(&self, key: &str, source: &str, binge: Option<&str>) -> Option<Origin> {
         let (m, streams, subs) = self.selected.as_ref().filter(|_| self.play_key().is_some_and(|(k, _)| k == key))?;
         Some(Origin {
             meta: m.clone(),
             background: m.background.clone().or_else(|| self.selected_details()?.background.clone()),
             episodes: self.episodes.clone(),
             episode: self.episode.clone(),
-            stream: streams.iter().find(|s| s.source().as_deref() == Some(source)).cloned(),
+            stream: playback_stream(streams, source, binge),
             found: (!streams.is_empty()).then(|| Arc::new((streams.clone(), subs.clone()))),
         })
     }
@@ -517,7 +517,7 @@ impl App {
         {
             let sleep = if let Autoplay::Next(_, sleep) = autoplay { sleep } else { None };
             (self.selected, self.episode) = (Some((meta, vec![], vec![])), episode);
-            let origin = self.origin(&key, &source);
+            let origin = self.origin(&key, &source, None);
             let nav = Some(self.begin_nav());
             return self.start_play(ctx, Request { key, title, source, subs: vec![], sleep, origin, nav, attempt: Attempt::default() });
         }

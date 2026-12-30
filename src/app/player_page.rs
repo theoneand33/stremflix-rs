@@ -376,7 +376,7 @@ impl App {
         }
         prefer_quality(&mut streams, &self.quality);
         if let Some(source) = next_source(&streams, binge.as_deref()) {
-            o.stream = streams.iter().find(|s| s.source().as_ref() == Some(&source)).cloned();
+            o.stream = playback_stream(&streams, &source, binge.as_deref());
             o.found = Some(Arc::new((streams, subs.clone())));
             return self.start_play(ctx, Request { key, title, source, subs, sleep, origin: Some(o), nav: None, attempt: Attempt::default() });
         }
