@@ -81,7 +81,9 @@ impl ImageCache {
                 Some((m.modified().ok()?, m.len(), e.path()))
             })
             .collect();
-        files.sort_unstable();
+        // A clock rollback makes future entries stale too. Evict them before any usable image.
+        let now = SystemTime::now();
+        files.sort_unstable_by_key(|(modified, _, _)| (*modified <= now, *modified));
         let mut total: u64 = files.iter().map(|f| f.1).sum();
         for (_, len, path) in files {
             if total <= self.max && fresh(&path) {
@@ -151,6 +153,17 @@ mod tests {
         assert_eq!(["u1", "u2", "u3", "u4"].map(|u| c.path(u).exists()), [false, true, true, true]);
         ImageCache { max: 200, ..c.clone() }.prune();
         assert_eq!(["u2", "u3", "u4"].map(|u| c.path(u).exists()), [false, true, true]);
+    }
+
+    #[test]
+    fn prune_discards_future_images_before_fresh_ones() {
+        let (_dir, c) = cache(1000);
+        c.put("now", b"one");
+        c.put("later", b"two");
+        std::fs::File::options().write(true).open(c.path("later")).unwrap().set_modified(SystemTime::now() + MAX_AGE).unwrap();
+        ImageCache { max: 10, ..c.clone() }.prune();
+        assert_eq!(c.get("now").as_deref(), Some(&b"one"[..]));
+        assert!(!c.path("later").exists());
     }
 
     #[test]
