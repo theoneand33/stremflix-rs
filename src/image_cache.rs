@@ -68,9 +68,10 @@ impl ImageCache {
             }
             std::fs::rename(&tmp, &path)
         };
+        let bytes = (url.len() + 1 + body.len()) as u64; // URL, newline and image
         if write().is_err() {
             let _ = std::fs::remove_file(&tmp);
-        } else if self.written.fetch_add(body.len() as u64, Ordering::Relaxed) + body.len() as u64 > self.max / 8 {
+        } else if self.written.fetch_add(bytes, Ordering::Relaxed) + bytes > self.max / 8 {
             self.prune();
         }
     }
@@ -173,11 +174,14 @@ mod tests {
 
     #[test]
     fn storing_keeps_the_folder_near_its_limit() {
-        let (_d, c) = cache(1000);
-        for i in 0..50 {
-            c.put(&format!("u{i:02}"), &[0; 96]); // 100 bytes with the URL line
+        for url_len in [3, 98] {
+            let (_d, c) = cache(1000);
+            for i in 0..50 {
+                let url = format!("{i:0url_len$}");
+                c.put(&url, &vec![0; 99 - url_len]); // 100 bytes with the URL line
+            }
+            let left = std::fs::read_dir(&c.dir).unwrap().count();
+            assert!((8..=12).contains(&left), "{left} of 50 files left with {url_len}-byte URLs");
         }
-        let left = std::fs::read_dir(&c.dir).unwrap().count();
-        assert!((8..=12).contains(&left), "{left} of 50 files left");
     }
 }
