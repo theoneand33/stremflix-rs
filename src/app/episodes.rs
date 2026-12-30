@@ -27,15 +27,26 @@ pub(crate) fn prune_unsaved(seen: &mut Vec<String>, saved: &[&str]) {
 /// with no entry yet (first run, or newly saved) is only recorded, so its backlog stays silent.
 pub(crate) fn fresh_episodes(seen: &mut Vec<String>, series: &str, eps: &[&str]) -> Vec<String> {
     let marker = format!("{series}:");
-    let known = seen.contains(&marker);
+    // Scan the profile's history once, regardless of how many episodes arrived.
+    let mut unseen: std::collections::HashSet<_> = eps.iter().copied().collect();
+    let mut known = false;
+    let mut count = 0usize;
+    for ep in seen.iter().filter_map(|k| k.strip_prefix(&marker)) {
+        if ep.is_empty() {
+            known = true;
+        } else {
+            count += 1;
+            unseen.remove(ep);
+        }
+    }
     if !known {
         seen.push(marker.clone());
     }
     let mut fresh = Vec::new();
     for ep in eps {
-        let k = format!("{series}:{ep}");
-        if !seen.contains(&k) {
-            seen.push(k);
+        if !ep.is_empty() && unseen.remove(*ep) {
+            seen.push(format!("{series}:{ep}"));
+            count += 1;
             if known {
                 fresh.push(ep.to_string());
             }
@@ -43,7 +54,7 @@ pub(crate) fn fresh_episodes(seen: &mut Vec<String>, series: &str, eps: &[&str])
     }
     // Cap only this series' episode keys (never its marker, never other series), but always
     // keep the whole current window so an episode still listed can't be dropped and re-notified.
-    let mut excess = seen.iter().filter(|k| k.starts_with(&marker) && **k != marker).count().saturating_sub(NOTIFIED_PER_SERIES.max(eps.len()));
+    let mut excess = count.saturating_sub(NOTIFIED_PER_SERIES.max(eps.len()));
     if excess > 0 {
         let current: std::collections::HashSet<_> = eps.iter().copied().collect();
         seen.retain(|k| {
@@ -186,6 +197,15 @@ mod tests {
         assert!(fresh_episodes(&mut seen, "tt1", &["tt1:1:3"]).is_empty());
         // Another series is seeded on its own.
         assert!(fresh_episodes(&mut seen, "tt2", &["tt2:1:1"]).is_empty());
+    }
+
+    #[test]
+    fn repeated_episode_ids_notify_once_in_addon_order() {
+        let mut seen = vec!["tt1:".into(), "tt1:old".into(), "tt2:second".into()];
+        let batch = ["second", "old", "first", "second", "first"];
+        assert_eq!(fresh_episodes(&mut seen, "tt1", &batch), ["second", "first"]);
+        assert_eq!(seen, ["tt1:", "tt1:old", "tt2:second", "tt1:second", "tt1:first"]);
+        assert!(fresh_episodes(&mut seen, "tt1", &batch).is_empty());
     }
 
     #[test]
