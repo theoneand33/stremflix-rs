@@ -565,8 +565,8 @@ struct App {
     import_path: String,
     /// An import from Stremio is running.
     importing: bool,
-    /// URLs of addons being installed.
-    adding: std::collections::HashSet<String>,
+    /// Pending installs and their optional pointer-triggered Store feedback.
+    adding: HashMap<String, Option<app::motion::Transition>>,
     /// Stremio account sign-in form, and the signed-in email (set while a `stremio_auth` key is stored).
     login: (String, String),
     account: Option<String>,
@@ -1132,10 +1132,12 @@ impl App {
                 report(&mut self.error, tr("this profile is child-safe: unlock it in Settings to add addons"));
             }
             Msg::Installed(url, m, replaces) => {
-                self.adding.remove(&url);
+                let feedback = self.adding.remove(&url).flatten();
                 let saved = self.db.add_addon(&url, &m);
                 if let Err(e) = &saved {
                     report(&mut self.error, format!("saving addon: {e:#}"));
+                } else if let Some(feedback) = feedback {
+                    feedback.start(ctx);
                 }
                 // Keep the addon's priority: an update stays in place, a reconfigured one takes the old URL's place, a new one goes last.
                 let is_slot = |u: &String| *u == url || replaces.as_ref() == Some(u);
@@ -2564,7 +2566,7 @@ mod tests {
     }
 
     /// Click the control labelled `label` on `page`; the controls after it.
-    fn click_on(app: &mut App, ctx: &egui::Context, page: fn(&mut App, &mut egui::Ui), label: &str) -> HashMap<String, egui::Pos2> {
+    pub(crate) fn click_on(app: &mut App, ctx: &egui::Context, page: fn(&mut App, &mut egui::Ui), label: &str) -> HashMap<String, egui::Pos2> {
         let seen = page_frame(ctx, vec![], |ui| page(app, ui));
         let at = *seen.get(label).unwrap_or_else(|| panic!("no {label:?} in {seen:?}"));
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
@@ -3297,6 +3299,38 @@ mod tests {
         turn(&mut app, "Scroll forward");
         let end = turn(&mut app, "Scroll forward");
         assert!(end.contains_key("T11") && !end.contains_key("Scroll forward"), "nothing after the last card");
+    }
+
+    #[test]
+    fn addon_details_reveal_their_measured_height_only_with_motion_enabled() {
+        let (_dir, mut app) = test_app();
+        add_dead_addon(&mut app, false);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let height = |app: &mut App| {
+            let mut h = 0.0;
+            page_frame(&ctx, vec![], |ui| {
+                app.ui_addons(ui);
+                h = ui.min_rect().height();
+            });
+            h
+        };
+        let closed = height(&mut app);
+        click_on(&mut app, &ctx, App::ui_addons, "Details");
+        let opening = height(&mut app);
+        for _ in 0..13 {
+            height(&mut app);
+        }
+        let open = height(&mut app);
+        assert!(closed < opening && opening < open);
+        click_on(&mut app, &ctx, App::ui_addons, "Hide details");
+        let closing = height(&mut app);
+        assert!(closed < closing && closing < open);
+        app.reduce_motion = true;
+        click_on(&mut app, &ctx, App::ui_addons, "Details");
+        assert_eq!(height(&mut app), open);
+        click_on(&mut app, &ctx, App::ui_addons, "Hide details");
+        assert_eq!(height(&mut app), closed);
     }
 
     #[test]

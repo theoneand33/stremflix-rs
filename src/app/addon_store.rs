@@ -1,5 +1,6 @@
 //! One directory view over every installed provider's addon catalogs.
 use crate::*;
+use super::motion::Transition;
 use super::addon_card::{addon_frame, addon_heading, host, remove_button};
 use std::collections::HashSet;
 
@@ -163,6 +164,7 @@ impl App {
             ui.columns(cols, |columns| {
                 for (ui, entry) in columns.iter_mut().zip(row) {
                     let url = &entry.transport_url;
+                    let installed_caption = Transition::single(egui::Id::unique(("installed caption", url)));
                     let m = &entry.manifest;
                     ui.push_id(url, |ui| addon_frame(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -184,13 +186,20 @@ impl App {
                                     remove = Some((*original).clone());
                                 }
                                 if confirm.as_ref() != Some(*original) && ui.available_width() > 100.0 {
-                                    caption(ui, tr("Installed"));
+                                    let opacity = installed_caption.progress(&ctx, if self.reduce_motion { 0.08 } else { 0.15 }).unwrap_or(1.0);
+                                    ui.scope(|ui| {
+                                        ui.set_opacity(opacity);
+                                        caption(ui, tr("Installed"));
+                                    });
                                 }
                             } else {
-                                if self.adding.contains(url) {
+                                if self.adding.contains_key(url) {
                                     Button::secondary(tr("Installing…")).enabled(false).show(ui);
-                                } else if primary_button(ui, tr("Install")).on_hover_text(host(url)).clicked() {
-                                    install = Some(url.clone());
+                                } else {
+                                    let r = primary_button(ui, tr("Install")).on_hover_text(host(url));
+                                    if r.clicked() {
+                                        install = Some((url.clone(), r.clicked_by(egui::PointerButton::Primary).then_some(installed_caption)));
+                                    }
                                 }
                                 if let Some((_, label)) = CATEGORIES.iter().skip(1).find(|(key, _)| provides(m, key)) {
                                     caption(ui, tr(label));
@@ -208,8 +217,8 @@ impl App {
         for key in want {
             self.fetch_poster(&ctx, key);
         }
-        if let Some(url) = install {
-            self.install_addon(&ctx, url);
+        if let Some((url, feedback)) = install {
+            self.install_addon(&ctx, url, feedback);
         }
         if let Some(url) = remove {
             self.remove_addon(&ctx, &url);
@@ -293,6 +302,24 @@ mod tests {
         store.query.clear();
         store.extra_pages += 1;
         assert_eq!(store.matches().len(), PAGE_SIZE + 10);
+    }
+
+    #[test]
+    fn only_a_successful_install_starts_its_pending_caption() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().into(), vec![]).unwrap();
+        let ctx = egui::Context::default();
+        let (url, manifest) = provider();
+        let feedback = Transition::single(egui::Id::unique("pending caption"));
+        app.adding.insert(url.clone(), Some(feedback));
+        app.handle(&ctx, Msg::InstallFailed(url.clone(), "offline".into()));
+        assert_eq!(feedback.progress(&ctx, 0.15), None);
+        app.adding.insert(url.clone(), None);
+        app.handle(&ctx, Msg::Installed(url.clone(), manifest.clone(), None));
+        assert_eq!(feedback.progress(&ctx, 0.15), None);
+        app.adding.insert(url.clone(), Some(feedback));
+        app.handle(&ctx, Msg::Installed(url, manifest, None));
+        assert_eq!(feedback.progress(&ctx, 0.15), Some(0.0));
     }
 
     #[test]

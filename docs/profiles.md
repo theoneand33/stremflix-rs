@@ -4,7 +4,7 @@
 
 ## Settings and recovery
 
-Choose a section in the Settings sidebar. In narrow windows, the sections appear across the top. Appearance includes theme previews, accent colors, and UI scale. Enable Reduce motion for shorter fades without sliding or scaling when artwork loads, notifications close, or you save a title. If the controls would no longer fit, the app temporarily reduces the scale until you enlarge the window. Subtitles has its own section for styling and defaults.
+Choose a section in the Settings sidebar. In narrow windows, the sections appear across the top. Appearance includes theme previews, accent colors, and UI scale. Enable Reduce motion for shorter fades without sliding or scaling when artwork loads, notifications close, you save or select a title, you add a queue item, or an addon installs. Addon details then expand and collapse immediately. If the controls would no longer fit, the app temporarily reduces the scale until you enlarge the window. Subtitles has its own section for styling and defaults.
 
 ## Household profiles
 
