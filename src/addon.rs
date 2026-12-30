@@ -1208,9 +1208,34 @@ impl Default for AddonClient {
 
 /// Inclusive start, inclusive end and complete file size from a byte Content-Range.
 pub(crate) fn byte_range(header: &str) -> Option<(u64, u64, u64)> {
-    let (range, total) = header.strip_prefix("bytes ")?.split_once('/')?;
+    let (unit, value) = header.split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, total) = value.split_once('/')?;
     let (start, end) = range.split_once('-')?;
     Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+}
+
+/// Read a whole resource, including servers that return 206 even without a Range request.
+pub(crate) async fn complete_body(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    ensure!(resp.status().is_success(), "HTTP {}", resp.status());
+    let expected = if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        let range = resp.headers().get("content-range").and_then(|v| byte_range(v.to_str().ok()?));
+        let Some((0, last, total)) = range else { bail!("incomplete response") };
+        ensure!(total > 0 && last == total - 1, "incomplete response");
+        Some(total)
+    } else {
+        resp.content_length()
+    };
+    ensure!(expected.unwrap_or(0) <= limit as u64, "response too large");
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        ensure!(chunk.len() <= limit - body.len(), "response too large");
+        body.extend_from_slice(&chunk);
+    }
+    ensure!(expected.is_none_or(|n| n == body.len() as u64), "incomplete response");
+    Ok(body)
 }
 
 impl AddonClient {
@@ -1232,15 +1257,8 @@ impl AddonClient {
     pub async fn get(&self, url: Url) -> Result<Vec<u8>> {
         // Per request, not on the shared client, so a changed User-Agent applies without a restart.
         // GitHub's API rejects requests without one.
-        let mut resp = self.http()?.get(url.clone()).header(reqwest::header::USER_AGENT, user_agent()).send().await.with_context(|| format!("GET {url}"))?;
-        ensure!(resp.status().is_success(), "HTTP {}", resp.status());
-        ensure!(resp.content_length().unwrap_or(0) <= MAX_BODY as u64, "response too large");
-        let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await? {
-            body.extend_from_slice(&chunk);
-            ensure!(body.len() <= MAX_BODY, "response too large");
-        }
-        Ok(body)
+        let resp = self.http()?.get(url.clone()).header(reqwest::header::USER_AGENT, user_agent()).send().await.with_context(|| format!("GET {url}"))?;
+        complete_body(resp, MAX_BODY).await
     }
 
     /// POST `body` as JSON to `url`; the status and the body, whatever the status, capped at `max_body` bytes.
