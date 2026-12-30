@@ -2178,6 +2178,8 @@ fn main() -> eframe::Result {
         install_fonts(&cc.egui_ctx);
         // The fitted scale can differ from the preference changed by the zoom keys.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        #[cfg(windows)]
+        app::pointer_input::use_system_double_click_time(&cc.egui_ctx);
         app.gl_proc = cc.get_proc_address.clone();
         app.gl = cc.gl.clone();
         app.media = media_controls(cc, desktop.clone());

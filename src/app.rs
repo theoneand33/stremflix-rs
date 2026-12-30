@@ -26,6 +26,7 @@ pub(crate) mod playback;
 pub(crate) mod series_playback;
 pub(crate) mod player_page;
 pub(crate) mod player_window;
+pub(crate) mod pointer_input;
 pub(crate) mod posters;
 pub(crate) mod profiles;
 pub(crate) mod queue_page;
