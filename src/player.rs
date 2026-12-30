@@ -744,20 +744,28 @@ pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
         if !kind.is_file() && !(kind.is_symlink() && path.is_file()) {
             return None;
         }
-        // Saving another copy appends a number to the language tag.
-        let tag = tag.strip_suffix(')').and_then(|s| s.rsplit_once(" ("))
-            .filter(|(_, n)| n.parse::<u16>().is_ok_and(|n| (2..1000).contains(&n)))
-            .map_or(tag, |(lang, _)| lang);
+        // Group copies under the original path, with the highest number first for pick_sub ties.
+        let path = path.to_string_lossy().into_owned();
+        let (tag, copy) = tag.strip_suffix(')').and_then(|s| s.rsplit_once(" ("))
+            .and_then(|(lang, n)| Some((lang, n.parse::<u16>().ok()?)))
+            .filter(|(_, n)| (2..1000).contains(n))
+            .unwrap_or((tag, 1));
+        let original = if copy > 1 {
+            let (base, ext) = path.rsplit_once('.')?;
+            format!("{}.{ext}", base.rsplit_once(" (")?.0)
+        } else {
+            path.clone()
+        };
         // Keep descriptive suffixes such as "en-forced" out of mpv's language field.
         let lang = match tag.split_once(['-', '_']) {
             Some((code, region)) if language_code(code) && region_code(region) => format!("{code}-{region}"),
             _ if language_code(tag) => tag.to_owned(),
             _ => String::new(),
         };
-        Some((path.to_string_lossy().into_owned(), lang))
+        Some((original, std::cmp::Reverse(copy), path, lang))
     }).collect();
     out.sort();
-    out
+    out.into_iter().map(|(_, _, path, lang)| (path, lang)).collect()
 }
 
 /// Request headers, proxy and demuxer options for opening `source`.
@@ -1526,6 +1534,19 @@ mod tests {
         assert!(sidecar_subs(&video).is_empty());
         std::fs::write(dir.path().join("translation.srt"), "").unwrap();
         assert_eq!(sidecar_subs(&video), [(link.to_string_lossy().into_owned(), "en".into())]);
+    }
+
+    #[test]
+    fn sidecar_language_ties_prefer_the_highest_copy_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("Movie.mkv");
+        std::fs::write(&video, "").unwrap();
+        for suffix in ["", " (2)", " (3)", " (10)", " (12)"] {
+            let file = dir.path().join(format!("Movie.en{suffix}.srt"));
+            std::fs::write(&file, "").unwrap();
+            let tracks = sidecar_subs(&video);
+            assert_eq!(Path::new(&tracks[pick_sub(&tracks, "en").unwrap()].0), file);
+        }
     }
 
     #[test]
