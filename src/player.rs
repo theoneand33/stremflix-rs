@@ -744,6 +744,10 @@ pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
         if !kind.is_file() && !(kind.is_symlink() && path.is_file()) {
             return None;
         }
+        // Saving another copy appends a number to the language tag.
+        let tag = tag.strip_suffix(')').and_then(|s| s.rsplit_once(" ("))
+            .filter(|(_, n)| n.parse::<u16>().is_ok_and(|n| (2..1000).contains(&n)))
+            .map_or(tag, |(lang, _)| lang);
         // Keep descriptive suffixes such as "en-forced" out of mpv's language field.
         let lang = match tag.split_once(['-', '_']) {
             Some((code, region)) if language_code(code) && region_code(region) => format!("{code}-{region}"),

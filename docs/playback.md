@@ -71,6 +71,8 @@ When a file has chapters, the previous and next chapter buttons are beside Next 
 
 ## Subtitles
 
+When you save a subtitle for a local video, the player puts it beside the video and loads it the next time you open it. Repeated saves get numbered copies such as `Movie.en (2).srt`. If the filename is too long, the player saves by title instead and you may need to load the subtitle manually. Subtitles for online streams go to the downloads folder.
+
 For local videos, put subtitle files in the same folder as the video. For example, `Movie.mkv` picks up `Movie.srt`, `Movie.en.ass` and `Movie.pt-BR.vtt`. A language preference of `pt` matches both `pt-BR` and `pt_BR`.
 
 For add-on and local subtitle files, `pt-BR` prefers Brazilian Portuguese, including OpenSubtitles’ `pob` tag. If that variant is missing, the player tries other Portuguese tracks before moving to the next language in your list. Equivalent codes such as `pt` and `por` or `en` and `eng` match, with the requested code winning ties.

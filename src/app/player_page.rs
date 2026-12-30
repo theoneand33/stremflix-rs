@@ -1391,12 +1391,11 @@ impl App {
         if let Some((save, f)) = sub_act {
             if save {
                 // Beside a local or downloaded video, else in the downloads folder.
-                let src = std::path::Path::new(&source);
-                let dir = src.is_file().then(|| src.parent().map(PathBuf::from)).flatten().unwrap_or_else(|| self.queue.dir().to_path_buf());
+                let dir = self.queue.dir().to_path_buf();
                 let client = self.client.clone();
                 p.search.status = tr("Saving…").into();
                 self.spawn(&ctx, async move {
-                    let res = async { download::save_subtitle(&dir, &title, &f.lang, &client.subtitle_file(&f.url).await?).await }.await;
+                    let res = async { download::save_for_video(std::path::Path::new(&source), &dir, &title, &f.lang, &client.subtitle_file(&f.url).await?).await }.await;
                     Ok(Msg::SubSaved(res.map_err(|e| format!("{e:#}"))))
                 });
             } else if let Err(e) = p.add_sub(&f.url, &f.lang) {
