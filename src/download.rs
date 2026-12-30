@@ -478,13 +478,19 @@ fn clear_partial(dir: &Path, keep: &[PathBuf]) {
 /// Stored in place of an ETag for sources that cannot change under us (a torrent stream is fixed by its info hash).
 const IMMUTABLE: &str = "immutable";
 
+fn byte_range(header: &str) -> Option<(u64, u64, u64)> {
+    let (range, total) = header.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+}
+
 /// Byte offset to continue from after asking for `bytes=have-`: `have` only if the server answered 206
-/// with a `Content-Range` that starts there and whose total is `total`, else 0 (start over).
+/// with a `Content-Range` that covers the rest of the expected file, else 0 (start over).
 pub fn resume_start(have: u64, status: u16, content_range: Option<&str>, total: u64) -> u64 {
-    let range = content_range.and_then(|c| c.strip_prefix("bytes ")?.split_once('/'));
-    let start = range.and_then(|(r, _)| r.split('-').next()?.parse::<u64>().ok());
-    let all = range.and_then(|(_, t)| t.parse::<u64>().ok());
-    if status == 206 && start == Some(have) && all == Some(total) { have } else { 0 }
+    match content_range.and_then(byte_range) {
+        Some((start, end, all)) if status == 206 && start == have && all == total && start < total && end == total - 1 => have,
+        _ => 0,
+    }
 }
 
 /// Download `url` (with the addon's request `headers`) into `part(dest)`, then move it to `dest`.
@@ -520,10 +526,21 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
         let resp = resp.error_for_status()?;
         let cr = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
         let start = if have > 0 { resume_start(have, resp.status().as_u16(), cr, prev.1) } else { 0 };
-        // A 206 that doesn't continue our `.part` (the file changed): ask again for the whole file.
-        if have > 0 && start == 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        // Some servers ignore If-Range even when a different file has the same size.
+        // A 206 may omit the validator, so compare only when the server repeats it.
+        // Some servers send unquoted ETags. Only a date belongs to Last-Modified.
+        let field = if jiff::fmt::rfc2822::parse(prev.0).is_ok() { reqwest::header::LAST_MODIFIED } else { reqwest::header::ETAG };
+        let changed = prev.0 != IMMUTABLE && resp.headers().get(field).is_some_and(|v| v != prev.0);
+        // A server may cap open-ended ranges. Try the whole file once before giving up.
+        if have > 0 && (start == 0 || changed) && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
             have = 0;
             continue;
+        }
+        // Content-Length on a 206 counts only this response. A shorter range would
+        // otherwise be marked finished and replace a good partial download.
+        if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            let (first, last, total) = cr.and_then(byte_range).context("invalid download range")?;
+            ensure!(first == start && start < total && last == total - 1 && resp.content_length() == Some(total - start), "the server sent only part of the video");
         }
         break (resp, start);
     };
@@ -791,6 +808,7 @@ mod tests {
     #[test]
     fn resume_needs_a_matching_206() {
         assert_eq!(resume_start(5, 206, Some("bytes 5-9/10"), 10), 5);
+        assert_eq!(resume_start(5, 206, Some("bytes 5-7/10"), 10), 0, "capped range");
         assert_eq!(resume_start(5, 200, None, 10), 0, "range ignored");
         assert_eq!(resume_start(5, 206, Some("bytes 0-9/10"), 10), 0, "wrong offset");
         assert_eq!(resume_start(5, 206, Some("bytes 5-12/13"), 10), 0, "file size changed");
@@ -851,6 +869,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_partial_response_cannot_finish_an_incomplete_file() {
+        for (prefix, response) in [
+            ("", &b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/5\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhe"[..]),
+            ("he", &b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 2\r\nConnection: close\r\n\r\nll"[..]),
+        ] {
+            let (addr, server) = serve(vec![response]);
+            let dir = tempfile::tempdir().unwrap();
+            let dest = reserve(dir.path(), "a.mp4").unwrap();
+            std::fs::write(part(&dest), prefix).unwrap();
+            let (_tx, mut rx) = tokio::sync::oneshot::channel();
+            let result = fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("v1", 5), &mut rx, |_, _, _| {}).await;
+            server.join().unwrap();
+            assert!(result.is_err() && !dest.exists(), "{prefix:?}");
+            assert_eq!(std::fs::read(part(&dest)).unwrap(), prefix.as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_capped_range_falls_back_to_a_whole_file_request() {
+        let (addr, server) = serve(vec![
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-3/5\r\nContent-Length: 2\r\nConnection: close\r\n\r\nll",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = reserve(dir.path(), "a.mp4").unwrap();
+        std::fs::write(part(&dest), b"he").unwrap();
+        let (_tx, mut rx) = tokio::sync::oneshot::channel();
+        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("v1", 5), &mut rx, |_, _, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"hello");
+        let reqs = server.join().unwrap();
+        assert!(reqs[0].contains("range: bytes=2-") && !reqs[1].contains("range:"));
+    }
+
+    #[tokio::test]
+    async fn resume_compares_each_validator_with_its_own_header() {
+        for validator in ["abc123", "Wed, 21 Oct 2015 07:28:00 GMT"] {
+            let (addr, server) = serve(vec![b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\nETag: abc123\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nConnection: close\r\n\r\nllo"]);
+            let dir = tempfile::tempdir().unwrap();
+            let dest = reserve(dir.path(), "a.mp4").unwrap();
+            std::fs::write(part(&dest), b"he").unwrap();
+            let (_tx, mut rx) = tokio::sync::oneshot::channel();
+            fetch(&format!("http://{addr}/a.mp4"), &[], &dest, (validator, 5), &mut rx, |_, _, _| {}).await.unwrap();
+            server.join().unwrap();
+            assert_eq!(std::fs::read(dest).unwrap(), b"hello");
+        }
+    }
+
+    #[tokio::test]
     async fn fetch_resumes_with_a_range() {
         let (addr, server) = serve(vec![b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\nConnection: close\r\n\r\nllo"]);
         let dir = tempfile::tempdir().unwrap();
@@ -861,6 +927,17 @@ mod tests {
         let req = &server.join().unwrap()[0];
         assert!(req.contains("range: bytes=2-") && req.contains("if-range: \"v1\""), "{req}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_range_covering_the_whole_file_is_usable() {
+        let (addr, server) = serve(vec![b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"]);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = reserve(dir.path(), "a.mp4").unwrap();
+        let (_tx, mut rx) = tokio::sync::oneshot::channel();
+        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("", 0), &mut rx, |_, _, _| {}).await.unwrap();
+        server.join().unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"hello");
     }
 
     #[tokio::test]
@@ -880,6 +957,21 @@ mod tests {
         assert!(reqs[0].contains("range: bytes=2-") && !reqs[1].contains("range:"), "{reqs:?}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"world-new");
         assert_eq!(*seen.borrow(), "\"v2\"");
+    }
+
+    #[tokio::test]
+    async fn fetch_restarts_when_a_same_size_file_changed() {
+        let (addr, server) = serve(vec![
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\nETag: \"v2\"\r\nConnection: close\r\n\r\nrld",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nETag: \"v2\"\r\nConnection: close\r\n\r\nworld",
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = reserve(dir.path(), "a.mp4").unwrap();
+        std::fs::write(part(&dest), b"he").unwrap();
+        let (_tx, mut rx) = tokio::sync::oneshot::channel();
+        fetch(&format!("http://{addr}/a.mp4"), &[], &dest, ("\"v1\"", 5), &mut rx, |_, _, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"world");
+        assert!(!server.join().unwrap()[1].contains("range:"));
     }
 
     #[tokio::test]
