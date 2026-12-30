@@ -165,10 +165,12 @@ impl App {
     fn fill_queue(&mut self, ctx: &egui::Context, series: &str) {
         let Some((kind, _)) = key::split(series) else { return };
         let want = self.wanted_episodes(series);
-        // Only episodes the list has: one from another addon may use other ids.
-        let gone: Vec<Video> = self.auto.episodes.get(series).into_iter().flatten().filter(|v| !want.contains(v)).cloned().collect();
-        // One that ran out of disk space stays: it holds the others back until the user acts.
-        self.drop_auto_jobs(ctx, |j| j.state != State::DiskFull && series_key(&j.d) == series && gone.iter().any(|v| v.id == j.d.video_id));
+        self.drop_auto_jobs(ctx, series, |j, videos| {
+            // A full disk holds the queue until the user acts. Unknown IDs may belong to another addon.
+            j.state != State::DiskFull
+                && !want.iter().any(|v| v.id == j.d.video_id)
+                && videos.iter().any(|v| v.id == j.d.video_id)
+        });
         for v in want {
             let episode = key::item(kind, &v.id);
             let ask = self.ask(series, kind, &v.id);
@@ -261,7 +263,7 @@ impl App {
             self.auto_episodes(meta, &self.episodes.clone());
         } else {
             self.auto.episodes.remove(&series);
-            self.drop_auto_jobs(ctx, |j| series_key(&j.d) == series);
+            self.drop_auto_jobs(ctx, &series, |_, _| true);
         }
     }
 
@@ -293,9 +295,11 @@ impl App {
         }
     }
 
-    /// Drop the unfinished automatic downloads that `which` picks.
-    fn drop_auto_jobs(&mut self, ctx: &egui::Context, which: impl Fn(&download::Job) -> bool) {
-        while let Some(i) = self.queue.jobs().iter().position(|j| j.is_auto() && which(j)) {
+    /// Drop unfinished automatic downloads selected against the series' current episode list.
+    fn drop_auto_jobs(&mut self, ctx: &egui::Context, series: &str, which: impl Fn(&download::Job, &[Video]) -> bool) {
+        while let Some(i) = self.queue.jobs().iter().position(|j| {
+            j.is_auto() && series_key(&j.d) == series && which(j, self.auto.episodes.get(series).map_or(&[], Vec::as_slice))
+        }) {
             // Looked up again if it is wanted once more.
             self.auto.asked.remove(&self.queue.jobs()[i].d.key());
             let step = self.queue.remove(&self.db, i);
@@ -590,6 +594,21 @@ mod tests {
         app.set_watched(&ep("2:1"), true);
         settle(&mut app, &ctx);
         assert_eq!(have(&app).len(), 5, "2:3 airs in 2999");
+    }
+
+    #[test]
+    fn queue_cleanup_keeps_wanted_and_unknown_episode_ids() {
+        let (_dir, mut app, ctx) = app();
+        let video = |n| Video { id: format!("{SERIES_ID}:1:{n}"), season: Some(1), episode: Some(n), title: None, released: None, thumbnail: None };
+        app.episodes = vec![video(1), video(2)];
+        app.set_auto(&ctx, &show(), Some(1));
+        for id in ["1:1", "1:3", "1:2"] {
+            let d = download_of(&ep(id), id.into(), Some(&show()));
+            _ = app.queue.add_auto(&app.db, d, "http://127.0.0.1:9/a.mkv".into(), vec![], None);
+        }
+        assert_eq!(app.queue.jobs().len(), 3);
+        app.fill_queue(&ctx, &key::item("series", SERIES_ID));
+        assert_eq!(app.queue.jobs().iter().map(|j| j.d.title.as_str()).collect::<Vec<_>>(), ["1:1", "1:3"]);
     }
 
     #[test]
