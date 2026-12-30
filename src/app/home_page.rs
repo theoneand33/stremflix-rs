@@ -486,7 +486,7 @@ impl App {
                 let p = &self.recent[i];
                 let (r, rect) = card(ui, CARD, &p.title);
                 self.paint_poster(ui, &r, rect, &p.poster, &p.title, &mut want);
-                if self.switches.poster_menu && let Some(meta) = self.progress_meta(p) {
+                if let Some(meta) = self.progress_meta(p) {
                     self.poster_menu(ui, &r, rect, &meta);
                 }
                 // Unknown duration: no total and no progress bar.

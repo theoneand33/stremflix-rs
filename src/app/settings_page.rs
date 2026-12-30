@@ -287,7 +287,7 @@ impl App {
         ui.scope(|ui| {
             ui.set_max_width(row_width(ui));
             for (label, setting, on) in [
-                (tr("Show poster actions and right-click menus"), &settings::POSTER_MENU, &mut self.switches.poster_menu),
+                (tr("Show a menu button on posters"), &settings::POSTER_MENU, &mut self.switches.poster_menu),
                 (tr("Show unwatched filter and episode counts in Library"), &settings::LIBRARY_PROGRESS, &mut self.switches.library_progress),
                 (tr("Show storage usage in Library downloads"), &settings::STORAGE, &mut self.switches.storage),
                 (tr("Hide watched titles on Home and Discover"), &settings::HIDE_WATCHED, &mut self.switches.hide_watched),
