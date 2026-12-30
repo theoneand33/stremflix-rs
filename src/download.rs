@@ -49,14 +49,9 @@ pub fn subtitle_name(title: &str, lang: &str) -> String {
 /// Write `data` to a free `subtitle_name` in `dir`; the path it landed at.
 pub async fn save_subtitle(dir: &Path, title: &str, lang: &str, data: &[u8]) -> Result<PathBuf> {
     let path = reserve(dir, &subtitle_name(title, lang))?;
-    let res = match tokio::fs::write(part(&path), data).await {
-        Ok(()) => tokio::fs::rename(part(&path), &path).await,
-        Err(e) => Err(e),
-    };
-    if let Err(e) = res {
-        let _ = std::fs::remove_file(part(&path));
-        return Err(e.into());
-    }
+    let tmp = tempfile::TempPath::try_from_path(part(&path))?;
+    tokio::fs::write(&tmp, data).await?;
+    tmp.persist_noclobber(&path).map_err(|e| e.error).with_context(|| format!("save {}", path.display()))?;
     Ok(path)
 }
 
@@ -639,6 +634,26 @@ mod tests {
             assert!(name.starts_with("映画") && name.ends_with(&format!(" {lang}.srt")), "{name}");
             assert_eq!(std::fs::read(path).unwrap(), b"hello");
         }
+    }
+
+    #[test]
+    fn a_subtitle_save_preserves_a_file_created_after_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("Film eng.srt");
+        let rt = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            // Hold the filesystem worker so the other writer can claim the name before the write completes.
+            let (release, wait) = tokio::sync::oneshot::channel::<()>();
+            let worker = tokio::task::spawn_blocking(move || wait.blocking_recv());
+            let mut save = std::pin::pin!(save_subtitle(dir.path(), "Film", "eng", b"download"));
+            assert!(futures_util::poll!(&mut save).is_pending());
+            std::fs::write(&dest, b"other writer").unwrap();
+            release.send(()).unwrap();
+            worker.await.unwrap().unwrap();
+            assert!(save.await.is_err());
+        });
+        assert_eq!(std::fs::read(&dest).unwrap(), b"other writer");
+        assert!(!part(&dest).exists());
     }
 
     #[test]
