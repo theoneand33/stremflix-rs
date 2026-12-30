@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub const MEDIA_EXTS: &[&str] = &["mp4", "mkv", "webm", "avi", "mov", "m4v", "ogv", "mp3", "ogg", "flac", "wav", "m4a"];
+pub const MEDIA_EXTS: &[&str] = &["mp4", "mkv", "webm", "avi", "mov", "m4v", "ogv", "mp3", "ogg", "flac", "wav", "m4a", "opus", "aac"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryItem {
