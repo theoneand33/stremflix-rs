@@ -123,6 +123,8 @@ enum Msg {
     DiscoverMore(DiscoverSrc, usize, Result<Vec<MetaPreview>, String>),
     /// meta, episode (series only), streams, subtitle URLs, what to autoplay on arrival, and the `nav` it was requested at
     Streams(MetaPreview, Option<Video>, Vec<Stream>, Subs, Autoplay, u64),
+    /// Saved movie path checked off the UI thread, with its navigation and availability.
+    MovieFile(u64, MetaPreview, Progress, bool),
     /// Next episode's id and its streams and subtitles, fetched ahead near the current one's end (`None` on failure).
     Preloaded(String, Option<(Vec<Stream>, Subs)>),
     /// series, its full meta (with episodes), and the `nav` it was requested at
@@ -1223,6 +1225,17 @@ impl App {
                     && let Some(Err(e)) = self.discover.page.on_page(skip, res)
                 {
                     report(&mut self.error, format!("loading more of the catalog: {e:#}"));
+                }
+            }
+            Msg::MovieFile(nav, meta, p, available) => {
+                if nav != self.nav {
+                    return;
+                }
+                if available {
+                    self.play(ctx, p.key, p.title, p.source, vec![]);
+                } else {
+                    self.enter_title();
+                    self.play_movie_stream(ctx, meta);
                 }
             }
             Msg::Streams(meta, episode, streams, subs, autoplay, nav) => {
@@ -3203,6 +3216,32 @@ mod tests {
     }
 
     #[test]
+    fn movie_resume_looks_up_streams_when_the_saved_file_is_replaced() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let path = dir.path().join("movie.mp4");
+        let p = Progress { key: "movie:m".into(), title: "Movie".into(), source: path.to_string_lossy().into_owned(), position: 5.0, duration: 100.0, poster: None };
+        app.db.save_progress(&p).unwrap();
+        let checked = |app: &mut App| loop {
+            if let m @ Msg::MovieFile(..) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                app.handle(&ctx, m);
+                break;
+            }
+        };
+        std::fs::write(&path, "video").unwrap();
+        app.resume(&ctx, p.clone());
+        checked(&mut app);
+        assert_eq!(asked(&mut app).unwrap().source, p.source);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        app.quick_play(&ctx, app.progress_meta(&p).unwrap());
+        let nav = app.nav;
+        checked(&mut app);
+        assert!(app.nav > nav && app.loading() == Some("Movie"));
+        assert!(asked(&mut app).is_none());
+    }
+
+    #[test]
     fn a_download_is_deleted_only_when_confirmed() {
         let (dir, mut app) = test_app();
         let ctx = egui::Context::default();
@@ -3935,6 +3974,13 @@ mod tests {
         let items = queue_of_all_kinds(&mut app, dir.path());
         app.queue_act(&ctx, QueueAct::Remove(items[0].key.clone()));
         app.queue_act(&ctx, QueueAct::Remove(items[1].key.clone()));
+        // The last source was a download, but a directory has taken its place.
+        let replaced = dir.path().join("replaced.mkv");
+        std::fs::create_dir(&replaced).unwrap();
+        app.db.save_progress(&Progress {
+            key: items[2].key.clone(), title: "M".into(), source: replaced.to_string_lossy().into_owned(),
+            position: 5.0, duration: 100.0, poster: None,
+        }).unwrap();
         // No addon has streams for the movie: its page opens, and it stays queued.
         assert!(app.play_next_queued(&ctx));
         let found = looked_up(&mut app);
@@ -3947,6 +3993,8 @@ mod tests {
         assert_eq!(asked(&mut app).map(|r| (r.key, r.source)), Some((items[3].key.clone(), dir.path().join("clip.mkv").to_string_lossy().into_owned())));
         // A file that is gone is passed over, but stays listed: its drive may come back.
         std::fs::remove_file(dir.path().join("clip.mkv")).unwrap();
+        let key = key::file(&replaced.to_string_lossy());
+        app.apply_queue_change(QueueChange::Add(queued_file(key.clone(), "replaced", &replaced), Place::Last));
         app.queue_files = Default::default();
         app.check_queue_files(&ctx);
         let missing = loop {
@@ -3955,7 +4003,8 @@ mod tests {
             }
         };
         app.handle(&ctx, missing);
-        assert!(!app.play_next_queued(&ctx) && app.play_queue.contains(&items[3].key));
+        assert!(!app.play_next_queued(&ctx));
+        assert!(app.play_queue.contains(&items[3].key) && app.play_queue.contains(&key));
         app.queue_act(&ctx, QueueAct::Clear);
         assert!(app.play_queue.items().is_empty() && settings::PLAY_QUEUE.get(&app.db).unwrap().items().is_empty());
         assert!(!app.play_next_queued(&ctx), "nothing queued: the caller goes on as without a queue");

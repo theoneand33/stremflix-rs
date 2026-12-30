@@ -168,7 +168,7 @@ impl App {
         }
         self.queue_files.busy = true;
         self.spawn(ctx, async move {
-            let look = move || files.into_iter().filter(|(_, path)| !std::path::Path::new(path).exists()).map(|(key, _)| key).collect();
+            let look = move || files.into_iter().filter(|(_, path)| !std::path::Path::new(path).is_file()).map(|(key, _)| key).collect();
             Ok(Msg::QueueFiles(tokio::task::spawn_blocking(look).await.unwrap_or_default()))
         });
     }
@@ -258,7 +258,8 @@ impl App {
         };
         // A child-safe profile plays only what its addons offer, so it needs their answer.
         // A downloaded episode plays from its file, also offline.
-        let optional = (saved.is_some() && !self.locked()) || (episode.is_some() && self.local_file(&item_key).is_some());
+        let unlocked = !self.locked();
+        let downloaded = episode.is_some() && self.local_file(&item_key).is_some();
         self.spawn_or(ctx, failed, async move {
             let series = async {
                 let lookup = client.first_meta(list.as_ref()?, &meta.kind, &meta.id, |m| !m.videos.is_empty());
@@ -271,7 +272,13 @@ impl App {
                 }
             };
             let (mut full, streams) = tokio::join!(series, streams);
+            // Saved progress can point to a local download instead of a stream.
+            let saved = match saved {
+                Some(ref path) if std::path::Path::new(path).is_absolute() && !tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file()) => None,
+                other => other,
+            };
             // The saved stream plays without the addons, like in Continue Watching.
+            let optional = downloaded || (saved.is_some() && unlocked);
             let (streams, subs) = if optional { streams.unwrap_or_default() } else { streams? };
             let mut episodes = known.or_else(|| full.as_mut().map(|m| std::mem::take(&mut m.videos))).unwrap_or_default();
             sort_episodes(&mut episodes);
