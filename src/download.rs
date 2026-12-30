@@ -36,8 +36,12 @@ pub fn file_name(title: &str, hint: Option<&str>) -> String {
 pub fn subtitle_name(title: &str, lang: &str) -> String {
     let mut stem = safe_stem(title);
     if !lang.trim().is_empty() {
+        let lang = safe_stem(lang);
+        // Leave room for the longest reservation suffix even when both parts reach their byte limit.
+        let budget = 255 - "  (999).srt.part".len() - lang.len();
+        stem.truncate(stem.floor_char_boundary(budget));
         stem.push(' ');
-        stem.push_str(&safe_stem(lang));
+        stem.push_str(&lang);
     }
     format!("{stem}.srt")
 }
@@ -635,6 +639,14 @@ mod tests {
             assert!(name.starts_with("映画") && name.ends_with(&format!(" {lang}.srt")), "{name}");
             assert_eq!(std::fs::read(path).unwrap(), b"hello");
         }
+    }
+
+    #[test]
+    fn subtitle_names_leave_room_for_numbered_partial_files() {
+        let name = subtitle_name(&"映".repeat(40), &"語".repeat(40));
+        let stem = name.strip_suffix(".srt").unwrap();
+        assert!(stem.ends_with(&"語".repeat(40)));
+        assert!(part(Path::new(&format!("{stem} (999).srt"))).as_os_str().len() <= 255);
     }
 
     #[test]
