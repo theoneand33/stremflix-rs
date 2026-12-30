@@ -9,9 +9,8 @@ use crate::db::{Db, Download};
 use crate::library::MEDIA_EXTS;
 use crate::torrent::TorrentEngine;
 
-/// File name for `title` with no path separators, `..` or control characters, so addon text can't
-/// escape the downloads folder. The extension comes from `hint` (a file name or URL path) if it's a media type.
-pub fn file_name(title: &str, hint: Option<&str>) -> String {
+/// No path separators, `..` or control characters, so addon text can't escape the downloads folder.
+fn safe_stem(title: &str) -> String {
     let mut stem: String = title.chars().map(|c| if c.is_alphanumeric() || " -_()[],'&".contains(c) { c } else { '_' }).collect();
     // Bytes, not chars: file systems cap names at 255 bytes, and non-ASCII takes up to 4 each.
     while stem.len() > 120 {
@@ -21,7 +20,12 @@ pub fn file_name(title: &str, hint: Option<&str>) -> String {
     let stem = if stem.is_empty() { "download" } else { stem };
     // Windows reserves these device names even with an extension.
     const RESERVED: [&str; 22] = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
-    let stem = if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) { format!("_{stem}") } else { stem.to_string() };
+    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) { format!("_{stem}") } else { stem.to_string() }
+}
+
+/// The extension comes from `hint` (a file name or URL path) if it's a media type.
+pub fn file_name(title: &str, hint: Option<&str>) -> String {
+    let stem = safe_stem(title);
     let ext = (hint.and_then(|h| Path::new(h).extension()?.to_str()).map(str::to_ascii_lowercase))
         .filter(|e| MEDIA_EXTS.contains(&e.as_str()))
         .unwrap_or_else(|| "mkv".into());
@@ -30,8 +34,12 @@ pub fn file_name(title: &str, hint: Option<&str>) -> String {
 
 /// `<sanitized title> <lang>.srt`; addon text never reaches the path. mpv sniffs the format, so `.srt` fits any text subtitle.
 pub fn subtitle_name(title: &str, lang: &str) -> String {
-    let n = file_name(&format!("{title} {lang}"), None);
-    format!("{}.srt", n.strip_suffix(".mkv").unwrap_or(&n))
+    let mut stem = safe_stem(title);
+    if !lang.trim().is_empty() {
+        stem.push(' ');
+        stem.push_str(&safe_stem(lang));
+    }
+    format!("{stem}.srt")
 }
 
 /// Write `data` to a free `subtitle_name` in `dir`; the path it landed at.
@@ -613,6 +621,20 @@ mod tests {
         assert!(file_name(&"é".repeat(500), None).len() <= 124, "capped by bytes");
         assert_eq!(file_name("nul", None), "_nul.mkv");
         assert_eq!(subtitle_name("../x/Film: 2", "eng"), "___x_Film_ 2 eng.srt");
+        assert_eq!(subtitle_name("Film", "../eng"), "Film ___eng.srt");
+        assert_eq!(subtitle_name("Film", ""), "Film.srt");
+    }
+
+    #[tokio::test]
+    async fn long_subtitle_names_keep_the_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let title = "映画".repeat(40);
+        for lang in ["eng", "pt-BR"] {
+            let path = save_subtitle(dir.path(), &title, lang, b"hello").await.unwrap();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with("映画") && name.ends_with(&format!(" {lang}.srt")), "{name}");
+            assert_eq!(std::fs::read(path).unwrap(), b"hello");
+        }
     }
 
     #[test]
