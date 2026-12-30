@@ -2,6 +2,7 @@
 //! Best effort: any I/O error reads as a miss.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,7 +61,11 @@ impl ImageCache {
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
             dir.recursive(true).create(&self.dir)?;
-            std::fs::write(&tmp, [url.as_bytes(), b"\n", body].concat())?;
+            {
+                let mut file = std::fs::File::create(&tmp)?;
+                writeln!(file, "{url}")?;
+                file.write_all(body)?;
+            }
             std::fs::rename(&tmp, &path)
         };
         if write().is_err() {
