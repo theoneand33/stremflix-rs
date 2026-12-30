@@ -107,13 +107,13 @@ fn unix_secs() -> i64 {
 /// The stream to download without asking: of the series' binge group, else the only one there is. One that can only be
 /// played still makes it a choice.
 fn choose(streams: Vec<Stream>, binge: Option<&str>) -> Found {
-    let only = only_source(&streams);
-    let files: Vec<Stream> = streams.into_iter().filter(|s| download_request(s).is_some()).collect();
-    if files.is_empty() {
+    let only = only_source(&streams).is_some();
+    let mut files = streams.into_iter().filter(|s| download_request(s).is_some()).peekable();
+    if files.peek().is_none() {
         return Found::Nothing;
     }
-    let source = binge.and_then(|g| binge_source(&files, g)).or(only);
-    source.and_then(|src| files.into_iter().find(|s| s.source().as_ref() == Some(&src))).map_or(Found::Choose, |s| Found::Stream(Box::new(s)))
+    // Two groups can share a URL but require different request headers.
+    files.find(|s| only || binge.is_some_and(|g| s.hints.binge_group.as_deref() == Some(g))).map_or(Found::Choose, |s| Found::Stream(Box::new(s)))
 }
 
 /// Whether playing the item `key` from `source` uses the file of `d`. The episode played from elsewhere counts too: the
@@ -655,6 +655,16 @@ mod tests {
         assert_eq!(app.queue.jobs().len(), 1);
         app.auto_answer(&ctx, now);
         assert_eq!(app.queue.jobs().len(), 2);
+    }
+
+    #[test]
+    fn automatic_downloads_keep_the_selected_groups_headers() {
+        let mut first = Stream { url: Some("https://x.example/episode.mkv".into()), ..Default::default() };
+        first.hints.binge_group = Some("sd".into());
+        let mut selected = first.clone();
+        selected.hints.binge_group = Some("hd".into());
+        selected.hints.request_headers = vec![("Referer".into(), "https://hd.example/".into())];
+        assert_eq!(choose(vec![first, selected.clone()], Some("hd")), Found::Stream(Box::new(selected)));
     }
 
     #[test]
