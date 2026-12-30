@@ -3935,6 +3935,13 @@ mod tests {
         let items = queue_of_all_kinds(&mut app, dir.path());
         app.queue_act(&ctx, QueueAct::Remove(items[0].key.clone()));
         app.queue_act(&ctx, QueueAct::Remove(items[1].key.clone()));
+        // The last source was a download, but a directory has taken its place.
+        let replaced = dir.path().join("replaced.mkv");
+        std::fs::create_dir(&replaced).unwrap();
+        app.db.save_progress(&Progress {
+            key: items[2].key.clone(), title: "M".into(), source: replaced.to_string_lossy().into_owned(),
+            position: 5.0, duration: 100.0, poster: None,
+        }).unwrap();
         // No addon has streams for the movie: its page opens, and it stays queued.
         assert!(app.play_next_queued(&ctx));
         let found = looked_up(&mut app);
@@ -3947,6 +3954,8 @@ mod tests {
         assert_eq!(asked(&mut app).map(|r| (r.key, r.source)), Some((items[3].key.clone(), dir.path().join("clip.mkv").to_string_lossy().into_owned())));
         // A file that is gone is passed over, but stays listed: its drive may come back.
         std::fs::remove_file(dir.path().join("clip.mkv")).unwrap();
+        let key = key::file(&replaced.to_string_lossy());
+        app.apply_queue_change(QueueChange::Add(queued_file(key.clone(), "replaced", &replaced), Place::Last));
         app.queue_files = Default::default();
         app.check_queue_files(&ctx);
         let missing = loop {
@@ -3955,7 +3964,8 @@ mod tests {
             }
         };
         app.handle(&ctx, missing);
-        assert!(!app.play_next_queued(&ctx) && app.play_queue.contains(&items[3].key));
+        assert!(!app.play_next_queued(&ctx));
+        assert!(app.play_queue.contains(&items[3].key) && app.play_queue.contains(&key));
         app.queue_act(&ctx, QueueAct::Clear);
         assert!(app.play_queue.items().is_empty() && settings::PLAY_QUEUE.get(&app.db).unwrap().items().is_empty());
         assert!(!app.play_next_queued(&ctx), "nothing queued: the caller goes on as without a queue");

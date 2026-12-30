@@ -305,12 +305,16 @@ impl App {
 
     /// The finished download of the item with progress key `key`, if its file is still there.
     pub(crate) fn local_file(&self, key: &str) -> Option<String> {
-        self.downloads.iter().find(|d| d.key() == key && d.path.exists()).map(|d| d.path.to_string_lossy().into_owned())
+        self.downloads.iter().find(|d| d.key() == key && d.path.is_file()).map(|d| d.path.to_string_lossy().into_owned())
     }
 
     /// What resumes `p`: its download, else the stream it was played from, if any.
     pub(crate) fn resume_source(&self, p: &Progress) -> Option<String> {
-        self.local_file(&p.key).or_else(|| Some(p.source.clone()).filter(|s| !s.is_empty()))
+        // Progress can name the very download that local_file just rejected.
+        self.local_file(&p.key).or_else(|| {
+            (!p.source.is_empty() && !self.downloads.iter().any(|d| d.path == Path::new(&p.source) && d.key() == p.key))
+                .then(|| p.source.clone())
+        })
     }
 
     // ---------- Deleting watched episodes ----------
@@ -858,6 +862,8 @@ mod tests {
         app.open_streams(&ctx, show(), Some(video.clone()), Autoplay::Only);
         assert_eq!(played(&mut app), Some((path.clone(), path.clone(), true)), "a click on the episode, offline too");
         let p = Progress { key: d.key(), title: "t".into(), source: "https://x.example/a".into(), position: 5.0, duration: 100.0, poster: None };
+        let local = Progress { source: path.clone(), ..p.clone() };
+        assert_eq!(app.resume_source(&local), Some(path.clone()));
         assert_eq!(app.resume_source(&p), Some(path), "resuming what was streamed before");
         app.open_streams(&ctx, show(), Some(video.clone()), Autoplay::Off);
         assert!(app.loading().is_some(), "the streams can still be shown");
@@ -869,6 +875,10 @@ mod tests {
         assert_eq!(played(&mut app).map(|p| p.0), Some(d.path.to_string_lossy().into_owned()));
         std::fs::remove_file(&d.path).unwrap();
         assert_eq!(app.resume_source(&p), Some(p.source.clone()), "a missing file is not played");
+        assert_eq!(app.resume_source(&local), None);
+        std::fs::create_dir(&d.path).unwrap();
+        assert_eq!(app.resume_source(&p), Some(p.source.clone()), "a directory cannot replace a download");
+        assert_eq!(app.resume_source(&local), None);
         app.open_streams(&ctx, show(), Some(video), Autoplay::Only);
         assert!(app.loading().is_some());
     }
