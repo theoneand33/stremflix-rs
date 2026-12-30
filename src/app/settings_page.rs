@@ -31,7 +31,7 @@ impl App {
         let names = profile::list(&self.root);
         let switch = end_row(ui, tr("Profile"), 32.0, |ui, _| {
             ui.spacing_mut().combo_width = 160.0;
-            let switch = small_button_enabled(ui, tr("Switch"), self.profile_next != self.profile).clicked();
+            let switch = Button::secondary(tr("Switch")).enabled(self.profile_next != self.profile).show(ui).clicked();
             dropdown(ui, "profiles", tr("Profile"), shown(&self.profile_next), |ui| {
                 for name in std::iter::once(String::new()).chain(names) {
                     let label = shown(&name);
@@ -232,7 +232,7 @@ impl App {
                 if busy {
                     ui.spinner();
                 }
-                if small_button(ui, tr("Sign out")).clicked() {
+                if secondary_button(ui, tr("Sign out")).clicked() {
                     let account = self.account();
                     let cleared = self.db.transaction(|| settings::STREMIO_AUTH.clear(&self.db).and_then(|()| settings::STREMIO_EMAIL.clear(&self.db)));
                     match cleared {
@@ -313,11 +313,11 @@ impl App {
                     swap = Some(i);
                 }
                 let hidden = self.home_hidden.contains(key);
-                if small_button(ui, if hidden { tr("Show") } else { tr("Hide") }).clicked() {
+                if secondary_button(ui, if hidden { tr("Show") } else { tr("Hide") }).clicked() {
                     toggle = Some(key.clone());
                 }
                 let Some(edit) = self.home_rename.as_mut().filter(|r| r.key == *key) else {
-                    if small_button(ui, tr("Rename")).clicked() {
+                    if secondary_button(ui, tr("Rename")).clicked() {
                         self.home_rename = Some(RowRename { key: key.clone(), text: title.clone(), focused: false });
                     }
                     let r = ui.add(egui::Label::new(if hidden { RichText::new(&title).weak() } else { RichText::new(&title) }).truncate());
@@ -334,10 +334,10 @@ impl App {
                 }
                 let pressed = |k| r.lost_focus() && ui.input(|i| i.key_pressed(k));
                 let (enter, escape) = (pressed(egui::Key::Enter), pressed(egui::Key::Escape));
-                if small_button(ui, tr("Save")).on_hover_text(tr("Leave empty for the original title")).clicked() || enter {
+                if secondary_button(ui, tr("Save")).on_hover_text(tr("Leave empty for the original title")).clicked() || enter {
                     rename_row(&mut self.home_titles, key.clone(), default, &edit.text);
                     (self.home_rename, renamed) = (None, true);
-                } else if small_button(ui, tr("Cancel")).clicked() || escape {
+                } else if secondary_button(ui, tr("Cancel")).clicked() || escape {
                     self.home_rename = None;
                 }
             });
@@ -492,7 +492,7 @@ impl App {
         let mut remove = None;
         for (i, f) in self.tuning.shaders.iter().enumerate() {
             ui.horizontal(|ui| {
-                if small_button(ui, tr("Remove")).clicked() {
+                if secondary_button(ui, tr("Remove")).clicked() {
                     remove = Some(i);
                 }
                 ui.add(egui::Label::new(f).truncate());
@@ -650,7 +650,7 @@ impl App {
                                 });
                             }
                         }
-                    } else if playing != Some(t.id) && small_button(ui, tr("Delete")).on_hover_text(tr("Stop and delete its files")).clicked() {
+                    } else if playing != Some(t.id) && secondary_button(ui, tr("Delete")).on_hover_text(tr("Stop and delete its files")).clicked() {
                         self.confirm_delete = Some(t.id);
                     }
                     let state = if t.paused { tr("stopped") } else { tr("running") };
@@ -716,7 +716,7 @@ impl App {
     }
 
     fn settings_data(&mut self, ui: &mut egui::Ui) {
-        if small_button(ui, tr("Export data")).on_hover_text(tr("Write addons, saved titles, progress and settings to a JSON file in the data folder")).clicked() {
+        if secondary_button(ui, tr("Export data")).on_hover_text(tr("Write addons, saved titles, progress and settings to a JSON file in the data folder")).clicked() {
             match self.db.export_file(&self.data_dir.join("exports")) {
                 Ok(p) => self.data_msg = Some(trf!("Exported to {path}", path = p.display())),
                 Err(e) => report(&mut self.error, format!("exporting: {e:#}")),
@@ -735,7 +735,7 @@ impl App {
         row_title(ui, tr("Diagnostics"));
         caption(ui, trf!("Version {v}", v = stremflix_rs::diag::version()));
         let out = self.data_dir.join("diagnostics.txt");
-        if small_button(ui, tr("Export diagnostics")).on_hover_text(trf!("Version, OS and recent log without secrets, saved to {path}", path = out.display())).clicked() {
+        if secondary_button(ui, tr("Export diagnostics")).on_hover_text(trf!("Version, OS and recent log without secrets, saved to {path}", path = out.display())).clicked() {
             let summary = format!("addons: {}\nsigned in: {}", self.addons.len(), self.account.is_some());
             let mut o = std::fs::OpenOptions::new();
             o.write(true).create(true).truncate(true);
@@ -763,7 +763,7 @@ impl App {
         if ui.available_width() < 800.0 {
             chip_row(ui, |ui| {
                 for s in Section::ALL {
-                    if pill(ui, s.title(), current == s, egui::Role::RadioButton).clicked() {
+                    if chip(ui, s.title(), current == s, egui::Role::RadioButton).clicked() {
                         current = s;
                     }
                 }

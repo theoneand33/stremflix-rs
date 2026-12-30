@@ -58,7 +58,7 @@ pub(crate) fn ui_still_watching(ui: &mut egui::Ui, rect: egui::Rect) -> Option<b
                 if primary_button(ui, tr("Keep watching")).clicked() {
                     answer = Some(true);
                 }
-                if small_button(ui, tr("Stop")).clicked() {
+                if secondary_button(ui, tr("Stop")).clicked() {
                     answer = Some(false);
                 }
             });

@@ -1,6 +1,6 @@
 //! A view over the playback-ordered list. Only row indices are filtered and reordered.
 
-use crate::{Stream, dropdown, egui, muted, small_button, tr};
+use crate::{Stream, dropdown, egui, muted, secondary_button, tr};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -176,7 +176,7 @@ impl Options {
                     ui.selectable_value(&mut self.sort, key, label);
                 }
             });
-            if small_button(ui, tr("Reset")).clicked() {
+            if secondary_button(ui, tr("Reset")).clicked() {
                 *self = Self::default();
             }
         });

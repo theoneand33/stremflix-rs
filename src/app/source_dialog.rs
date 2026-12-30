@@ -40,7 +40,7 @@ impl App {
         if streams.is_empty() {
             if self.no_streams.as_ref() == Some(&key.0) {
                 muted(ui, tr("No streams found."));
-            } else if small_button(ui, tr("Show streams")).clicked() {
+            } else if secondary_button(ui, tr("Show streams")).clicked() {
                 act = Some(StreamAct::Find);
             }
         }
@@ -56,7 +56,7 @@ impl App {
             if let Some((src, headers, hint)) = request {
                 // Overlaid like the episode rows' "Mark watched".
                 let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
-                let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| small_button(ui, tr("Download"))).inner;
+                let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| secondary_button(ui, tr("Download"))).inner;
                 ui.advance_cursor_after_rect(r.rect);
                 if dl.clicked() {
                     let d = download_of(&key.0, key.1.clone(), Some(meta));
@@ -208,7 +208,7 @@ impl App {
                     act = Some(Act::Retry);
                 }
                 // A child-safe profile can't add any.
-                if !self.locked() && if asked { small_button(ui, tr("Get addons")) } else { primary_button(ui, tr("Get addons")) }.clicked() {
+                if !self.locked() && if asked { secondary_button(ui, tr("Get addons")) } else { primary_button(ui, tr("Get addons")) }.clicked() {
                     act = Some(Act::Addons);
                 }
             });

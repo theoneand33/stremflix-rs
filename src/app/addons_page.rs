@@ -8,7 +8,7 @@ impl App {
         browse_heading(ui, tr("Addons"));
         ui.horizontal(|ui| {
             for (store, title) in [(false, tr("Installed")), (true, tr("Store"))] {
-                if pill(ui, title, self.store.open == store, egui::Role::Tab).clicked() {
+                if chip(ui, title, self.store.open == store, egui::Role::Tab).clicked() {
                     self.store.open = store;
                     self.confirm_uninstall = None;
                 }
@@ -41,7 +41,7 @@ impl App {
             }
             self.install_addon(&ctx, self.addon_url.trim().to_string());
         }
-        if ui.add_enabled_ui(!self.checking_updates && !self.addons.is_empty(), |ui| small_button(ui, if self.checking_updates { tr("Checking…") } else { tr("Check for updates") })).inner.clicked() {
+        if ui.add_enabled_ui(!self.checking_updates && !self.addons.is_empty(), |ui| secondary_button(ui, if self.checking_updates { tr("Checking…") } else { tr("Check for updates") })).inner.clicked() {
             self.checking_updates = true;
             let (client, urls) = (self.client.clone(), self.addons.iter().map(|(u, _)| u.clone()).collect::<Vec<_>>());
             self.spawn(&ctx, async move {
@@ -73,11 +73,11 @@ impl App {
                 ui.set_min_height(32.0);
                 field_label(ui, tr("Order for"));
                 for (k, label) in [("", tr("All")), ("movie", tr("Movies")), ("series", tr("Series"))] {
-                    if pill(ui, label, self.addon_order_kind == k, egui::Role::RadioButton).clicked() {
+                    if chip(ui, label, self.addon_order_kind == k, egui::Role::RadioButton).clicked() {
                         self.addon_order_kind = k.to_string();
                     }
                 }
-                if !self.addon_order_kind.is_empty() && self.addon_orders.get(&self.addon_order_kind).is_some_and(|o| !o.is_empty()) && small_button(ui, tr("Reset to global")).clicked() {
+                if !self.addon_order_kind.is_empty() && self.addon_orders.get(&self.addon_order_kind).is_some_and(|o| !o.is_empty()) && secondary_button(ui, tr("Reset to global")).clicked() {
                     reset_order = true;
                 }
             });
@@ -104,13 +104,13 @@ impl App {
                         swap = Some(pos);
                     }
                     let open = self.addon_details.as_ref() == Some(url);
-                    if small_button(ui, if open { tr("Hide details") } else { tr("Details") }).clicked() {
+                    if secondary_button(ui, if open { tr("Hide details") } else { tr("Details") }).clicked() {
                         details = Some((!open).then(|| url.clone()));
                     }
                     if m.behavior_hints.configurable {
                         // The second press puts the pasted-URL row away.
                         let open = self.configuring.as_ref().is_some_and(|(u, _)| u == url);
-                        if small_button(ui, if open { tr("Cancel configure") } else { tr("Configure") }).clicked() {
+                        if secondary_button(ui, if open { tr("Cancel configure") } else { tr("Configure") }).clicked() {
                             configure = Some((!open).then(|| url.clone()));
                         }
                     }
@@ -126,7 +126,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.set_min_height(32.0);
                             ui.label(trf!("Update available: {old} → {new}", old = m.version, new = new.version));
-                            if small_button(ui, tr("Update")).clicked() {
+                            if secondary_button(ui, tr("Update")).clicked() {
                                 update = Some((url.clone(), new.clone()));
                             }
                         });

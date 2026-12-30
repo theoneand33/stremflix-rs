@@ -208,7 +208,7 @@ impl App {
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 next = f.more && primary_button(ui, tr("Try next stream")).clicked();
-                choose = small_button(ui, tr("Choose source")).clicked();
+                choose = secondary_button(ui, tr("Choose source")).clicked();
             });
         });
         if !(next || choose || close || card.should_close()) {

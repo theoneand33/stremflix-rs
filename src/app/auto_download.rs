@@ -453,7 +453,7 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(32.0);
-            let r = pill(ui, tr("Download next episodes"), set.is_some(), egui::Role::CheckBox).on_hover_text(tr("Downloads the next aired episodes of this series and goes on as you watch"));
+            let r = chip(ui, tr("Download next episodes"), set.is_some(), egui::Role::CheckBox).on_hover_text(tr("Downloads the next aired episodes of this series and goes on as you watch"));
             if r.clicked() {
                 change = Some(if set.is_some() { None } else { Some(KEEP[2]) });
             }

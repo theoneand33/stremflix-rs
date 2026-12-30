@@ -28,7 +28,7 @@ impl Bookmarks {
         }
         text_field(ui, egui::TextEdit::singleline(&mut self.name).char_limit(80).desired_width(f32::INFINITY).hint_text(tr("Bookmark name")));
         let name = self.name.trim();
-        if ui.add_enabled_ui(!name.is_empty(), |ui| small_button(ui, &trf!("Save at {time}", time = fmt_time(pos)))).inner.clicked() {
+        if ui.add_enabled_ui(!name.is_empty(), |ui| secondary_button(ui, &trf!("Save at {time}", time = fmt_time(pos)))).inner.clicked() {
             let mark = ((pos * 1000.).round() as u64, name.to_owned());
             self.change(db, key, |v| v.push(mark))?;
             self.name.clear();
