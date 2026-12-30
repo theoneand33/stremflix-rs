@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
 use crate::db::{Db, Download};
+use crate::addon::byte_range;
 use crate::library::MEDIA_EXTS;
 use crate::torrent::TorrentEngine;
 
@@ -541,12 +542,6 @@ fn clear_partial(dir: &Path, keep: &[PathBuf]) {
 
 /// Stored in place of an ETag for sources that cannot change under us (a torrent stream is fixed by its info hash).
 const IMMUTABLE: &str = "immutable";
-
-fn byte_range(header: &str) -> Option<(u64, u64, u64)> {
-    let (range, total) = header.strip_prefix("bytes ")?.split_once('/')?;
-    let (start, end) = range.split_once('-')?;
-    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
-}
 
 /// Byte offset to continue from after asking for `bytes=have-`: `have` only if the server answered 206
 /// with a `Content-Range` that covers the rest of the expected file, else 0 (start over).
