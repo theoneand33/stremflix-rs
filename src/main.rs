@@ -532,8 +532,8 @@ struct App {
     notified: Vec<String>,
     notify_check: Instant,
     notice: Option<String>,
-    /// What was last taken out of Continue Watching, and until when (egui time) it can be put back.
-    removed: Option<(Progress, f64)>,
+    /// The resume points last taken out of Continue Watching (latest first), and until when (egui time) they can be put back.
+    removed: Option<(Vec<Progress>, f64)>,
     /// Finished downloads, newest first.
     downloads: Vec<Download>,
     queue: download::Queue,
@@ -1751,7 +1751,7 @@ impl App {
     fn record_progress(&mut self, p: Progress, next: Option<(String, Progress)>) {
         if watched_at(p.position, p.duration) {
             // Also for a rewatch of a watched title, so its resume point leaves Continue Watching.
-            if !self.watched_keys.contains(&p.key) || self.recent.iter().any(|r| r.key == p.key) {
+            if !self.watched_keys.contains(&p.key) || self.db.progress(&p.key).is_ok_and(|r| r.is_some()) {
                 if let Some((series, next)) = next.filter(|(_, n)| !self.watched_keys.contains(&n.key)) {
                     match self.db.finish_episode(&p.key, &next, &series) {
                         Ok(()) => {
@@ -3347,6 +3347,27 @@ mod tests {
     }
 
     #[test]
+    fn a_series_is_removed_and_put_back_with_all_its_episodes() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let toasts = |app: &mut App, ui: &mut egui::Ui| app.ui_toasts(ui.ctx(), false);
+        let ep = |e: u32| Progress { key: format!("series:tt1:1:{e}"), title: format!("E{e}"), source: "s".into(), position: 5.0, duration: 60.0, poster: None };
+        for e in 1..=3 {
+            app.db.save_progress(&ep(e)).unwrap();
+            std::thread::sleep(Duration::from_millis(2)); // Saved times are in milliseconds.
+        }
+        app.reload_history();
+        assert_eq!(app.recent, [ep(3)], "one card, the episode watched last");
+        click_on(&mut app, &ctx, App::ui_home, "Remove E3 from Continue Watching");
+        assert!(app.recent.is_empty(), "no older episode takes its place");
+        page_frame(&ctx, vec![], |ui| toasts(&mut app, ui));
+        click_on(&mut app, &ctx, toasts, "Undo");
+        assert_eq!(app.recent, [ep(3)]);
+        assert!([1, 2].iter().all(|e| app.db.progress(&ep(*e).key).unwrap().is_some()), "older positions are back too");
+    }
+
+    #[test]
     fn pointer_dismissal_keeps_the_notice_until_its_exit_finishes() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
@@ -3482,7 +3503,12 @@ mod tests {
         let ctx = egui::Context::default();
         let p = Progress { key: "series:tt1:1:1".into(), title: "E1".into(), source: "https://x.example/1".into(), position: 5.0, duration: 60.0, poster: None };
         // Through the API's play, like the Continue Watching play button.
-        app.recent = vec![p.clone()];
+        // It resumes though a later episode has the series' card.
+        app.db.save_progress(&p).unwrap();
+        std::thread::sleep(Duration::from_millis(2)); // Saved times are in milliseconds.
+        app.db.save_progress(&Progress { key: "series:tt1:1:2".into(), ..p.clone() }).unwrap();
+        app.reload_history();
+        assert_eq!(app.recent.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["series:tt1:1:2"]);
         let (tx, _rx) = channel();
         app.handle(&ctx, Msg::Api(api::Call::Play { kind: "series".into(), id: "tt1:1:1".into(), name: None }, tx));
         assert!(matches!(&app.pending, Some((id, OnEpisodes::Resume(r))) if id == "tt1" && *r == p));
@@ -4803,7 +4829,8 @@ mod tests {
         assert!(call(&mut app, api::Call::Play { kind: "movie".into(), id: "tt9".into(), name: Some("Nine".into()) }).is_ok());
         assert_eq!(app.loading(), Some("Nine"));
         // A file in Continue Watching resumes.
-        app.recent.push(Progress { key: "file:/v/a.mkv".into(), title: "a".into(), source: "/v/a.mkv".into(), position: 0.0, duration: 0.0, poster: None });
+        app.db.save_progress(&Progress { key: "file:/v/a.mkv".into(), title: "a".into(), source: "/v/a.mkv".into(), position: 0.0, duration: 0.0, poster: None }).unwrap();
+        app.reload_history();
         assert!(call(&mut app, api::Call::Play { kind: "file".into(), id: "/v/a.mkv".into(), name: None }).is_ok());
         // Search merges every searchable catalog in addon order, one entry per title.
         let base = test_addon::spawn(test_addon::Config { media_dir: None, torrent: None }).unwrap();

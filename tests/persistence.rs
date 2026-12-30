@@ -214,6 +214,32 @@ fn migrates_progress_without_poster() {
 }
 
 #[test]
+fn continue_watching_shows_each_series_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("c.db")).unwrap();
+    let prog = |key: &str| Progress { key: key.into(), title: key.into(), source: "s".into(), position: 10.0, duration: 100.0, poster: None };
+    let keys = |limit| db.recent_progress(limit).unwrap().into_iter().map(|p| p.key).collect::<Vec<_>>();
+    // Ids that don't name their series: it is remembered when they play.
+    for k in ["series:ep-a", "series:ep-b"] {
+        stremflix_rs::settings::EPISODE_SERIES.set_at(&db, k, &Some("show".into())).unwrap();
+    }
+    for (i, k) in ["movie:tt9", "series:ep-a", "series:tt1:1:1", "series:tt2:1:1", "series:ep-b", "series:tt1:1:2"].iter().enumerate() {
+        db.import_progress(&prog(k), &format!("2026-01-01T00:00:0{i}Z")).unwrap();
+    }
+    assert_eq!(keys(10), ["series:tt1:1:2", "series:ep-b", "series:tt2:1:1", "movie:tt9"]);
+    assert_eq!(keys(3).len(), 3, "older episodes don't use up the limit");
+    assert!(db.progress("series:tt1:1:1").unwrap().is_some(), "an older episode still resumes from its page");
+
+    // The next episode takes the finished one's place, also when its old position is behind another episode's.
+    let saved = |key: &str| db.progress_times().unwrap().into_iter().find(|(p, _)| p.key == key).unwrap();
+    db.import_progress(&prog("series:tt1:1:3"), "2025-01-01T00:00:00Z").unwrap();
+    let before = saved("series:tt1:1:3");
+    db.finish_episode("series:tt1:1:2", &Progress { position: 0.0, ..prog("series:tt1:1:3") }, "tt1").unwrap();
+    assert_eq!(keys(1), ["series:tt1:1:3"]);
+    assert_eq!(saved("series:tt1:1:3"), before, "its position isn't newer than one on the account");
+}
+
+#[test]
 fn watched_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("w.db")).unwrap();

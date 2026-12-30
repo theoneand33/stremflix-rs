@@ -37,6 +37,29 @@ pub fn id_of<'a>(key: &'a str, kind: &str) -> Option<&'a str> {
     key.strip_prefix(kind)?.strip_prefix(':')
 }
 
+/// Key of the title that progress `key` belongs to: the series of an episode (`series` is its remembered id, if any), else `key` itself.
+pub fn title(key: &str, series: Option<&str>) -> String {
+    match id_of(key, "series") {
+        Some(id) => item("series", series.unwrap_or_else(|| series_id(id))),
+        None => key.into(),
+    }
+}
+
+/// Series id of a local episode progress key's video id, for history saved before the series id was stored:
+/// `tt1:<season>:<episode>` → `tt1`, `kitsu:1:<episode>` → `kitsu:1` (no season). A series' own id (`kitsu:1`) and other ids are returned unchanged.
+fn series_id(video: &str) -> &str {
+    let num = |x: &str| x.parse::<u32>().is_ok();
+    // Without a digit it is only the source's name.
+    let names_series = |id: &str| id.contains(|c: char| c.is_ascii_digit());
+    match video.rsplit_once(':') {
+        Some((rest, e)) if num(e) && names_series(rest) => match rest.rsplit_once(':') {
+            Some((id, s)) if num(s) && names_series(id) => id,
+            _ => rest,
+        },
+        _ => video,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,5 +75,22 @@ mod tests {
         assert_eq!(split(&file("/v/a:b.mkv")), Some((FILE, "/v/a:b.mkv")));
         assert_eq!(addon_item(&magnet("abc")), None);
         assert_eq!(addon_item("nokind"), None);
+    }
+
+    #[test]
+    fn series_id_strips_season_and_episode() {
+        assert_eq!(series_id("tt1:1:2"), "tt1");
+        assert_eq!(series_id("tt1"), "tt1");
+        assert_eq!(series_id("kitsu:1234:5"), "kitsu:1234");
+        assert_eq!(series_id("kitsu:1234"), "kitsu:1234", "a series' own id");
+        assert_eq!(series_id("x:a:b"), "x:a:b");
+    }
+
+    #[test]
+    fn episodes_belong_to_their_series_and_other_keys_to_themselves() {
+        assert_eq!(title("series:tt1:1:2", None), "series:tt1");
+        assert_eq!(title("series:ep-a", Some("show")), "series:show");
+        assert_eq!(title("movie:x:1:2", None), "movie:x:1:2");
+        assert_eq!(title("file:/v/a:1", None), "file:/v/a:1");
     }
 }
