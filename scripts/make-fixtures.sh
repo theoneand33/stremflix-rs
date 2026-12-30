@@ -12,6 +12,6 @@ mp4=mpeg4
 for c in libopenh264 libx264; do ffmpeg -hide_banner -encoders 2>/dev/null | grep -q " $c " && mp4=$c; done
 gen 120 "$mp4" aac "$out/addon/test-pattern.mp4"
 ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=240x360" -frames:v 1 "$out/addon/poster.jpg"
-gen 120 "$mp4" aac "$out/library/test-pattern-local.mp4"
+cp "$out/addon/test-pattern.mp4" "$out/library/test-pattern-local.mp4"
 gen 30 libvpx-vp9 libopus "$out/library/clips/tone.webm"
 echo "fixtures written to $out"
