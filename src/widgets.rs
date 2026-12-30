@@ -1278,6 +1278,7 @@ pub fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> (egui::Response
 }
 
 /// Horizontally scrolling strip of `n` cards; `add` draws card `i` with `card` and returns its response.
+/// Arrows over its edges, shown while the pointer is on it, turn it a page of whole cards at a time.
 /// True when the strip is scrolled near its end.
 pub fn card_strip(ui: &mut egui::Ui, salt: &str, n: usize, mut add: impl FnMut(&mut egui::Ui, usize) -> egui::Response) -> bool {
     if n == 0 {
@@ -1288,7 +1289,13 @@ pub fn card_strip(ui: &mut egui::Ui, salt: &str, n: usize, mut add: impl FnMut(&
     let mut near_end = false;
     let slot = CARD * GROW + vec2(0.0, CAPTION_H);
     let step = slot.x + ui.spacing().item_spacing.x;
-    egui::ScrollArea::horizontal().id_salt(salt).show_viewport(ui, |ui, view| {
+    let turn = ui.make_persistent_id((salt, "turn"));
+    let mut x = 0.0;
+    let out = egui::ScrollArea::horizontal().id_salt(salt).show_viewport(ui, |ui, view| {
+        x = view.min.x;
+        if let Some(delta) = ui.data_mut(|d| d.remove_temp::<f32>(turn)) {
+            ui.scroll_with_delta(vec2(delta, 0.0));
+        }
         ui.set_width((step * n as f32 - ui.spacing().item_spacing.x).max(0.0));
         ui.set_height(slot.y);
         let origin = ui.max_rect().min;
@@ -1305,7 +1312,42 @@ pub fn card_strip(ui: &mut egui::Ui, salt: &str, n: usize, mut add: impl FnMut(&
             });
         }
     });
+    // Not the output's height: that is what the page had left, nothing once it scrolls.
+    let view = egui::Rect::from_min_size(out.inner_rect.min, vec2(out.inner_rect.width(), slot.y));
+    if ui.rect_contains_pointer(view) {
+        let y = view.top() + CARD.y * GROW / 2.0;
+        // After the cards, so an arrow takes the click.
+        for (forward, icon, label, at) in [
+            (false, icons::CARET_LEFT, tr("Scroll back"), pos2(view.left() + 28.0, y)),
+            (true, icons::CARET_RIGHT, tr("Scroll forward"), pos2(view.right() - 28.0, y)),
+        ] {
+            let more = if forward { x + view.width() < out.content_size.x - 1.0 } else { x > 1.0 };
+            if more && strip_arrow(ui, turn.with(forward), icon, label, at) {
+                let to = page_turn(x, step, view.width() + ui.spacing().item_spacing.x, forward);
+                ui.data_mut(|d| d.insert_temp(turn, x - to));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     near_end
+}
+
+/// Offset a page further or back from offset `x`, with a card on the left edge. A card cut off at the edge comes fully into view.
+/// `width` includes the gap after the last card, as `step` does.
+fn page_turn(x: f32, step: f32, width: f32, forward: bool) -> f32 {
+    let page = (width / step).floor().max(1.0);
+    // Resting on a card, give or take rounding, is not past it.
+    let at = x / step;
+    (if forward { (at + 0.01).floor() + page } else { ((at - 0.01).ceil() - page).max(0.0) }) * step
+}
+
+/// Not a Tab stop: Tab already walks through the cards themselves.
+fn strip_arrow(ui: &egui::Ui, id: egui::Id, icon: &str, label: &str, center: egui::Pos2) -> bool {
+    let r = ui.interact(egui::Rect::from_center_size(center, vec2(44.0, 44.0)), id, Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    ui.painter().circle(center, 21.0, Color32::from_black_alpha(if r.hovered() { 235 } else { 190 }), egui::Stroke::new(1.0, Color32::from_white_alpha(60)));
+    ui.painter().text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::new(20.0, phosphor()), Color32::WHITE);
+    r.clicked()
 }
 
 /// Makes a painted card a checkbox: a round check in its top-left corner, and an accent ring when selected.
