@@ -101,9 +101,25 @@ fn release_day(released: &str) -> Option<&str> {
     Some(day)
 }
 
-/// Numbered episodes released on `since..=today` (`YYYY-MM-DD`), in list order.
-pub(crate) fn recent_episodes(videos: Vec<Video>, since: &str, today: &str) -> Vec<Video> {
-    videos.into_iter().filter(|v| v.episode.is_some() && v.season != Some(0) && v.released.as_deref().and_then(release_day).is_some_and(|d| d >= since && d <= today)).collect()
+/// Recent and upcoming episodes in list order. Only today's releases belong to both lists.
+pub(crate) fn episode_windows(videos: Vec<Video>, today: i64) -> (Vec<Video>, Vec<Video>) {
+    let since = date_string(today - (NEW_EPISODE_DAYS - 1));
+    let until = date_string(today + CALENDAR_DAYS);
+    let today = date_string(today);
+    let (mut recent, mut upcoming) = (Vec::new(), Vec::new());
+    for video in videos.into_iter().filter(|v| v.episode.is_some() && v.season != Some(0)) {
+        let Some(day) = video.released.as_deref().and_then(release_day) else { continue };
+        match day.cmp(today.as_str()) {
+            std::cmp::Ordering::Less if day >= since.as_str() => recent.push(video),
+            std::cmp::Ordering::Equal => {
+                recent.push(video.clone());
+                upcoming.push(video);
+            }
+            std::cmp::Ordering::Greater if day <= until.as_str() => upcoming.push(video),
+            _ => {}
+        }
+    }
+    (recent, upcoming)
 }
 
 /// How far ahead the Library calendar looks.
@@ -331,12 +347,23 @@ mod tests {
             v("special", Some(0), Some("2024-03-05")),
             v("undated", Some(1), None),
         ];
-        let ids: Vec<_> = recent_episodes(vs, "2024-02-20", "2024-03-06").into_iter().map(|v| v.id).collect();
-        assert_eq!(ids, ["new"]);
+        let today = 19788; // 2024-03-06
+        let ids = |vs: Vec<Video>| vs.into_iter().map(|v| v.id).collect::<Vec<_>>();
+        let (recent, upcoming) = episode_windows(vs, today);
+        assert_eq!(ids(recent), ["new"]);
+        assert_eq!(ids(upcoming), ["future"]);
         // Both ends of the window are inclusive; a day outside either is not.
-        let edge = vec![v("before", Some(1), Some("2024-02-19")), v("since", Some(1), Some("2024-02-20")), v("today", Some(1), Some("2024-03-06")), v("after", Some(1), Some("2024-03-07"))];
-        let ids: Vec<_> = recent_episodes(edge, "2024-02-20", "2024-03-06").into_iter().map(|v| v.id).collect();
-        assert_eq!(ids, ["since", "today"]);
+        let edge = vec![
+            v("before", Some(1), Some("2024-02-21")),
+            v("since", Some(1), Some("2024-02-22")),
+            v("today", Some(1), Some("2024-03-06")),
+            v("after", Some(1), Some("2024-03-07")),
+            v("until", Some(1), Some("2024-04-05")),
+            v("outside", Some(1), Some("2024-04-06")),
+        ];
+        let (recent, upcoming) = episode_windows(edge, today);
+        assert_eq!(ids(recent), ["since", "today"]);
+        assert_eq!(ids(upcoming), ["today", "after", "until"]);
     }
 
     #[test]

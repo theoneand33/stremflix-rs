@@ -1392,14 +1392,12 @@ impl App {
                     sort_episodes(&mut videos);
                     self.apply_imported_watched(&meta, &videos);
                     self.auto_episodes(&meta, &videos);
-                    let today = unix_days();
                     self.upcoming.retain(|(m, _)| m.id != meta.id);
-                    let ahead = recent_episodes(videos.clone(), &date_string(today), &date_string(today + CALENDAR_DAYS));
-                    if self.saved.iter().any(|t| t.key == key::item("series", &meta.id)) && !ahead.is_empty() {
-                        self.upcoming.push((meta.clone(), ahead));
-                    }
-                    let videos = recent_episodes(videos, &date_string(today - (NEW_EPISODE_DAYS - 1)), &date_string(today));
                     if self.saved.iter().any(|t| t.key == key::item("series", &meta.id)) {
+                        let (videos, ahead) = episode_windows(videos, unix_days());
+                        if !ahead.is_empty() {
+                            self.upcoming.push((meta.clone(), ahead));
+                        }
                         // Also with no recent episode: seeds the series' marker so its next one notifies.
                         let ids: Vec<&str> = videos.iter().map(|v| v.id.as_str()).collect();
                         let saved_ids: Vec<&str> = self.saved.iter().filter_map(|t| key::id_of(&t.key, "series")).collect();
