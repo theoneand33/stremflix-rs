@@ -196,11 +196,14 @@ pub(crate) async fn hashed_subs(client: AddonClient, l: SubLookup, url: &str, su
         addon_subs(concurrently(l.addons.clone(), ask).await)
     };
     let mut out = ask.await;
-    for s in subs {
-        if !out.iter().any(|(u, _)| *u == s.0) {
-            out.push(s);
-        }
+    if out.is_empty() {
+        return subs;
     }
+    // Only a hash match supersedes earlier labels for the same URL.
+    let matched: std::collections::HashSet<_> = out.iter().map(|(url, _)| url.as_str()).collect();
+    let mut earlier = subs;
+    earlier.retain(|(url, _)| !matched.contains(url.as_str()));
+    out.extend(earlier);
     out
 }
 
@@ -332,9 +335,10 @@ mod tests {
         let hints = stremflix_rs::addon::BehaviorHints { video_hash: Some("8e245d9679d31e12".into()), ..Default::default() };
         let l = |hints| SubLookup { addons: vec![format!("{base}/manifest.json")], kind: "movie".into(), id: test_addon::META_ID.into(), hints, headers: vec![] };
         let test_en = (format!("{base}/subs/test-en.vtt"), "eng".to_string());
-        let old = vec![("https://x.example/a.srt".to_string(), "fre".to_string()), test_en.clone()];
+        let other = "https://x.example/a.srt".to_string();
+        let old = vec![(other.clone(), "fre".into()), (other, "eng".into()), (test_en.0.clone(), "und".into()), test_en.clone()];
         let out = hashed_subs(AddonClient::new(), l(hints.clone()), "/local/file.mkv", old.clone()).await;
-        assert_eq!(out, [test_en, old[0].clone()], "match first, deduped by URL");
+        assert_eq!(out, [test_en, old[0].clone(), old[1].clone()], "only matched URLs replace earlier labels");
         let out = hashed_subs(AddonClient::new(), l(Default::default()), "/local/file.mkv", old.clone()).await;
         assert_eq!(out, old, "no hash: unchanged");
         // An addon that never answers times out alone; the fast one's match is kept.
