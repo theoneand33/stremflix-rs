@@ -915,7 +915,7 @@ impl App {
     /// The banner's queue button. A series has none: its episodes are queued one by one.
     fn title_queue_menu(&mut self, ui: &mut egui::Ui, meta: &MetaPreview) {
         if meta.kind != "series"
-            && let Some(change) = queue_menu(ui, round_pill(icons::QUEUE), &self.play_queue, || queued_title(meta, None))
+            && let Some(change) = queue_menu(ui, round_pill(ui, icons::QUEUE), &self.play_queue, || queued_title(meta, None))
         {
             self.apply_queue_change(change);
         }

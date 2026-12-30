@@ -102,7 +102,7 @@ impl App {
 
     pub(crate) fn folder_menu(&mut self, ui: &mut egui::Ui, titles: &[SavedTitle], bulk: bool) {
         let label = tr("Add to folder");
-        let button = if bulk { small_pill(ui, label) } else { round_pill(icons::LIST_PLUS) };
+        let button = if bulk { small_pill(ui, label) } else { round_pill(ui, icons::LIST_PLUS) };
         let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let r = menu_button(ui, button, config, |ui| {
             ui.set_width(320.0);

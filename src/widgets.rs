@@ -13,8 +13,6 @@ pub const RAISED: Color32 = Color32::from_rgb(28, 25, 23);
 /// rgba(231, 229, 228, 0.08), premultiplied.
 pub const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(18, 18, 18, 20);
 pub const MUTED: Color32 = Color32::from_rgb(120, 113, 108);
-/// Text on the light gray Play pill.
-const INK: Color32 = Color32::from_rgb(15, 23, 42);
 /// Fill of the dark round and pill buttons, and the hovered shade.
 const DARK_BUTTON: [Color32; 2] = [Color32::from_rgb(41, 40, 46), Color32::from_rgb(58, 56, 64)];
 /// Text and icons on the dark buttons.
@@ -244,15 +242,7 @@ pub fn focus_ring(ui: &egui::Ui, r: &egui::Response, radius: u8) {
     }
 }
 
-/// Sets the fill of the button drawn next in `ui`: `fill` = [normal, hovered], no outline.
-pub fn pill_style(ui: &mut egui::Ui, fill: [Color32; 2], fg: Color32) {
-    let w = &mut ui.visuals_mut().widgets;
-    for (st, f) in [(&mut w.inactive, fill[0]), (&mut w.hovered, fill[1]), (&mut w.active, fill[1])] {
-        (st.weak_bg_fill, st.bg_stroke, st.fg_stroke.color) = (f, egui::Stroke::NONE, fg);
-    }
-}
-
-/// Fully rounded button; takes its colors from `pill_style`.
+/// Fully rounded button; `on_glass` gives it its colors.
 fn pill_widget<'a>(text: &str, size: f32, min: egui::Vec2) -> egui::Button<'a> {
     let rt = |s: &str, family| RichText::new(s).size(size).strong().family(family);
     // A leading icon ("<icon>  Label") is drawn in Phosphor, not Inter; see `phosphor`.
@@ -274,40 +264,42 @@ fn with_widgets<R>(ui: &mut egui::Ui, style: impl FnOnce(&mut egui::Ui), add: im
     r
 }
 
-/// Adds the button `add` makes from `button` on a glass backing; `fill` = [normal, hovered].
-/// `radius` is `None` for a fully rounded button.
-fn on_glass<'a, R>(ui: &mut egui::Ui, button: egui::Button<'a>, radius: Option<u8>, fill: [Color32; 2], fg: Color32, add: impl FnOnce(&mut egui::Ui, egui::Button<'a>) -> (egui::Response, R)) -> (egui::Response, R) {
+/// Adds the button `add` makes from `button` on a backing of `tone`.
+fn on_glass<'a, R>(ui: &mut egui::Ui, button: egui::Button<'a>, tone: Tone, add: impl FnOnce(&mut egui::Ui, egui::Button<'a>) -> (egui::Response, R)) -> (egui::Response, R) {
     // The backing goes under the label, but its size and state are known only after the button is added.
     let slot = ui.painter().add(egui::Shape::Noop);
     let button = button.fill(Color32::TRANSPARENT).stroke(egui::Stroke::NONE);
-    let (r, state_fill, inner) = with_widgets(ui, |ui| pill_style(ui, fill, fg), |ui| {
-        let (r, inner) = add(ui, button);
-        let state_fill = if r.enabled() { ui.style().interact(&r).weak_bg_fill } else { fill[0] };
-        (r, state_fill, inner)
-    });
+    let label = |ui: &mut egui::Ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for st in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            // An outline would widen the button.
+            (st.bg_stroke, st.fg_stroke.color) = (egui::Stroke::NONE, tone.fg);
+        }
+    };
+    let (r, inner) = with_widgets(ui, label, |ui| add(ui, button));
+    let highlight = r.enabled() && (r.hovered() || r.has_focus() || r.is_pointer_button_down_on());
     let mut painter = ui.painter().clone();
     // A button disabled on its own, not with its whole ui, is faded by egui; fade its backing too.
     if !r.enabled() && ui.is_enabled() {
         painter.multiply_opacity(ui.visuals().disabled_alpha());
     }
-    painter.set(slot, glass(ui.ctx(), r.rect, radius.unwrap_or_else(|| pill_radius(r.rect)), state_fill));
+    painter.set(slot, tone.glass(ui.ctx(), r.rect, highlight));
     (r, inner)
 }
 
 /// A button and the colors of its glass, for `menu_button`.
 pub struct GlassButton<'a> {
     button: egui::Button<'a>,
-    fill: [Color32; 2],
-    fg: Color32,
+    tone: Tone,
 }
 
 /// `button` on glass, opening a menu with `content`.
-pub fn menu_button<R>(ui: &mut egui::Ui, GlassButton { button, fill, fg }: GlassButton, config: egui::containers::menu::MenuConfig, content: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Response, Option<egui::InnerResponse<R>>) {
-    on_glass(ui, button, None, fill, fg, |ui, b| egui::containers::menu::MenuButton::from_button(b).config(config).ui(ui, content))
+pub fn menu_button<R>(ui: &mut egui::Ui, GlassButton { button, tone }: GlassButton, config: egui::containers::menu::MenuConfig, content: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Response, Option<egui::InnerResponse<R>>) {
+    on_glass(ui, button, tone, |ui, b| egui::containers::menu::MenuButton::from_button(b).config(config).ui(ui, content))
 }
 
-fn pill_button(ui: &mut egui::Ui, text: &str, enabled: bool, size: f32, min: egui::Vec2, fill: [Color32; 2], fg: Color32) -> egui::Response {
-    let (r, ()) = on_glass(ui, pill_widget(text, size, min), None, fill, fg, |ui, b| (ui.add_enabled(enabled, b), ()));
+fn pill_button(ui: &mut egui::Ui, text: &str, enabled: bool, size: f32, min: egui::Vec2, tone: Tone) -> egui::Response {
+    let (r, ()) = on_glass(ui, pill_widget(text, size, min), tone, |ui, b| (ui.add_enabled(enabled, b), ()));
     let name = spoken(text);
     if name.is_empty() || name == text { r } else { r.accessible_name(name) }
 }
@@ -317,16 +309,67 @@ fn spoken(text: &str) -> String {
     text.chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect::<String>().trim().to_owned()
 }
 
-/// Light gray primary pill (Play) and dark secondary pill.
-pub fn white_fill() -> [Color32; 2] {
-    [Color32::from_rgba_unmultiplied(227, 227, 227, 204), Color32::from_rgb(240, 240, 240)]
+/// Colors of a glass control: body [normal, highlighted], rim, strength of the sheen, and label.
+#[derive(Clone, Copy)]
+pub struct Tone {
+    fill: [Color32; 2],
+    rim: Color32,
+    sheen: u8,
+    fg: Color32,
 }
-pub fn gray_fill() -> [Color32; 2] {
-    [Color32::from_rgba_unmultiplied(36, 35, 43, 220), Color32::from_rgba_unmultiplied(54, 53, 60, 225)]
+
+impl Tone {
+    /// The main action: pale frost, or smoke on the light theme.
+    pub fn primary(dark: bool) -> Self {
+        let fill = if dark { [faded(112, 111, 118, 214), faded(120, 119, 126, 230)] } else { [faded(52, 51, 58, 225), faded(78, 77, 84, 230)] };
+        Self { fill, rim: Color32::from_white_alpha(107), sheen: 26, fg: Color32::WHITE }
+    }
+
+    /// Every other action, and a choice that is off.
+    pub fn secondary(dark: bool) -> Self {
+        let (fill, fg) = if dark { ([faded(36, 35, 43, 220), faded(54, 53, 60, 225)], WARM_WHITE) } else { ([faded(212, 212, 214, 225), faded(226, 226, 228, 230)], Color32::BLACK) };
+        Self { fg, ..Self::plain(fill) }
+    }
+
+    /// A choice that is on: the glass tinted with `accent`.
+    pub fn on(dark: bool, accent: Color32) -> Self {
+        let mix = |base: Color32, t, alpha| {
+            let c = base.lerp_to_gamma(accent, t);
+            faded(c.r(), c.g(), c.b(), alpha)
+        };
+        if dark {
+            let base = Color32::from_rgb(36, 35, 43);
+            Self { fill: [mix(base, 0.5, 219), mix(base, 0.65, 225)], rim: mix(Color32::WHITE, 0.4, 153), sheen: 20, fg: Color32::WHITE }
+        } else {
+            Self { fill: [mix(Color32::WHITE, 0.3, 235), mix(Color32::WHITE, 0.4, 235)], rim: mix(Color32::WHITE, 0.7, 153), sheen: 20, fg: mix(Color32::BLACK, 0.5, 255) }
+        }
+    }
+
+    /// Glass with the neutral rim and sheen.
+    fn plain(fill: [Color32; 2]) -> Self {
+        Self { fill, rim: Color32::from_white_alpha(48), sheen: 16, fg: Color32::WHITE }
+    }
+
+    /// Backing of every filled button: a bright top edge over the body, and a sheen at its foot.
+    pub fn glass(&self, ctx: &egui::Context, rect: egui::Rect, highlight: bool) -> egui::Shape {
+        let radius = pill_radius(rect);
+        // One cached strip, stretched across the body.
+        let id = egui::Id::unique("glass-sheen");
+        let sheen = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+            let tex = ctx.load_texture("glass-sheen", egui::ColorImage::new([1, 2], vec![Color32::TRANSPARENT, Color32::WHITE]), egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        });
+        let shine = egui::epaint::RectShape::filled(rect, radius, Color32::from_white_alpha(self.sheen))
+            .with_texture(sheen.id(), egui::Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
+        let rim = egui::Shape::rect_stroke(rect, radius, egui::Stroke::new(1.0, self.rim), egui::StrokeKind::Inside);
+        let body = egui::Shape::rect_filled(rect.with_min_y(rect.top() + 1.0), radius, self.fill[highlight as usize]);
+        egui::Shape::Vec(vec![rim, body, shine.into()])
+    }
 }
-/// Fill and text color of a secondary button in the current theme.
-fn secondary(ui: &egui::Ui) -> ([Color32; 2], Color32) {
-    if ui.visuals().dark_mode { (gray_fill(), WARM_WHITE) } else { ([tint(ui, 34), tint(ui, 20)], ui.visuals().strong_text_color()) }
+
+fn faded(r: u8, g: u8, b: u8, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
 }
 
 /// Small secondary pill for toolbar actions (Uninstall, Clear, Stop …).
@@ -336,15 +379,14 @@ pub fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 // Disable the widget directly so it can still wrap inside horizontal_wrapped.
 pub fn small_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
-    let (fill, fg) = secondary(ui);
-    pill_button(ui, text, enabled, 14.0, vec2(0.0, 32.0), fill, fg)
+    let tone = Tone::secondary(ui.visuals().dark_mode);
+    pill_button(ui, text, enabled, 14.0, vec2(0.0, 32.0), tone)
 }
 
-/// Small white pill for the main action in a row (Install, Play …).
+/// Small pill for the main action in a row (Install, Play …).
 pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    // A white pill vanishes on the light panel.
-    let (fill, fg) = if ui.visuals().dark_mode { (white_fill(), INK) } else { ([Color32::BLACK, Color32::from_gray(60)], Color32::WHITE) };
-    pill_button(ui, text, true, 14.0, vec2(0.0, 32.0), fill, fg)
+    let tone = Tone::primary(ui.visuals().dark_mode);
+    pill_button(ui, text, true, 14.0, vec2(0.0, 32.0), tone)
 }
 
 /// Frameless accent-colored text button (Reset delay …).
@@ -355,8 +397,8 @@ pub fn link_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// Full-width button inside a player popover.
 pub fn block_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let min = vec2(ui.available_width(), 34.0);
-    let button = egui::Button::new(RichText::new(text).size(14.0).color(Color32::WHITE)).corner_radius(8).min_size(min);
-    on_glass(ui, button, Some(8), [16, 30].map(Color32::from_white_alpha), Color32::WHITE, |ui, b| (ui.add(b), ())).0
+    let button = egui::Button::new(RichText::new(text).size(14.0)).corner_radius(17).min_size(min);
+    on_glass(ui, button, Tone::secondary(true), |ui, b| (ui.add(b), ())).0
 }
 
 /// `question` with Yes and No after it; the answer.
@@ -389,17 +431,21 @@ pub fn confirm_button(ui: &mut egui::Ui, label: &str, question: &str, enabled: b
     yes
 }
 
-/// Rounded chip, accent-filled when selected.
+/// Rounded chip, tinted with the accent when selected.
 pub fn pill(ui: &mut egui::Ui, label: &str, selected: bool, role: egui::Role) -> egui::Response {
-    let fg = if selected { Color32::WHITE } else { ui.visuals().strong_text_color() };
-    let g = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::new(14.0, if selected { bold() } else { egui::FontFamily::Proportional }), fg);
+    let tone = toggle_tone(ui, selected);
+    let g = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::new(14.0, if selected { bold() } else { egui::FontFamily::Proportional }), tone.fg);
     let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 30.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(role, true, selected, label));
-    let fill = if selected { accent(ui.ctx()) } else { tint(ui, if r.hovered() { 30 } else { 16 }) };
-    ui.painter().add(glass(ui.ctx(), rect, 15, fill));
+    ui.painter().add(tone.glass(ui.ctx(), rect, r.hovered()));
     focus_ring(ui, &r, 15);
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, tone.fg);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn toggle_tone(ui: &egui::Ui, selected: bool) -> Tone {
+    let dark = ui.visuals().dark_mode;
+    if selected { Tone::on(dark, accent(ui.ctx())) } else { Tone::secondary(dark) }
 }
 
 /// Single-line filters scroll independently of the poster grid.
@@ -418,9 +464,9 @@ pub fn filter_chip(ui: &mut egui::Ui, label: &str, selected: bool, height: f32) 
     let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + height - 2.0, height), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
     let radius = (height / 2.0) as u8;
-    let color = if selected || r.hovered() { ui.visuals().strong_text_color() } else if height > 32.0 { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+    let color = if selected || r.hovered() { toggle_tone(ui, selected).fg } else if height > 32.0 { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
     if selected || r.hovered() {
-        ui.painter().add(glass(ui.ctx(), rect, radius, tint(ui, if selected { 26 } else { 13 })));
+        ui.painter().add(toggle_tone(ui, selected).glass(ui.ctx(), rect, r.hovered()));
     }
     ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
     focus_ring(ui, &r, radius);
@@ -1028,28 +1074,11 @@ fn pill_radius(rect: egui::Rect) -> u8 {
     (rect.height() * 0.5).ceil() as u8
 }
 
-/// Backing of every filled button: a narrow reflection above a neutral wash.
-/// Stretch one cached strip across the rounded fill.
-pub fn glass(ctx: &egui::Context, rect: egui::Rect, radius: u8, fill: Color32) -> egui::Shape {
-    let id = egui::Id::unique("glass-sheen");
-    let sheen = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
-        let pixels = vec![Color32::TRANSPARENT, Color32::from_white_alpha(16)];
-        let tex = ctx.load_texture("glass-sheen", egui::ColorImage::new([1, 2], pixels), egui::TextureOptions::LINEAR);
-        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-        tex
-    });
-    let shine = egui::epaint::RectShape::filled(rect, radius, Color32::WHITE)
-        .with_texture(sheen.id(), egui::Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
-    let rim = egui::Shape::rect_stroke(rect, radius, egui::Stroke::new(1.0, Color32::from_white_alpha(48)), egui::StrokeKind::Inside);
-    let body = egui::Shape::rect_filled(rect.with_min_y(rect.top() + 1.0), radius, fill);
-    egui::Shape::Vec(vec![rim, body, shine.into()])
-}
-
 /// Translucent, fully rounded backing of the header's nav group and search button.
 pub fn island(painter: &egui::Painter, rect: egui::Rect) {
     let radius = (rect.height() / 2.0) as u8;
     shadow(painter, rect, radius);
-    painter.add(glass(painter.ctx(), rect, pill_radius(rect), Color32::from_rgba_unmultiplied(9, 8, 10, 205)));
+    painter.add(Tone::plain([faded(9, 8, 10, 205); 2]).glass(painter.ctx(), rect, false));
 }
 
 const NAV_FONT: egui::FontId = egui::FontId::proportional(13.0);
@@ -1072,7 +1101,7 @@ pub fn nav_tab(ui: &mut egui::Ui, label: &str, current: bool) -> egui::Response 
 
 /// The current nav tab's pill; it slides between tabs, so the caller places it under them.
 pub fn nav_pill(ctx: &egui::Context, rect: egui::Rect) -> egui::Shape {
-    glass(ctx, rect, pill_radius(rect), Color32::from_white_alpha(17))
+    Tone::plain([Color32::from_white_alpha(17); 2]).glass(ctx, rect, false)
 }
 
 /// Round icon button on an `island`, like the header's search button.
@@ -1103,13 +1132,13 @@ pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) ->
 
 /// Small icon pill in a row of `small_button`s, for `menu_button`.
 pub fn small_round_pill<'a>(ui: &egui::Ui, icon: &str) -> GlassButton<'a> {
-    let (fill, fg) = secondary(ui);
-    GlassButton { button: egui::Button::new(RichText::new(icon).size(16.0).family(phosphor())).min_size(vec2(SMALL_ROUND, 32.0)).corner_radius(16), fill, fg }
+    let tone = Tone::secondary(ui.visuals().dark_mode);
+    GlassButton { button: egui::Button::new(RichText::new(icon).size(16.0).family(phosphor())).min_size(vec2(SMALL_ROUND, 32.0)).corner_radius(16), tone }
 }
 /// Like `small_button`, for `menu_button`.
 pub fn small_pill<'a>(ui: &egui::Ui, text: &str) -> GlassButton<'a> {
-    let (fill, fg) = secondary(ui);
-    GlassButton { button: pill_widget(text, 14.0, vec2(0.0, 32.0)), fill, fg }
+    let tone = Tone::secondary(ui.visuals().dark_mode);
+    GlassButton { button: pill_widget(text, 14.0, vec2(0.0, 32.0)), tone }
 }
 /// Width of a [`small_round_pill`]: the icon in egui's button padding.
 pub const SMALL_ROUND: f32 = 44.0;
@@ -1144,14 +1173,15 @@ pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
 
 /// Width `split_button` takes for `text`.
 pub fn split_button_width(ui: &egui::Ui, text: &str) -> f32 {
-    24.0 + 22.0 + ui.painter().layout_no_wrap(text.into(), egui::FontId::new(16.0, bold()), INK).size().x + 20.0 + 44.0
+    24.0 + 22.0 + ui.painter().layout_no_wrap(text.into(), egui::FontId::new(16.0, bold()), Color32::PLACEHOLDER).size().x + 20.0 + 44.0
 }
 
-/// Light gray split pill: a main action and a chevron for its options (Play | choose a source).
+/// Primary split pill: a main action and a chevron for its options (Play | choose a source).
 /// Returns the main and chevron responses.
 pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::Response, egui::Response) {
     let font = egui::FontId::new(16.0, bold());
-    let g = ui.painter().layout_no_wrap(text.into(), font, INK);
+    let tone = Tone::primary(ui.visuals().dark_mode);
+    let g = ui.painter().layout_no_wrap(text.into(), font, tone.fg);
     let (h, icon_w) = (46.0, 22.0);
     let main_w = 24.0 + icon_w + g.size().x + 20.0;
     let (rect, _) = ui.allocate_exact_size(vec2(split_button_width(ui, text), h), Sense::hover());
@@ -1165,7 +1195,7 @@ pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::
     shadow(p, rect, 23);
     // Hover lightens only the half under the pointer.
     for (r, rr, cr) in [(&main, main_rect, egui::CornerRadius { nw: 23, sw: 23, ne: 0, se: 0 }), (&arrow, arrow_rect, egui::CornerRadius { nw: 0, sw: 0, ne: 23, se: 23 })] {
-        p.with_clip_rect(rr.intersect(p.clip_rect())).add(glass(ui.ctx(), rect, 23, white_fill()[r.hovered() as usize]));
+        p.with_clip_rect(rr.intersect(p.clip_rect())).add(tone.glass(ui.ctx(), rect, r.hovered()));
         if r.has_focus() {
             p.rect_stroke(rr, cr, egui::Stroke::new(2.0, accent(ui.ctx())), egui::StrokeKind::Inside);
         }
@@ -1173,9 +1203,9 @@ pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::
     p.line_segment([pos2(main_rect.right(), rect.top() + 8.0), pos2(main_rect.right(), rect.bottom() - 8.0)], egui::Stroke::new(1.0, Color32::from_black_alpha(40)));
     // Play triangle, centroid on its slot's center.
     let c = pos2(main_rect.left() + 24.0 + icon_w / 2.0 - 2.0, rect.center().y);
-    p.add(egui::Shape::convex_polygon(vec![c + vec2(-5.0, -7.5), c + vec2(9.0, 0.0), c + vec2(-5.0, 7.5)], INK, egui::Stroke::NONE));
-    p.galley(pos2(main_rect.left() + 24.0 + icon_w + 2.0, rect.center().y - g.size().y / 2.0), g, INK);
-    p.text(arrow_rect.center() + vec2(-2.0, 0.0), egui::Align2::CENTER_CENTER, icons::CARET_DOWN, egui::FontId::new(16.0, phosphor()), INK);
+    p.add(egui::Shape::convex_polygon(vec![c + vec2(-5.0, -7.5), c + vec2(9.0, 0.0), c + vec2(-5.0, 7.5)], tone.fg, egui::Stroke::NONE));
+    p.galley(pos2(main_rect.left() + 24.0 + icon_w + 2.0, rect.center().y - g.size().y / 2.0), g, tone.fg);
+    p.text(arrow_rect.center() + vec2(-2.0, 0.0), egui::Align2::CENTER_CENTER, icons::CARET_DOWN, egui::FontId::new(16.0, phosphor()), tone.fg);
     (main.on_hover_cursor(egui::CursorIcon::PointingHand), arrow.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(arrow_label))
 }
 
@@ -1185,12 +1215,13 @@ pub fn round_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Respons
 }
 
 fn round_on_glass(ui: &mut egui::Ui, button: egui::Button) -> egui::Response {
-    on_glass(ui, button, None, gray_fill(), WARM_WHITE, |ui, b| (ui.add(b), ())).0
+    let tone = Tone::secondary(ui.visuals().dark_mode);
+    on_glass(ui, button, tone, |ui, b| (ui.add(b), ())).0
 }
 
 /// The button `round_button` shows, for `menu_button`.
-pub fn round_pill<'a>(icon: &str) -> GlassButton<'a> {
-    GlassButton { button: round_icon(icon), fill: gray_fill(), fg: WARM_WHITE }
+pub fn round_pill<'a>(ui: &egui::Ui, icon: &str) -> GlassButton<'a> {
+    GlassButton { button: round_icon(icon), tone: Tone::secondary(ui.visuals().dark_mode) }
 }
 
 fn round_icon<'a>(icon: &str) -> egui::Button<'a> {
@@ -1204,7 +1235,7 @@ pub fn saved_button(ui: &mut egui::Ui, detail: bool, opacity: f32, scale: f32) -
     }
     let size = 18.0;
     let check = egui::Atom::paint(vec2(size, size), move |ui, args| {
-        ui.painter().text(args.rect.center(), egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(size * scale, phosphor()), WARM_WHITE.gamma_multiply(opacity));
+        ui.painter().text(args.rect.center(), egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(size * scale, phosphor()), args.fallback_text_color.gamma_multiply(opacity));
     });
     let label = tr("Remove from library");
     round_on_glass(ui, round_content(check)).accessible_name(label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1220,14 +1251,15 @@ pub fn dark_pill(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Response {
 }
 
 fn paint_dark_pill(ui: &mut egui::Ui, icon: &str, label: &str, opacity: f32, scale: f32) -> egui::Response {
-    let text = ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(14.0), WARM_WHITE);
+    let tone = Tone::secondary(ui.visuals().dark_mode);
+    let text = ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(14.0), tone.fg);
     let (rect, r) = ui.allocate_exact_size(vec2(text.size().x + 63.0, 47.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let p = ui.painter();
-    p.add(glass(ui.ctx(), rect, 24, gray_fill()[r.hovered() as usize]));
+    p.add(tone.glass(ui.ctx(), rect, r.hovered()));
     focus_ring(ui, &r, 24);
-    p.text(pos2(rect.left() + 28.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::new(15.0 * scale, phosphor()), WARM_WHITE.gamma_multiply(opacity));
-    p.galley(pos2(rect.left() + 43.0, rect.center().y - text.size().y / 2.0), text, WARM_WHITE);
+    p.text(pos2(rect.left() + 28.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::new(15.0 * scale, phosphor()), tone.fg.gamma_multiply(opacity));
+    p.galley(pos2(rect.left() + 43.0, rect.center().y - text.size().y / 2.0), text, tone.fg);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1878,6 +1910,25 @@ mod tests {
         let label = idle.iter().position(|s| matches!(s, egui::Shape::Text(_))).unwrap();
         assert!(at < label);
         assert_ne!(fill, backing(&hovered, rect).1);
+    }
+
+    #[test]
+    fn labels_read_on_their_glass_in_both_themes() {
+        // WCAG contrast of the label on the glass over the page.
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        for (dark, page) in [(true, BG), (false, Color32::from_gray(245))] {
+            let on = ACCENTS.map(|(_, accent)| Tone::on(dark, accent));
+            for tone in [Tone::primary(dark), Tone::secondary(dark)].iter().chain(&on) {
+                for fill in tone.fill {
+                    let (a, b) = (light(page.blend(fill)), light(tone.fg));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "dark {dark}: {:?} on {fill:?} is {ratio}", tone.fg);
+                }
+            }
+        }
     }
 
     #[test]
