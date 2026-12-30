@@ -8,6 +8,24 @@ fn complete(items: Vec<LibraryItem>) -> LibraryScan {
 }
 
 #[test]
+fn saving_an_unchanged_setting_skips_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let observer = rusqlite::Connection::open(&path).unwrap();
+    // data_version changes when another connection commits a write.
+    let version = || observer.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0)).unwrap();
+
+    db.set_setting("theme", "dark").unwrap();
+    let initial = version();
+    db.set_setting("theme", "dark").unwrap();
+    assert_eq!(version(), initial);
+    db.set_setting("theme", "light").unwrap();
+    assert_ne!(version(), initial);
+    assert_eq!(db.setting("theme").unwrap().as_deref(), Some("light"));
+}
+
+#[test]
 fn data_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested/app.db");
