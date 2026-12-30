@@ -81,10 +81,15 @@ pub(crate) fn date_string(days: i64) -> String {
     jiff::Span::new().try_days(days).and_then(|n| jiff::civil::date(1970, 1, 1).checked_add(n)).map(|d| d.to_string()).unwrap_or_default()
 }
 
+fn release_day(released: &str) -> Option<&str> {
+    let day = released.get(..10)?;
+    day.parse::<jiff::civil::Date>().ok()?;
+    Some(day)
+}
+
 /// Numbered episodes released on `since..=today` (`YYYY-MM-DD`), in list order.
 pub(crate) fn recent_episodes(videos: Vec<Video>, since: &str, today: &str) -> Vec<Video> {
-    let day = |v: &Video| v.released.as_deref().and_then(|d| d.get(..10)).map(str::to_owned);
-    videos.into_iter().filter(|v| v.episode.is_some() && v.season != Some(0) && day(v).is_some_and(|d| d.as_str() >= since && d.as_str() <= today)).collect()
+    videos.into_iter().filter(|v| v.episode.is_some() && v.season != Some(0) && v.released.as_deref().and_then(release_day).is_some_and(|d| d >= since && d <= today)).collect()
 }
 
 /// How far ahead the Library calendar looks.
@@ -94,13 +99,12 @@ pub(crate) const CALENDAR_DAYS: i64 = 30;
 /// first, headed Today, Tomorrow, then the date. `released` is read as a UTC date (no timezone database);
 /// anything that is not `YYYY-MM-DD` is skipped.
 pub(crate) fn calendar_groups(entries: &[(MetaPreview, Vec<Video>)], today: i64) -> Vec<(String, Vec<(&MetaPreview, &Video)>)> {
-    let well_formed = |d: &str| d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
     let (from, to) = (date_string(today), date_string(today + CALENDAR_DAYS));
     let mut days: Vec<(&str, &MetaPreview, &Video)> = entries
         .iter()
         .flat_map(|(m, vs)| vs.iter().map(move |v| (m, v)))
         .filter(|(_, v)| v.episode.is_some() && v.season != Some(0))
-        .filter_map(|(m, v)| v.released.as_deref().and_then(|d| d.get(..10)).filter(|d| well_formed(d) && *d >= from.as_str() && *d <= to.as_str()).map(|d| (d, m, v)))
+        .filter_map(|(m, v)| v.released.as_deref().and_then(release_day).filter(|d| *d >= from.as_str() && *d <= to.as_str()).map(|d| (d, m, v)))
         .collect();
     days.sort_by(|a, b| (a.0, &a.1.name, a.2.season, a.2.episode).cmp(&(b.0, &b.1.name, b.2.season, b.2.episode)));
     let mut out: Vec<(String, Vec<(&MetaPreview, &Video)>)> = Vec::new();
@@ -116,8 +120,8 @@ pub(crate) fn calendar_groups(entries: &[(MetaPreview, Vec<Video>)], today: i64)
 
 /// An episode's release day, marked when it is after `today` (both `YYYY-MM-DD`): addons list episodes before they air, with no streams yet.
 pub(crate) fn episode_date(released: Option<&str>, today: &str) -> String {
-    let day: String = released.map(|d| d.chars().take(10).collect()).unwrap_or_default();
-    if day.as_str() > today { trf!("Airs {day}", day) } else { day }
+    let day = released.and_then(release_day).unwrap_or_default();
+    if day > today { trf!("Airs {day}", day) } else { day.into() }
 }
 
 pub(crate) fn season_label(season: Option<u32>) -> String {
@@ -150,7 +154,7 @@ pub(crate) fn episodes_ahead<'a>(episodes: &'a [Video], n: usize, today: &str, w
     let numbered = episodes.iter().any(|v| v.season.is_some_and(|s| s > 0));
     let regular: Vec<&Video> = episodes.iter().filter(|v| if numbered { v.season.is_some_and(|s| s > 0) } else { v.season.is_none() }).collect();
     let dated = regular.iter().any(|v| v.released.is_some());
-    let aired = |v: &Video| v.released.as_deref().map_or(!dated, |d| d.get(..10).is_some_and(|d| d <= today));
+    let aired = |v: &Video| v.released.as_deref().map_or(!dated, |d| release_day(d).is_some_and(|d| d <= today));
     let from = regular.iter().rposition(|v| watched(v)).map_or(0, |i| i + 1);
     regular[from..].iter().copied().filter(|v| aired(v) && !skip(v)).take(n).collect()
 }
@@ -247,6 +251,12 @@ mod tests {
     }
 
     #[test]
+    fn episode_labels_only_show_real_dates() {
+        assert_eq!(episode_date(Some("2024-02-29T12:00:00Z"), "2024-03-01"), "2024-02-29");
+        assert_eq!(episode_date(Some("2023-02-29"), "2023-02-01"), "");
+    }
+
+    #[test]
     fn calendar_window() {
         let meta = MetaPreview { id: "tt1".into(), kind: "series".into(), name: "Show".into(), ..Default::default() };
         let v = |id: &str, d: Option<&str>, season| Video { id: id.into(), title: None, season: Some(season), episode: Some(1), released: d.map(Into::into), thumbnail: None };
@@ -259,6 +269,7 @@ mod tests {
             v("past", Some(&date_string(today - 1)), 1),
             v("out", Some(&date_string(today + CALENDAR_DAYS + 1)), 1),
             v("bad", Some("2024-0x-10"), 1),
+            v("impossible", Some("2024-03-32"), 1),
             v("short", Some("2024"), 1),
             v("none", None, 1),
             v("special", Some(&t), 0),
@@ -278,6 +289,7 @@ mod tests {
         let v = |id: &str, season, rel: Option<&str>| Video { id: id.into(), title: None, season, episode: Some(1), released: rel.map(Into::into), thumbnail: None };
         let vs = vec![
             v("old", Some(1), Some("2024-01-01T00:00:00.000Z")),
+            v("impossible", Some(1), Some("2024-02-30")),
             v("new", Some(1), Some("2024-03-05T00:00:00.000Z")),
             v("future", Some(1), Some("2024-04-01")),
             v("special", Some(0), Some("2024-03-05")),
@@ -323,7 +335,7 @@ mod tests {
     fn episodes_ahead_are_the_next_aired_ones() {
         let v = |season, episode, released: Option<&str>| Video { id: format!("{season}:{episode}"), title: None, season: Some(season), episode: Some(episode), released: released.map(Into::into), thumbnail: None };
         let day = Some("2024-03-01T00:00:00.000Z");
-        let mut eps = vec![v(0, 1, day), v(1, 1, day), v(1, 2, day), v(1, 3, day), v(2, 1, Some("2024-03-06")), v(2, 2, Some("2024-03-07")), v(2, 3, None)];
+        let mut eps = vec![v(0, 1, day), v(1, 1, day), v(1, 2, day), v(1, 3, day), v(2, 1, Some("2024-03-06")), v(2, 2, Some("2024-03-07")), v(2, 3, None), v(2, 4, Some("2024-02-30"))];
         sort_episodes(&mut eps);
         let ahead = |n, seen: &[&str], skip: &[&str]| episodes_ahead(&eps, n, "2024-03-06", |v| seen.contains(&v.id.as_str()), |v| skip.contains(&v.id.as_str())).iter().map(|v| v.id.clone()).collect::<Vec<_>>();
         assert_eq!(ahead(2, &[], &[]), ["1:1", "1:2"], "a new series starts at the first episode");
