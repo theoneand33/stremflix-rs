@@ -674,6 +674,10 @@ pub fn chapter_skips(chapters: &[(f64, String)], dur: f64) -> Vec<Skip> {
         .collect()
 }
 
+fn language_code(s: &str) -> bool {
+    (2..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
 /// Validates a language preference for mpv's `alang`/`slang`: up to 8 comma-separated
 /// tokens like `en`, `eng`, `pt-BR`. Returns the normalized list (empty clears the preference).
 pub fn valid_langs(s: &str) -> Option<String> {
@@ -681,7 +685,7 @@ pub fn valid_langs(s: &str) -> Option<String> {
     let ok = |t: &str| {
         let mut parts = t.split('-');
         let head = parts.next().unwrap_or("");
-        (2..=3).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_alphabetic()) && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+        language_code(head) && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
     };
     (tokens.len() <= 8 && tokens.iter().all(|t| ok(t))).then(|| tokens.join(","))
 }
@@ -704,8 +708,12 @@ fn pick_sub(subs: &[(String, String)], slang: &str) -> Option<usize> {
     slang.split(',').map(primary).find_map(|want| subs.iter().position(|(_, l)| primary(l) == want))
 }
 
+fn region_code(s: &str) -> bool {
+    (s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic())) || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Subtitle files beside a local video as `(path, lang)`: `<stem>.<ext>` or `<stem>.<lang>.<ext>`, case-insensitive.
-/// Reads one directory listing, no recursion. `lang` is empty unless the tag is 2-3 letters.
+/// Reads one directory listing, no recursion. Recognizes language codes with an optional region (`pt-BR`, `es_419`).
 /// Returns nothing for URLs and paths that are not existing files.
 pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
     if video.to_string_lossy().contains("://") || !video.is_file() {
@@ -720,8 +728,13 @@ pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
             return None;
         }
         let tag = if base == stem { "" } else { base.strip_prefix(&stem)?.strip_prefix('.')? };
-        let lang = if (2..=3).contains(&tag.len()) && tag.bytes().all(|b| b.is_ascii_lowercase()) { tag } else { "" };
-        Some((e.path().to_string_lossy().into_owned(), lang.to_string()))
+        // Keep descriptive suffixes such as "en-forced" out of mpv's language field.
+        let lang = match tag.split_once(['-', '_']) {
+            Some((code, region)) if language_code(code) && region_code(region) => format!("{code}-{region}"),
+            _ if language_code(tag) => tag.to_owned(),
+            _ => String::new(),
+        };
+        Some((e.path().to_string_lossy().into_owned(), lang))
     }).collect();
     out.sort();
     out
@@ -1473,11 +1486,14 @@ mod tests {
     #[test]
     fn sidecar_matching() {
         let dir = tempfile::tempdir().unwrap();
-        for f in ["Movie.mkv", "movie.SRT", "Movie.en.ass", "Movie.pt-BR.vtt", "Movie2.srt", "Other.srt", "Movie.txt"] {
+        for f in ["Movie.mkv", "movie.SRT", "Movie.en.ass", "Movie.pt-BR.vtt", "Movie.es_419.srt", "Movie.en-forced.srt", "Movie2.srt", "Other.srt", "Movie.txt"] {
             std::fs::write(dir.path().join(f), "").unwrap();
         }
         let got: Vec<_> = sidecar_subs(&dir.path().join("Movie.mkv")).into_iter().map(|(p, l)| (Path::new(&p).file_name().unwrap().to_string_lossy().into_owned(), l)).collect();
-        assert_eq!(got, [("Movie.en.ass", "en"), ("Movie.pt-BR.vtt", ""), ("movie.SRT", "")].map(|(p, l)| (p.to_string(), l.to_string())));
+        let expected = [("Movie.en-forced.srt", ""), ("Movie.en.ass", "en"), ("Movie.es_419.srt", "es-419"), ("Movie.pt-BR.vtt", "pt-br"), ("movie.SRT", "")];
+        assert_eq!(got, expected.map(|(p, l)| (p.to_string(), l.to_string())));
+        assert_eq!(pick_sub(&got, "pt"), Some(3));
+        assert_eq!(pick_sub(&got, "es"), Some(2));
         assert!(sidecar_subs(Path::new("https://x/Movie.mkv")).is_empty());
         assert!(sidecar_subs(&dir.path().join("Missing.mkv")).is_empty());
     }
