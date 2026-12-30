@@ -73,7 +73,7 @@ When a file has chapters, the previous and next chapter buttons are beside Next 
 
 For local videos, put subtitle files in the same folder as the video. For example, `Movie.mkv` picks up `Movie.srt`, `Movie.en.ass` and `Movie.pt-BR.vtt`. A language preference of `pt` matches both `pt-BR` and `pt_BR`.
 
-For add-on and local subtitle files, `pt-BR` prefers Brazilian Portuguese. If that variant is missing, the player tries the first `pt` track before moving to the next language in your list.
+For add-on and local subtitle files, `pt-BR` prefers Brazilian Portuguese, including OpenSubtitles’ `pob` tag. If that variant is missing, the player tries other Portuguese tracks before moving to the next language in your list. Equivalent codes such as `pt` and `por` or `en` and `eng` match, with the requested code winning ties.
 
 The Subtitles panel loads a subtitle file by path, and so does dropping one (SRT, ASS, SSA, VTT, SUB) on the player. It also sets the font; Settings → Subtitles → Subtitle font takes the name of any installed one. Subtitles with a style of their own (ASS) keep their font. Subtitle and audio delay are remembered for each video (each episode on its own); others start at 0.
 

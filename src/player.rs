@@ -701,20 +701,21 @@ pub fn prefer_lang(slang: &str, lang: &str) -> Option<String> {
     valid_langs(&list.join(","))
 }
 
-/// Prefer the requested variant, then the first match for its primary language before trying
-/// the next preference. `en` and `eng` are different tokens, list both.
+/// Within each preference, favor the requested variant, then the original language code over aliases.
 fn pick_sub(subs: &[(String, String)], slang: &str) -> Option<usize> {
     fn primary(tag: &str) -> &str {
         tag.split(['-', '_']).next().unwrap_or_default()
     }
     slang.split(',').find_map(|want| {
-        if want.contains(['-', '_']) {
-            let tag = want.replace('_', "-");
-            if let Some(i) = subs.iter().position(|(_, l)| l.replace('_', "-").eq_ignore_ascii_case(&tag)) {
-                return Some(i);
+        let variant = lang::variant(want);
+        subs.iter().enumerate().filter_map(|(i, (_, tag))| {
+            let code = primary(tag).eq_ignore_ascii_case(primary(want));
+            if !code && !lang::same(want, tag) {
+                return None;
             }
-        }
-        subs.iter().position(|(_, l)| primary(l).eq_ignore_ascii_case(primary(want)))
+            let exact = variant.is_some() && lang::variant(tag) == variant;
+            Some((!exact, !code, i))
+        }).min().map(|(_, _, i)| i)
     })
 }
 
@@ -1662,6 +1663,20 @@ mod tests {
         assert_eq!(prefer_lang("fr,de,es,it,pt,ja,ko,ru", "en").as_deref(), Some("en,fr,de,es,it,pt,ja,ko"));
         assert_eq!(prefer_lang("en", "English"), None);
         assert_eq!(prefer_lang("en", " "), None);
+    }
+
+    #[test]
+    fn subtitle_aliases_keep_variant_and_language_priority() {
+        let subs = ["pt-PT", "pob", "eng", "fre", "pt_BR"].map(|l| (String::new(), l.to_owned()));
+        assert_eq!(pick_sub(&subs, "pt-BR"), Some(4));
+        assert_eq!(pick_sub(&subs[..4], "pt-BR"), Some(1));
+        assert_eq!(pick_sub(&subs, "pob"), Some(1));
+        assert_eq!(pick_sub(&subs, "en,fre"), Some(2));
+        assert_eq!(pick_sub(&subs, "fra"), Some(3));
+        assert_eq!(pick_sub(&[("file".into(), "por".into())], "pt-BR"), Some(0));
+        let mixed = ["pt-PT", "por-BR", "eng", "en"].map(|l| (String::new(), l.to_owned()));
+        assert_eq!(pick_sub(&mixed, "pt-BR"), Some(1));
+        assert_eq!(pick_sub(&mixed, "en"), Some(3));
     }
 
     #[test]
