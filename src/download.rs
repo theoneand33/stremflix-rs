@@ -19,7 +19,11 @@ fn safe_stem(title: &str) -> String {
     let stem = stem.trim();
     let stem = if stem.is_empty() { "download" } else { stem };
     // Windows reserves these device names even with an extension.
-    const RESERVED: [&str; 22] = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+    ];
     if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) { format!("_{stem}") } else { stem.to_string() }
 }
 
@@ -639,6 +643,10 @@ mod tests {
         assert_eq!(file_name(&"x".repeat(500), None).len(), 124);
         assert!(file_name(&"é".repeat(500), None).len() <= 124, "capped by bytes");
         assert_eq!(file_name("nul", None), "_nul.mkv");
+        assert_eq!(file_name("com¹", Some("a.mp4")), "_com¹.mp4");
+        assert_eq!(subtitle_name("LpT²", ""), "_LpT².srt");
+        assert_eq!(file_name("COM³", None), "_COM³.mkv");
+        assert_eq!(file_name("Film²", None), "Film².mkv");
         assert_eq!(subtitle_name("../x/Film: 2", "eng"), "___x_Film_ 2 eng.srt");
         assert_eq!(subtitle_name("Film", "../eng"), "Film ___eng.srt");
         assert_eq!(subtitle_name("Film", ""), "Film.srt");
