@@ -551,15 +551,17 @@ impl App {
 
     fn ui_calendar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let live: Vec<_> = saved_episode_rows(&self.upcoming, self.saved.iter().map(|t| t.key.as_str())).cloned().collect();
-        let groups = calendar_groups(&live, unix_days());
+        let show_empty = self.calendar_pending == 0 && !self.calendar_failed;
         if self.calendar_pending > 0 {
             loading(ui, tr("Checking upcoming episodes…"));
         } else if self.calendar_failed {
             if retry_row(ui, tr("Some series could not be checked.")) {
                 self.fetch_new_episodes(&ctx);
             }
-        } else if groups.is_empty() {
+        }
+        let live = saved_episode_rows(&self.upcoming, self.saved.iter().map(|t| t.key.as_str()));
+        let groups = calendar_groups(live, unix_days());
+        if show_empty && groups.is_empty() {
             muted(ui, tr("No upcoming episodes for saved series in the next 30 days."));
         }
         let mut cal_open = None;

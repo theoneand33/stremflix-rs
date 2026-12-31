@@ -141,10 +141,10 @@ pub(crate) const CALENDAR_DAYS: i64 = 30;
 /// Calendar entries (series, episode) grouped by release day within `today..=today+CALENDAR_DAYS`, earliest
 /// first, headed Today, Tomorrow, then the date. `released` is read as a UTC date (no timezone database);
 /// anything that is not `YYYY-MM-DD` is skipped.
-pub(crate) fn calendar_groups(entries: &[(MetaPreview, Vec<Video>)], today: i64) -> Vec<(String, Vec<(&MetaPreview, &Video)>)> {
+pub(crate) fn calendar_groups<'a>(entries: impl IntoIterator<Item = &'a (MetaPreview, Vec<Video>)>, today: i64) -> Vec<(String, Vec<(&'a MetaPreview, &'a Video)>)> {
     let (from, to) = (date_string(today), date_string(today + CALENDAR_DAYS));
     let mut days: Vec<(&str, &MetaPreview, &Video)> = entries
-        .iter()
+        .into_iter()
         .flat_map(|(m, vs)| vs.iter().map(move |v| (m, v)))
         .filter(|(_, v)| v.episode.is_some() && v.season != Some(0))
         .filter_map(|(m, v)| v.released.as_deref().and_then(release_day).filter(|d| *d >= from.as_str() && *d <= to.as_str()).map(|d| (d, m, v)))
