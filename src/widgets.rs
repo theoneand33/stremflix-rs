@@ -1422,18 +1422,25 @@ pub fn grid_card_size(width: f32) -> (usize, egui::Vec2) {
     (columns as usize, CARD * (w / CARD.x))
 }
 
+/// Runs `add` in `rect` without taking up space in `ui`: for card slots, which stick out of the page and would widen it.
+pub fn detached<R>(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    add(&mut ui.new_child(UiBuilder::new().max_rect(rect)))
+}
+
 /// Wrapping grid whose outer posters end on the edges of `ui`; `add` gets the number of columns and the size to draw each `card` at.
 pub fn card_grid(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, usize, egui::Vec2)) {
     let (columns, size) = grid_card_size(ui.available_width());
-    let mut slots = ui.available_rect_before_wrap().expand2(vec2(card_inset(size.x), 0.0));
+    let page = ui.available_rect_before_wrap();
+    let mut slots = page.expand2(vec2(card_inset(size.x), 0.0));
     // egui rounds each slot, which could wrap a last column that fits exactly.
     slots.max.x += 1.0;
-    ui.scope_builder(UiBuilder::new().max_rect(slots), |ui| {
+    let used = detached(ui, slots, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
             add(ui, columns, size);
-        });
+        }).response.rect
     });
+    ui.advance_cursor_after_rect(egui::Rect::from_x_y_ranges(page.x_range(), used.y_range()));
 }
 
 /// Height of the title and year lines under a card.
@@ -1662,10 +1669,14 @@ mod tests {
             ctx.run_ui(input, |ui| {
                 page = egui::Rect::from_min_size(pos2(20.0, 0.0), vec2(width as f32, 900.0));
                 posters.clear();
-                ui.scope_builder(UiBuilder::new().max_rect(page), |ui| card_grid(ui, |ui, columns, size| {
-                    assert!(size.x <= MAX_CARD_WIDTH, "{size:?} at {width}");
-                    posters.extend((0..columns).map(|i| card(ui, size, &i.to_string()).1));
-                }));
+                ui.scope_builder(UiBuilder::new().max_rect(page), |ui| {
+                    card_grid(ui, |ui, columns, size| {
+                        assert!(size.x <= MAX_CARD_WIDTH, "{size:?} at {width}");
+                        posters.extend((0..columns).map(|i| card(ui, size, &i.to_string()).1));
+                    });
+                    let used = ui.min_rect();
+                    assert!(page.expand(0.1).contains_rect(used) && used.height() > posters[0].height(), "{used:?} widens the page at {width}");
+                });
             }).drop_without_applying_deltas();
             let (first, last) = (posters[0], posters[posters.len() - 1]);
             assert!((first.top() - last.top()).abs() < 0.1, "the last column wrapped at {width}");
