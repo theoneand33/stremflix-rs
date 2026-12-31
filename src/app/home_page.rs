@@ -800,7 +800,8 @@ impl App {
         }
         let (strong, soft, weak) = (ui.visuals().strong_text_color(), ui.visuals().text_color(), ui.visuals().weak_text_color());
         let kind = title_kind(&meta.kind);
-        let in_lib = self.saved.iter().any(|t| t.key == key::item(&meta.kind, &meta.id));
+        let title_key = key::item(&meta.kind, &meta.id);
+        let in_lib = self.saved.iter().any(|t| t.key == title_key);
         let (mut do_play, mut choose) = (false, false);
         let capped = |text: &str, font: egui::FontId, color, width, rows| {
             let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
