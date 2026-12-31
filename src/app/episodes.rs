@@ -150,15 +150,14 @@ pub(crate) fn calendar_groups<'a>(entries: impl IntoIterator<Item = &'a (MetaPre
         .filter_map(|(m, v)| v.released.as_deref().and_then(release_day).filter(|d| *d >= from.as_str() && *d <= to.as_str()).map(|d| (d, m, v)))
         .collect();
     days.sort_by(|a, b| (a.0, &a.1.name, a.2.season, a.2.episode).cmp(&(b.0, &b.1.name, b.2.season, b.2.episode)));
-    let mut out: Vec<(String, Vec<(&MetaPreview, &Video)>)> = Vec::new();
-    for (d, m, v) in days {
-        let head = if d == from { tr("Today").to_string() } else if d == date_string(today + 1) { tr("Tomorrow").to_string() } else { d.to_string() };
-        match out.last_mut() {
-            Some((h, g)) if *h == head => g.push((m, v)),
-            _ => out.push((head, vec![(m, v)])),
-        }
-    }
-    out
+    let tomorrow = date_string(today + 1);
+    days.chunk_by(|a, b| a.0 == b.0)
+        .map(|day| {
+            let d = day[0].0;
+            let head = if d == from { tr("Today").to_string() } else if d == tomorrow { tr("Tomorrow").to_string() } else { d.to_string() };
+            (head, day.iter().map(|&(_, m, v)| (m, v)).collect())
+        })
+        .collect()
 }
 
 /// An episode's release day, marked when it is after `today` (both `YYYY-MM-DD`): addons list episodes before they air, with no streams yet.
@@ -354,6 +353,7 @@ mod tests {
             v("far", Some(&format!("{far}T00:00:00.000Z")), 1),
             v("tm", Some(&tm), 1),
             v("today", Some(&t), 1),
+            v("tm-later", Some(&format!("{tm}T22:00:00Z")), 2),
             v("past", Some(&date_string(today - 1)), 1),
             v("out", Some(&date_string(today + CALENDAR_DAYS + 1)), 1),
             v("bad", Some("2024-0x-10"), 1),
@@ -365,7 +365,7 @@ mod tests {
         let entries = [(meta, videos)];
         let g = calendar_groups(&entries, today);
         let shape: Vec<(&str, Vec<&str>)> = g.iter().map(|(h, e)| (h.as_str(), e.iter().map(|(_, v)| v.id.as_str()).collect())).collect();
-        assert_eq!(shape, vec![("Today", vec!["today"]), ("Tomorrow", vec!["tm"]), (far.as_str(), vec!["far"])]);
+        assert_eq!(shape, vec![("Today", vec!["today"]), ("Tomorrow", vec!["tm", "tm-later"]), (far.as_str(), vec!["far"])]);
         assert!(calendar_groups(&[], today).is_empty());
     }
 
