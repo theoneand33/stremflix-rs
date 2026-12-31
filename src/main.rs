@@ -1331,17 +1331,14 @@ impl App {
                 self.remember_view(&meta);
                 self.apply_imported_watched(&meta, &videos);
                 self.auto_episodes(&meta, &videos);
-                let key = |v: &Video| key::item(&meta.kind, &v.id);
-                // Open on the season of the episode in progress, else of the next unwatched one.
-                let resume = self.recent.iter().find_map(|p| videos.iter().find(|v| key(v) == p.key));
-                self.season = resume.or_else(|| start_episode(&videos, |v| self.watched_keys.contains(&key(v)))).and_then(|v| v.season);
                 (self.episodes, self.episode) = (videos, None);
                 self.selected = Some((meta.clone(), Vec::new(), Vec::new()));
+                self.season = self.next_up().and_then(|(v, _)| v.season);
                 self.scroll_top = true;
                 let Some((_, show)) = self.pending.take().filter(|(id, _)| *id == meta.id) else { return };
                 match show {
                     OnEpisodes::Mark(on) => {
-                        let keys: Vec<_> = self.episodes.iter().map(key).collect();
+                        let keys: Vec<_> = self.episodes.iter().map(|v| key::item(&meta.kind, &v.id)).collect();
                         self.set_watched_many(&keys, on);
                     }
                     OnEpisodes::Pick(id) => {
@@ -3550,6 +3547,21 @@ mod tests {
         let finale = app.next_progress(&meta, &app.episodes, &started.key, None);
         app.record_progress(Progress { position: 100.0, ..started }, finale);
         assert!(app.recent.is_empty(), "the finale ends the series");
+    }
+
+    #[test]
+    fn opening_a_series_selects_the_most_recent_matching_season() {
+        let (_dir, mut app) = test_app();
+        let series = stremflix_rs::addon::parse_meta(br#"{"meta":{"id":"tt1","type":"series","name":"S","videos":[
+            {"id":"tt1:1:1","season":1,"episode":1},{"id":"tt1:2:1","season":2,"episode":1}
+        ]}}"#).unwrap();
+        let meta = MetaPreview { id: "tt1".into(), kind: "series".into(), name: "S".into(), ..Default::default() };
+        app.recent = ["movie:tt1:1:1", "series:other", "series:tt1:2:1", "series:tt1:1:1"].into_iter().map(|key| Progress {
+            key: key.into(), title: "S".into(), source: String::new(), position: 5.0, duration: 60.0, poster: None,
+        }).collect();
+        app.handle(&egui::Context::default(), Msg::Episodes(meta, series, app.nav));
+        assert_eq!(app.season, Some(2));
+        assert_eq!(app.next_up().unwrap().0.id, "tt1:2:1");
     }
 
     #[test]

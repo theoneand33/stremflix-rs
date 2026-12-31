@@ -377,15 +377,16 @@ impl App {
         });
     }
 
+    fn episode_for_progress(&self, kind: &str, progress: &Progress) -> Option<&Video> {
+        let id = key::id_of(&progress.key, kind)?;
+        self.episodes.iter().find(|v| v.id == id)
+    }
+
     /// The episode Play starts on the open series, with its progress: the one in progress, else the next unwatched.
     pub(crate) fn next_up(&self) -> Option<(&Video, Option<&Progress>)> {
         let (meta, ..) = self.selected.as_ref()?;
         let key = |v: &Video| key::item(&meta.kind, &v.id);
-        // Compares ids without building a key per episode: this runs every frame.
-        let started = self.recent.iter().find_map(|p| {
-            let (_, id) = key::split(&p.key).filter(|(kind, _)| *kind == meta.kind)?;
-            Some((self.episodes.iter().find(|v| v.id == id)?, Some(p)))
-        });
+        let started = self.recent.iter().find_map(|p| Some((self.episode_for_progress(&meta.kind, p)?, Some(p))));
         started.or_else(|| Some((start_episode(&self.episodes, |v| self.watched_keys.contains(&key(v)))?, None)))
     }
 
@@ -393,7 +394,7 @@ impl App {
     pub(crate) fn play_series(&mut self, ctx: &egui::Context, resume: Option<Progress>, start: Start) {
         let Some(meta) = self.selected.as_ref().map(|(m, ..)| m.clone()) else { return };
         let (episode, progress) = match resume {
-            Some(p) => (self.episodes.iter().find(|v| key::item(&meta.kind, &v.id) == p.key).cloned(), Some(p)),
+            Some(p) => (self.episode_for_progress(&meta.kind, &p).cloned(), Some(p)),
             None => self.next_up().map_or((None, None), |(v, p)| (Some(v.clone()), p.cloned())),
         };
         if start != Start::Choose
