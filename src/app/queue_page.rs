@@ -137,7 +137,7 @@ impl App {
     /// Whether the profile may see `item`: a child-safe one doesn't when only addons hidden from it have streams for it.
     fn queue_allows(&self, item: &QueueItem) -> bool {
         match &item.what {
-            What::Title { meta, episode } if self.locked() => !self.addons_for("stream", &meta.kind, episode.as_ref().map_or(&meta.id, |v| &v.id)).is_empty(),
+            What::Title { meta, episode } if self.locked() => self.has_stream_addon(meta, episode.as_ref()),
             _ => true,
         }
     }

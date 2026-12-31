@@ -4187,6 +4187,17 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_queue_checks_each_episode_against_visible_stream_addons() {
+        let (dir, mut app) = test_app();
+        let items = queue_of_all_kinds(&mut app, dir.path());
+        app.child_pin = "1234".into();
+        let manifest = stremflix_rs::addon::parse_manifest(br#"{"id":"a","version":"1","name":"A","resources":["stream"],"types":["series"],"idPrefixes":["s:1:2"]}"#).unwrap();
+        app.addons.push(("a".into(), manifest));
+        assert_eq!(app.shown_queue().collect::<Vec<_>>(), [&items[1], &items[3]]);
+        assert_eq!(app.next_queued(), Some(&items[1]));
+    }
+
+    #[test]
     fn a_child_safe_profile_neither_shows_nor_clears_items_of_hidden_addons() {
         let (dir, mut app) = test_app();
         let items = queue_of_all_kinds(&mut app, dir.path());
