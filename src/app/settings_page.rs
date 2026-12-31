@@ -229,19 +229,7 @@ impl App {
                     self.sync_account(ctx, true);
                 }
                 if secondary_button(ui, tr("Sign out")).clicked() {
-                    let account = self.account();
-                    let cleared = self.db.transaction(|| settings::STREMIO_AUTH.clear(&self.db).and_then(|()| settings::STREMIO_EMAIL.clear(&self.db)));
-                    match cleared {
-                        Ok(()) => {
-                            // A running sync for this key is dropped when it ends.
-                            (self.account, self.account_busy, self.account_note) = (None, false, None);
-                            // Best effort: the key is already forgotten locally.
-                            if let Some(account) = account {
-                                self.rt.spawn(async move { account.logout().await.inspect_err(|e| stremflix_rs::elog!("Stremio sign-out: {e:#}")) });
-                            }
-                        }
-                        Err(e) => report(&mut self.error, format!("signing out: {e:#}")),
-                    }
+                    self.sign_out();
                 }
             });
             if let Some(note) = &self.account_note {
@@ -265,10 +253,10 @@ impl App {
             let email = self.login.0.trim().to_string();
             if go && !email.is_empty() && !self.login.1.is_empty() {
                 // Not kept after use, even if signing in fails.
-                let (client, password) = (self.client.clone(), std::mem::take(&mut self.login.1));
+                let (client, api, password) = (self.client.clone(), self.account_api.clone(), std::mem::take(&mut self.login.1));
                 self.account_busy = true;
                 self.spawn(ctx, async move {
-                    let key = Account::login(&client, &account_api(), &email, &password).await.map_err(|e| format!("Stremio sign-in: {e:#}"));
+                    let key = Account::login(&client, &api, &email, &password).await.map_err(|e| format!("Stremio sign-in: {e:#}"));
                     Ok(Msg::SignedIn(email, key))
                 });
             }
@@ -785,8 +773,7 @@ impl App {
     }
 
     fn settings_layout(&mut self, ui: &mut egui::Ui) {
-        let id = ui.make_persistent_id("section");
-        let mut current = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(Section::Appearance);
+        let mut current = self.settings_section;
         if ui.available_width() < 800.0 {
             chip_row(ui, |ui| {
                 for s in Section::ALL {
@@ -830,12 +817,12 @@ impl App {
                 });
             });
         }
-        ui.ctx().data_mut(|d| d.insert_temp(id, current));
+        self.settings_section = current;
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Section {
+pub(crate) enum Section {
     Appearance, Profile, Statistics, Home, Player, Shortcuts, Subtitles, Languages, Torrents, Downloads, Network, Data,
 }
 

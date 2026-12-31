@@ -18,6 +18,11 @@ const REPO: &str = match option_env!("STREMFLIX_RS_REPO") {
 };
 const NIGHTLY: &str = "nightly";
 
+/// Where users report bugs and share ideas.
+pub fn issues_url() -> String {
+    format!("https://github.com/{REPO}/issues")
+}
+
 /// Release page of a newer build than this one and its download for this platform, or `None` (also for source builds).
 pub async fn check(client: &AddonClient) -> Result<Option<(String, Option<String>)>> {
     let (Some(release), Some(commit)) = (RELEASE, COMMIT) else { return Ok(None) };

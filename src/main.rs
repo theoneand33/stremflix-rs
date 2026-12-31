@@ -482,6 +482,8 @@ struct App {
     /// Type and id of the movie whose details were last requested; older replies are dropped.
     details_want: Option<(String, String)>,
     scroll_top: bool,
+    /// Section shown in Settings.
+    settings_section: app::settings_page::Section,
     /// Scroll the stream picker into view on the next frame.
     show_streams: bool,
     /// Play's pop-up is open, or opens once the title being loaded arrives.
@@ -573,6 +575,7 @@ struct App {
     /// Stremio account sign-in form, and the signed-in email (set while a `stremio_auth` key is stored).
     login: (String, String),
     account: Option<String>,
+    account_api: String,
     /// A sign-in or sync is running.
     account_busy: bool,
     auto_sync: AutoSync,
@@ -912,6 +915,7 @@ impl App {
             adding: Default::default(),
             login: Default::default(),
             account,
+            account_api: account_api(),
             account_busy: false,
             auto_sync: AutoSync::default(),
             account_note: None,
@@ -1015,6 +1019,7 @@ impl App {
             details: None,
             details_want: None,
             scroll_top: false,
+            settings_section: app::settings_page::Section::Appearance,
             show_streams: false,
             choosing: false,
             no_streams: None,
@@ -2402,7 +2407,7 @@ mod tests {
         assert_eq!(health_error(&anyhow::Error::new(t).context("GET x")), "Timed out");
     }
 
-    fn test_app() -> (tempfile::TempDir, App) {
+    pub(crate) fn test_app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
         let app = App::new(dir.path().into(), vec![]).unwrap();
         (dir, app)
@@ -3142,6 +3147,7 @@ mod tests {
         let mut app = App::new(dir.path().into(), vec![]).unwrap();
         app.build_rows(&ctx);
         assert_eq!(app.rows[0].title, "Date night");
+        click_on(&mut app, &ctx, App::ui_settings, "Customize Home");
         click_on(&mut app, &ctx, App::ui_settings, "Reset");
         assert_eq!(app.rows[0].title, "Date night", "it asks first");
         click_on(&mut app, &ctx, App::ui_settings, "Yes");
@@ -3193,6 +3199,7 @@ mod tests {
         click(&mut app, "Clear the key for Playback stats");
         drop(app);
         let mut app = App::new(dir.path().into(), vec![]).unwrap();
+        click(&mut app, "Keyboard shortcuts");
         assert_eq!((shown(&app, Action::Mute).as_deref(), shown(&app, Action::Pause), shown(&app, Action::Stats)), (Some("K"), None, None), "kept across a restart");
         click(&mut app, "Reset all");
         assert_eq!(shown(&app, Action::Mute).as_deref(), Some("K"), "it asks first");

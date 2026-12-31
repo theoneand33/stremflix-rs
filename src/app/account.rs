@@ -57,7 +57,22 @@ impl App {
     /// The signed-in Stremio account.
     pub(crate) fn account(&self) -> Option<Account> {
         let auth_key = settings::STREMIO_AUTH.get(&self.db).ok().flatten()?;
-        Some(Account { client: self.client.clone(), api: account_api(), auth_key })
+        Some(Account { client: self.client.clone(), api: self.account_api.clone(), auth_key })
+    }
+
+    /// Forget the account here, and its key on the server.
+    pub(crate) fn sign_out(&mut self) {
+        let account = self.account();
+        let cleared = self.db.transaction(|| settings::STREMIO_AUTH.clear(&self.db).and_then(|()| settings::STREMIO_EMAIL.clear(&self.db)));
+        if let Err(e) = cleared {
+            return report(&mut self.error, format!("signing out: {e:#}"));
+        }
+        // A running sync for this key is dropped when it ends.
+        (self.account, self.account_busy, self.account_note) = (None, false, None);
+        // Best effort: the key is already forgotten locally.
+        if let Some(account) = account {
+            self.rt.spawn(async move { account.logout().await.inspect_err(|e| stremflix_rs::elog!("Stremio sign-out: {e:#}")) });
+        }
     }
 
     /// Upload what is newer here to the account, then take over the rest. `asked`: by the Sync button, so a failure

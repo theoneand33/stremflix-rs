@@ -32,8 +32,8 @@ Only the Linux Flatpak (Stremio 5) is tested against a real install; fixtures co
 
 ## Stremio account
 
-Settings → Profile → Stremio account signs in to api.strem.io and keeps addons, library (saved titles), watched marks and resume points in sync with it, like Stremio's own apps. A sync uploads what changed here, then downloads the rest. It runs at startup, a few seconds after a change, every 5 minutes while playing and when playback ends, before quitting, and with Sync now.
+Settings → Profile → Stremio account (or **Sign in to Stremio** in the profile menu) signs in to api.strem.io and keeps addons, library (saved titles), watched marks and resume points in sync with it, like Stremio's own apps. A sync uploads what changed here, then downloads the rest. It runs at startup, a few seconds after a change, every 5 minutes while playing and when playback ends, before quitting, and with Sync now.
 
 Where both sides changed the same title, the newer change wins, including removals. Addons added or removed on either side are added or removed on the other, in the order changed last; Stremio's protected addons can be removed here but stay on the account. Signing in merges both sides: what you removed here before that stays hidden here and is not removed from the account.
 
-The account doesn't hold streams, so a resume point from another device asks for a stream first (its play button picks one) and then starts at the saved position. Watched episodes are merged when the series' episode list loads. The auth key is stored in the local DB (owner-only on Linux and macOS); Sign out clears it there and tries to sign the key out on the server.
+The account doesn't hold streams, so a resume point from another device asks for a stream first (its play button picks one) and then starts at the saved position. Watched episodes are merged when the series' episode list loads. The auth key is stored in the local DB (owner-only on Linux and macOS); Sign out, also in the profile menu, clears it there and tries to sign the key out on the server.
