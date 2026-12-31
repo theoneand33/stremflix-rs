@@ -32,14 +32,12 @@ Set `STREMFLIX_RS_NO_DHT=1` for tests and any headless or offline run. Set `STRE
 ## Rules
 
 - Keep the app headless-friendly: no feature may require a display server beyond what Xvfb provides, a real audio device, or network access in tests. Use the test addon and fixtures.
-- Never hardcode addons, catalogs, trackers, or other content sources. No DRM circumvention.
+- No DRM circumvention.
 - Keep the UI thread free of blocking work: spawn on tokio and return results over mpsc with `ctx.request_repaint()`.
 - Route every reqwest client through the proxy setup in `addon.rs`; loopback and cast devices on the LAN (`cast/dlna.rs`) stay unproxied.
 - New behavior gets a test in `tests/` or a unit test next to the code. Parsers of addon or Stremio data must sanitize input.
-- Update README.md, ARCHITECTURE.md, or TODO.md when a change alters what they describe. Remove a TODO.md row when you finish the item.
-- Do not commit `*.db`, `demo-media/`, `opencode.json`, or `.claude/worktrees/`.
+- Update README.md, ARCHITECTURE.md, or TODO.md when a change alters what they describe. Do not commit `*.db`, `demo-media/`, `opencode.json`, or `.claude/worktrees/`.
 
 ## Pull requests
 
 - One concern per PR. Note unrelated findings as follow-ups instead of fixing them.
-- Conventional Commits for messages (`feat:`, `fix:`, `refactor:`, `docs:`).
