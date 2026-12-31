@@ -3,7 +3,19 @@
 use std::time::Duration;
 use stremflix_rs::addon::{MetaPreview, Video};
 use stremflix_rs::i18n::tr;
-use stremflix_rs::trf;
+use stremflix_rs::{key, trf};
+
+/// Cached episodes can outlive a library removal. Check current membership once
+/// per frame, skipping the library scan while there are no results.
+pub(crate) fn saved_episode_rows<'a>(
+    rows: &'a [(MetaPreview, Vec<Video>)],
+    saved_keys: impl Iterator<Item = &'a str> + 'a,
+) -> impl Iterator<Item = &'a (MetaPreview, Vec<Video>)> {
+    let ids = std::cell::LazyCell::new(move || {
+        saved_keys.filter_map(|k| key::id_of(k, "series")).collect::<std::collections::HashSet<_>>()
+    });
+    rows.iter().filter(move |(meta, _)| ids.contains(meta.id.as_str()))
+}
 
 /// How far back an episode's release date still counts as new.
 pub(crate) const NEW_EPISODE_DAYS: i64 = 14;
@@ -209,6 +221,19 @@ mod tests {
             id: id.to_string(), title: None, season: None, episode: None, released: None, thumbnail: None,
         }).collect();
         fresh_episodes(seen, series, &videos).into_iter().map(|v| v.id.clone()).collect()
+    }
+
+    #[test]
+    fn cached_episodes_keep_only_current_series_in_result_order() {
+        let rows = ["a:2", "removed", "film", "a"].map(|id| (MetaPreview { id: id.into(), ..Default::default() }, vec![]));
+        let keys = [key::item("series", "a"), key::item("movie", "film"), key::item("series", "a:2")];
+        let visits = std::cell::Cell::new(0);
+        let saved = || keys.iter().map(String::as_str).inspect(|_| visits.set(visits.get() + 1));
+        assert_eq!(saved_episode_rows(&[], saved()).count(), 0);
+        assert_eq!(visits.get(), 0);
+        let ids: Vec<_> = saved_episode_rows(&rows, saved()).map(|(m, _)| m.id.as_str()).collect();
+        assert_eq!(ids, ["a:2", "a"]);
+        assert_eq!(visits.get(), keys.len());
     }
 
     #[test]
