@@ -22,7 +22,7 @@ fn hero_opacity(ctx: &egui::Context, title: egui::Id, backdrop: bool, poster: bo
 
 /// Title of a row of cards, on their left edge: a card stands in from its slot by half of what it grows on hover.
 fn poster_heading(ui: &mut egui::Ui, title: &str) {
-    let inset = ((GROW - 1.0) * CARD.x / 2.0) as i8;
+    let inset = card_inset(CARD.x) as i8;
     egui::Frame::NONE.inner_margin(egui::Margin { left: inset, ..Default::default() }).show(ui, |ui| row_title(ui, title));
 }
 
@@ -385,6 +385,8 @@ impl App {
         let ui = &mut col;
         if let Some((meta, ..)) = &self.selected {
             let pinned = self.pins.iter().any(|m| m.kind == meta.kind && m.id == meta.id);
+            // Clear of the banner's edge.
+            ui.add_space(12.0);
             let pin = ui.horizontal_wrapped(|ui| {
                 let pin = secondary_button(ui, if pinned { tr("Unpin from Home") } else { tr("Pin to Home") }).clicked();
                 if secondary_button(ui, tr("Copy title")).clicked() {

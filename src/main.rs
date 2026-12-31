@@ -2896,6 +2896,23 @@ mod tests {
     }
 
     #[test]
+    fn library_cards_do_not_widen_the_page() {
+        let (_dir, mut app) = test_app();
+        for name in ["A", "B", "C", "D", "E"] {
+            app.toggle_saved(&MetaPreview { id: name.into(), kind: "movie".into(), name: name.into(), ..Default::default() });
+        }
+        app.reload_saved();
+        let ctx = egui::Context::default();
+        // A wider page would push its scroll bar off the window's edge.
+        page_frame(&ctx, vec![], |ui| {
+            let page = ui.max_rect().x_range();
+            app.ui_library(ui);
+            let used = ui.min_rect().x_range();
+            assert!(used.min >= page.min - 0.1 && used.max <= page.max + 0.1, "{used:?} in {page:?}");
+        });
+    }
+
+    #[test]
     fn dragged_card_follows_the_pointer_until_release_or_escape() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();

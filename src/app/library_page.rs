@@ -317,7 +317,7 @@ impl App {
         if !self.show_calendar && self.library_section == Calendar {
             self.library_section = Saved;
         }
-        ui.horizontal_wrapped(|ui| {
+        chip_row(ui, |ui| {
             for (section, label) in [(Saved, tr("Saved titles")), (Calendar, tr("Calendar")), (Downloads, tr("Downloads")), (Local, tr("Local files"))] {
                 if section == Calendar && !self.show_calendar {
                     continue;
@@ -421,8 +421,8 @@ impl App {
         let last = (((ui.clip_rect().bottom() - grid.top()) / step.y).ceil() as usize + 1).min(rows);
         ui.skip_ahead_auto_ids(first * columns);
         for i in first * columns..(last * columns).min(total) {
-            let origin = grid.min + vec2((i % columns) as f32 * step.x, (i / columns) as f32 * step.y);
-            ui.scope_builder(UiBuilder::new().max_rect(egui::Rect::from_min_size(origin, slot)), |ui| {
+            let origin = grid.min + vec2((i % columns) as f32 * step.x - card_inset(size.x), (i / columns) as f32 * step.y);
+            detached(ui, egui::Rect::from_min_size(origin, slot), |ui| {
                 if let Some(folder) = folders.get(i) {
                     dim_dragged(ui, folder.id, drag.as_ref().is_some_and(|d| d.carries_folder(folder.id)));
                     let (r, rect) = self.folder_card(ui, folder, size, &mut want);

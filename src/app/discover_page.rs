@@ -61,7 +61,7 @@ impl App {
         let d = &mut self.discover;
         browse_heading(ui, tr("Discover"));
         if kinds.len() > 1 {
-            ui.horizontal_wrapped(|ui| {
+            chip_row(ui, |ui| {
                 for k in &kinds {
                     if chip(ui, kind_label(k), d.kind == *k, egui::Role::RadioButton).clicked() {
                         d.kind = k.to_string();
@@ -89,7 +89,7 @@ impl App {
             });
         }
         for e in cur.2.pickers() {
-            ui.add_space(16.0);
+            ui.add_space(12.0);
             let at = d.extras.iter().find(|(n, _)| *n == e.name).map(|(_, value)| value);
             let optional = !cur.2.is_required(&e.name);
             let mut pick = None;
@@ -150,9 +150,7 @@ impl App {
                 if items.is_empty() && !self.discover.page.has_more() {
                     muted(ui, tr("Nothing in this catalog."));
                 }
-                let (columns, size) = grid_card_size(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                card_grid(ui, |ui, columns, size| {
                     for (i, &m) in items.iter().enumerate() {
                         let (r, rect) = card(ui, size, &m.name);
                         // About a row of cards before the end, so the next page is on its way when the grid runs out.

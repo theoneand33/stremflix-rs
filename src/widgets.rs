@@ -15,7 +15,7 @@ pub const BG: Color32 = Color32::from_rgb(12, 10, 9);
 pub const RAISED: Color32 = Color32::from_rgb(28, 25, 23);
 /// rgba(231, 229, 228, 0.08), premultiplied.
 pub const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(18, 18, 18, 20);
-pub const MUTED: Color32 = Color32::from_rgb(120, 113, 108);
+pub const MUTED: Color32 = Color32::from_rgb(138, 131, 126);
 /// Fill of the dark round and pill buttons, and the hovered shade.
 const DARK_BUTTON: [Color32; 2] = [Color32::from_rgb(41, 40, 46), Color32::from_rgb(58, 56, 64)];
 /// Text and icons on the dark buttons.
@@ -982,13 +982,15 @@ fn field_with_menu(ui: &mut egui::Ui, edit: egui::TextEdit, copyable: bool) -> e
 
 /// Labeled text field and its action button on one centered line.
 /// True when the button is pressed, or Enter in the field, with non-blank text (any text if `allow_blank`).
-/// `tip`: hover text of the button.
+/// `tip`: hover text of the button. Sets the space after it, so consecutive rows don't touch.
 pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, action: &str, tip: Option<&str>, allow_blank: bool) -> bool {
-    field_row(ui, label, |ui, l| {
+    let go = field_row(ui, label, |ui, l| {
         let (r, go) = action_field(ui, text, hint, action, tip, allow_blank);
         r.labelled_by(l);
         go
-    })
+    });
+    ui.add_space(8.0);
+    go
 }
 
 /// The field and button of a [`form_row`]: the field, and whether to act.
@@ -1312,6 +1314,9 @@ pub fn count_badge(ui: &egui::Ui, center: egui::Pos2, n: usize, a: f32) {
     }
 }
 
+/// Fill of the avatar, and the hovered shade; both dark enough for its white initial.
+const AVATAR: [Color32; 2] = [Color32::from_rgb(95, 98, 237), Color32::from_rgb(79, 82, 221)];
+
 /// Round avatar with the profile's initial, ringed like the header's profile button.
 pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
@@ -1319,7 +1324,7 @@ pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
     let c = rect.center();
     ui.painter().circle_filled(c, 19.0, Color32::from_rgba_unmultiplied(231, 229, 228, 40));
     ui.painter().circle_filled(c, 17.5, Color32::from_black_alpha(160));
-    ui.painter().circle_filled(c, 16.0, if r.hovered() { Color32::from_rgb(130, 133, 244) } else { Color32::from_rgb(99, 102, 241) });
+    ui.painter().circle_filled(c, 16.0, AVATAR[usize::from(r.hovered())]);
     focus_ring(ui, &r, 16);
     let badge = c + vec2(12.0, 12.0);
     ui.painter().circle_filled(badge, 8.0, Color32::from_gray(45));
@@ -1404,11 +1409,38 @@ pub const MAX_CARD_WIDTH: f32 = 224.0;
 /// A hovered or focused card's scale.
 pub const GROW: f32 = 1.0 + 8.0 / CARD.x;
 
+/// How far a card `width` wide stands in from each side of its slot: half of what it grows on hover.
+pub fn card_inset(width: f32) -> f32 {
+    width * (GROW - 1.0) / 2.0
+}
+
 /// Fit whole columns with room for hover growth and the gutter between slots.
+/// The outer posters end on the edges of `width`, so the grid of slots starts [`card_inset`] before it and ends as far after it.
 pub fn grid_card_size(width: f32) -> (usize, egui::Vec2) {
-    let columns = ((width + 8.0) / (MAX_CARD_WIDTH * GROW + 8.0)).ceil().max(1.0);
-    let w = (((width + 8.0) / columns - 8.0) / GROW).floor().max(1.0);
+    let columns = ((width + 2.0 * card_inset(MAX_CARD_WIDTH) + 8.0) / (MAX_CARD_WIDTH * GROW + 8.0)).ceil().max(1.0);
+    let w = ((width + 8.0 - 8.0 * columns) / (columns * GROW - (GROW - 1.0))).floor().max(1.0);
     (columns as usize, CARD * (w / CARD.x))
+}
+
+/// Runs `add` in `rect` without taking up space in `ui`: for card slots, which stick out of the page and would widen it.
+pub fn detached<R>(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    add(&mut ui.new_child(UiBuilder::new().max_rect(rect)))
+}
+
+/// Wrapping grid whose outer posters end on the edges of `ui`; `add` gets the number of columns and the size to draw each `card` at.
+pub fn card_grid(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, usize, egui::Vec2)) {
+    let (columns, size) = grid_card_size(ui.available_width());
+    let page = ui.available_rect_before_wrap();
+    let mut slots = page.expand2(vec2(card_inset(size.x), 0.0));
+    // egui rounds each slot, which could wrap a last column that fits exactly.
+    slots.max.x += 1.0;
+    let used = detached(ui, slots, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+            add(ui, columns, size);
+        }).response.rect
+    });
+    ui.advance_cursor_after_rect(egui::Rect::from_x_y_ranges(page.x_range(), used.y_range()));
 }
 
 /// Height of the title and year lines under a card.
@@ -1625,6 +1657,61 @@ pub fn qr_ui(ui: &mut egui::Ui, text: &str) {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_grid_row_holds_every_column_and_ends_on_the_page_edges() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        // 2310: slots that fill the row exactly, which rounding must not wrap.
+        for width in (200..2600).step_by(45).chain([2087, 2310, 2426]) {
+            let (mut page, mut posters) = (egui::Rect::NOTHING, vec![]);
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width as f32 + 40.0, 900.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                page = egui::Rect::from_min_size(pos2(20.0, 0.0), vec2(width as f32, 900.0));
+                posters.clear();
+                ui.scope_builder(UiBuilder::new().max_rect(page), |ui| {
+                    card_grid(ui, |ui, columns, size| {
+                        assert!(size.x <= MAX_CARD_WIDTH, "{size:?} at {width}");
+                        posters.extend((0..columns).map(|i| card(ui, size, &i.to_string()).1));
+                    });
+                    let used = ui.min_rect();
+                    assert!(page.expand(0.1).contains_rect(used) && used.height() > posters[0].height(), "{used:?} widens the page at {width}");
+                });
+            }).drop_without_applying_deltas();
+            let (first, last) = (posters[0], posters[posters.len() - 1]);
+            assert!((first.top() - last.top()).abs() < 0.1, "the last column wrapped at {width}");
+            assert!((first.left() - page.left()).abs() < 0.1, "{first:?} at {width}");
+            // Card widths are whole pixels, so each column can fall short by one.
+            assert!(last.right() < page.right() + 1.0 && page.right() - last.right() < posters.len() as f32 * GROW + 1.0, "{last:?} at {width}");
+        }
+    }
+
+    #[test]
+    fn consecutive_form_rows_do_not_touch() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut tops = vec![];
+        ctx.run_ui(Default::default(), |ui| {
+            tops.clear();
+            for label in ["Video path", "Folder path"] {
+                tops.push(ui.cursor().top());
+                form_row(ui, label, &mut String::new(), "", "Open", None, false);
+            }
+        }).drop_without_applying_deltas();
+        assert!(tops[1] - tops[0] >= 32.0 + 8.0, "{tops:?}");
+    }
+
+    #[test]
+    fn small_text_colors_are_readable_on_their_backgrounds() {
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        for (text, fill) in [(MUTED, BG), (MUTED, RAISED), (Color32::WHITE, AVATAR[0]), (Color32::WHITE, AVATAR[1])] {
+            let ratio = (light(text) + 0.05) / (light(fill) + 0.05);
+            assert!(ratio >= 4.5, "{ratio} on {fill:?}");
+        }
+    }
 
     #[test]
     fn selecting_a_tab_keeps_its_label_in_the_same_font() {
