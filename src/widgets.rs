@@ -477,6 +477,18 @@ impl Tone {
         }
     }
 
+    /// Part of the way `t` to `to`.
+    fn toward(&self, to: &Self, t: f32) -> Self {
+        let mix = |a: Color32, b| a.lerp_to_gamma(b, t);
+        Self {
+            fill: [mix(self.fill[0], to.fill[0]), mix(self.fill[1], to.fill[1])],
+            rim: mix(self.rim, to.rim),
+            sheen: egui::lerp(f32::from(self.sheen)..=f32::from(to.sheen), t).round() as u8,
+            fg: mix(self.fg, to.fg),
+            keep: egui::lerp(self.keep..=to.keep, t),
+        }
+    }
+
     /// Glass with the neutral rim and sheen.
     fn plain(fill: [Color32; 2]) -> Self {
         Self { fill, rim: Color32::from_white_alpha(48), sheen: 16, fg: Color32::WHITE, keep: 0.45 }
@@ -485,15 +497,9 @@ impl Tone {
     /// Backing of every filled button: a bright top edge over the body, and a sheen at its foot.
     pub fn glass(&self, ctx: &egui::Context, rect: egui::Rect, highlight: bool) -> egui::Shape {
         let radius = pill_radius(rect);
-        // One cached strip, stretched across the body.
-        let id = egui::Id::unique("glass-sheen");
-        let sheen = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
-            let tex = ctx.load_texture("glass-sheen", egui::ColorImage::new([1, 2], vec![Color32::TRANSPARENT, Color32::WHITE]), egui::TextureOptions::LINEAR);
-            ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-            tex
-        });
+        let sheen = strip(ctx, "glass-sheen", || vec![Color32::TRANSPARENT, Color32::WHITE]);
         let shine = egui::epaint::RectShape::filled(rect, radius, Color32::from_white_alpha(self.sheen))
-            .with_texture(sheen.id(), egui::Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
+            .with_texture(sheen, egui::Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
         let rim = egui::Shape::rect_stroke(rect, radius, egui::Stroke::new(1.0, self.rim), egui::StrokeKind::Inside);
         let body = egui::Shape::rect_filled(rect.with_min_y(rect.top() + 1.0), radius, self.fill[highlight as usize]);
         egui::Shape::Vec(vec![rim, body, shine.into()])
@@ -668,16 +674,62 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Respon
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-const SWITCH: egui::Vec2 = vec2(38.0, 22.0);
+const SWITCH: egui::Vec2 = vec2(46.0, 24.0);
+const KNOB: egui::Vec2 = vec2(24.0, 18.0);
 
-/// Paints the switch of the row `id`: a glass track that takes the accent, and a knob that slides.
+/// Shading of a switch from top to bottom, one step per point: white of that alpha, or black where negative.
+/// The track is sunk into its row: shadow under its top edge, light on its lower one.
+const TRACK_SHADE: [i16; 24] = [-130, -110, -80, -52, -30, -14, -5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 12, 40, 80];
+/// The knob is raised: light on its top edge, shadow around its foot.
+const KNOB_SHADE: [i16; 18] = [230, 120, 45, 12, 0, 0, 0, 0, 0, 0, 0, -4, -10, -18, -30, -44, -62, -84];
+
+/// The glass of a switch's track and the color of its knob.
+fn switch_look(dark: bool, accent: Color32, on: bool) -> (Tone, Color32) {
+    match (on, dark) {
+        // Deep glass on the light theme too: its pale one barely differs from a track that is off.
+        (true, _) => (Tone::on(true, accent), WARM_WHITE),
+        (false, true) => (Tone::secondary(true), Color32::from_rgb(168, 162, 158)),
+        (false, false) => (Tone::secondary(false), Color32::from_gray(110)),
+    }
+}
+
+/// Paints the switch of the row `id`: a sunken glass track that takes the accent, and a raised knob that slides.
 fn switch(ui: &egui::Ui, id: egui::Id, track: egui::Rect, on: bool) {
     let t = ui.ctx().animate_bool_with_time(id, on, 0.12);
-    let (p, off) = (ui.painter(), if ui.visuals().dark_mode { Color32::from_gray(66) } else { Color32::from_gray(170) });
-    p.rect(track, 11, off.lerp_to_gamma(accent(ui.ctx()), t), egui::Stroke::new(1.0, Color32::from_white_alpha(38)), egui::StrokeKind::Inside);
-    let knob = pos2(egui::lerp(track.left() + 11.0..=track.right() - 11.0, t), track.center().y);
-    p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(60));
-    p.circle_filled(knob, 8.0, Color32::WHITE);
+    let (p, ctx, dark) = (ui.painter(), ui.ctx(), ui.visuals().dark_mode);
+    let [(off, off_knob), (on, on_knob)] = [false, true].map(|on| switch_look(dark, accent(ctx), on));
+    p.add(off.toward(&on, t).glass(ctx, track, false));
+    p.add(shade(ctx, "switch-track", track, &TRACK_SHADE, 1.0));
+    let knob = knob_rect(track, t);
+    let shadow = egui::epaint::Shadow { offset: [0, 2], blur: 4, spread: 0, color: Color32::from_black_alpha(if dark { 150 } else { 90 }) };
+    p.add(shadow.as_shape(knob, pill_radius(knob)));
+    p.rect_filled(knob, pill_radius(knob), off_knob.lerp_to_gamma(on_knob, t));
+    // Softer on the gray knob, where full white is a hard line.
+    p.add(shade(ctx, "switch-knob", knob, &KNOB_SHADE, egui::lerp(0.5..=1.0, t)));
+}
+
+/// Where the knob is, `t` of the way from off to on: as far from the track's ends as from its long edges.
+fn knob_rect(track: egui::Rect, t: f32) -> egui::Rect {
+    let room = track.shrink((track.height() - KNOB.y) / 2.0);
+    egui::Rect::from_min_size(pos2(egui::lerp(room.left()..=room.right() - KNOB.x, t), room.top()), KNOB)
+}
+
+/// Light and shadow over the pill `rect`: `steps` from its top to its foot, white of that alpha, or black where negative, all scaled by `strength`.
+fn shade(ctx: &egui::Context, name: &'static str, rect: egui::Rect, steps: &[i16], strength: f32) -> egui::Shape {
+    let texture = strip(ctx, name, || steps.iter().map(|&a| if a < 0 { Color32::from_black_alpha(-a as u8) } else { Color32::from_white_alpha(a as u8) }).collect());
+    egui::epaint::RectShape::filled(rect, pill_radius(rect), Color32::WHITE.gamma_multiply(strength)).with_texture(texture, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))).into()
+}
+
+/// A one pixel wide texture of `colors` from top to bottom, made once per `name` and stretched across what it covers.
+fn strip(ctx: &egui::Context, name: &'static str, colors: impl FnOnce() -> Vec<Color32>) -> egui::TextureId {
+    let id = egui::Id::unique(name);
+    let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let colors = colors();
+        let texture = ctx.load_texture(name, egui::ColorImage::new([1, colors.len()], colors), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    texture.id()
 }
 
 /// Settings column width: fields of consecutive rows start at the same x.
@@ -2025,6 +2077,33 @@ mod tests {
                     let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                     assert!(ratio >= 4.5, "dark {dark}: {:?} on {fill:?} is {ratio}", tone.fg);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_moves_its_knob_from_end_to_end() {
+        let track = egui::Rect::from_min_size(pos2(100.0, 50.0), SWITCH);
+        let (off, on) = (knob_rect(track, 0.0), knob_rect(track, 1.0));
+        assert_eq!((off.left() - track.left(), track.right() - on.right()), (3.0, 3.0));
+        for knob in [off, on] {
+            assert_eq!((knob.size(), knob.center().y), (KNOB, track.center().y));
+        }
+    }
+
+    #[test]
+    fn a_switch_shows_its_knob_in_both_themes() {
+        // WCAG contrast of the knob on its track, before the shading.
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        for (dark, page) in [(true, BG), (false, Color32::WHITE)] {
+            for ((name, accent), on) in ACCENTS.iter().flat_map(|a| [(a, false), (a, true)]) {
+                let (tone, knob) = switch_look(dark, *accent, on);
+                let (a, b) = (light(page.blend(tone.fill[0])), light(knob));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 3.0, "dark {dark}, {name}, on {on}: {ratio}");
             }
         }
     }
