@@ -7,6 +7,9 @@ use std::sync::Arc;
 use stremflix_rs::i18n::{mark, tr};
 use stremflix_rs::trf;
 
+mod group;
+pub use group::{Group, Text, group, pane};
+
 /// Dark palette (warm "stone" grays): page, raised surface, hairline border, card year text.
 pub const BG: Color32 = Color32::from_rgb(12, 10, 9);
 pub const RAISED: Color32 = Color32::from_rgb(28, 25, 23);
@@ -67,12 +70,13 @@ pub fn apply_theme(ctx: &egui::Context, light: bool, accent: Color32) {
         let mut v = if is_light { egui::Visuals::light() } else { egui::Visuals::dark() };
         v.panel_fill = if is_light { Color32::from_gray(245) } else { BG };
         v.window_fill = if is_light { v.panel_fill } else { RAISED };
-        v.window_stroke = egui::Stroke::new(1.0, if is_light { Color32::from_gray(215) } else { HAIRLINE });
+        v.window_stroke = egui::Stroke::new(1.0, if is_light { Color32::from_gray(215) } else { Color32::from_white_alpha(30) });
+        v.popup_shadow = egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(if is_light { 45 } else { 150 }) };
         v.extreme_bg_color = if is_light { Color32::WHITE } else { RAISED };
         v.selection.bg_fill = accent;
         // Text on the accent: egui's own color is a blue that vanishes on it.
         v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
-        v.menu_corner_radius = 10.into();
+        v.menu_corner_radius = 12.into();
         if !is_light {
             // Keep the old dark palette: egui's defaults are dimmer than the grays used before theming.
             v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(214, 211, 209);
@@ -126,6 +130,7 @@ pub mod icons {
     pub const CHECK: &str = "\u{E182}";
     pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
     pub const PAUSE: &str = "\u{E39E}";
+    pub const PENCIL: &str = "\u{E3B4}";
     pub const PICTURE_IN_PICTURE: &str = "\u{E64C}";
     pub const PLAY: &str = "\u{E3D0}";
     pub const PLUS: &str = "\u{E3D4}";
@@ -318,8 +323,10 @@ impl<'a> Button<'a> {
 
     /// Adds the button `add` makes on its glass.
     fn add<R>(self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, egui::Button<'a>) -> (egui::Response, R)) -> (egui::Response, R) {
-        let tone = (self.tone)(ui.visuals().dark_mode);
         let large = self.height == LARGE;
+        let dark = ui.visuals().dark_mode;
+        let tone = (self.tone)(dark);
+        let tone = if large { tone.thin(dark) } else { tone };
         let icon_size = if large { 18.0 } else { 16.0 };
         let mut content = egui::Atoms::default();
         if let Some(icon) = self.icon {
@@ -388,13 +395,63 @@ pub struct Tone {
     rim: Color32,
     sheen: u8,
     fg: Color32,
+    /// How much of its body it keeps over a picture.
+    keep: f32,
+}
+
+/// Blurred copies of the pictures on the page, to show through the glass that floats over them.
+#[derive(Clone)]
+pub struct Frost {
+    /// Where the pictures are on screen.
+    pub area: egui::Rect,
+    /// Bottom first: one fades in over the other.
+    pub pictures: Vec<FrostPicture>,
+}
+
+#[derive(Clone)]
+pub struct FrostPicture {
+    pub texture: egui::TextureId,
+    /// The part of the picture shown in the area.
+    pub uv: egui::Rect,
+    pub opacity: f32,
+}
+
+/// Darkens the picture behind dark glass, so a label reads over a white one too.
+const FROST_SHADE: u8 = 110;
+
+impl Frost {
+    /// The pictures behind a fully rounded control at `rect`.
+    pub fn behind(&self, rect: egui::Rect, dark: bool) -> egui::Shape {
+        let shape = |p: &FrostPicture| {
+            let uv = |at: egui::Pos2| p.uv.lerp_inside((at - self.area.min) / self.area.size());
+            let shade = Color32::from_gray(if dark { FROST_SHADE } else { 255 }).gamma_multiply(p.opacity);
+            egui::epaint::RectShape::filled(rect, pill_radius(rect), shade).with_texture(p.texture, egui::Rect::from_min_max(uv(rect.min), uv(rect.max))).into()
+        };
+        egui::Shape::Vec(self.pictures.iter().map(shape).collect())
+    }
+
+    /// How much of what is under the pictures they hide together.
+    pub fn opacity(&self) -> f32 {
+        1.0 - self.pictures.iter().map(|p| 1.0 - p.opacity).product::<f32>()
+    }
+
+    pub fn faded(mut self, by: f32) -> Self {
+        self.pictures.iter_mut().for_each(|p| p.opacity *= by);
+        self
+    }
 }
 
 impl Tone {
+    /// Thinner, for a control over a picture, which shows through blurred (see [`Frost`]).
+    /// The light theme's pale glass needs its body to keep dark text readable.
+    fn thin(self, dark: bool) -> Self {
+        if dark { Self { fill: self.fill.map(|c| c.gamma_multiply(self.keep)), rim: self.rim.gamma_multiply(1.3), ..self } } else { self }
+    }
+
     /// The main action: pale frost, or smoke on the light theme.
     pub fn primary(dark: bool) -> Self {
         let fill = if dark { [faded(112, 111, 118, 214), faded(120, 119, 126, 230)] } else { [faded(52, 51, 58, 225), faded(78, 77, 84, 230)] };
-        Self { fill, rim: Color32::from_white_alpha(107), sheen: 26, fg: Color32::WHITE }
+        Self { fill, rim: Color32::from_white_alpha(107), sheen: 26, fg: Color32::WHITE, keep: 0.85 }
     }
 
     /// Every other action, and a choice that is off.
@@ -411,15 +468,15 @@ impl Tone {
         };
         if dark {
             let base = Color32::from_rgb(36, 35, 43);
-            Self { fill: [mix(base, 0.5, 219), mix(base, 0.65, 225)], rim: mix(Color32::WHITE, 0.4, 153), sheen: 20, fg: Color32::WHITE }
+            Self { fill: [mix(base, 0.5, 219), mix(base, 0.65, 225)], rim: mix(Color32::WHITE, 0.4, 153), sheen: 20, fg: Color32::WHITE, keep: 1.0 }
         } else {
-            Self { fill: [mix(Color32::WHITE, 0.3, 235), mix(Color32::WHITE, 0.4, 235)], rim: mix(Color32::WHITE, 0.7, 153), sheen: 20, fg: mix(Color32::BLACK, 0.5, 255) }
+            Self { fill: [mix(Color32::WHITE, 0.3, 235), mix(Color32::WHITE, 0.4, 235)], rim: mix(Color32::WHITE, 0.7, 153), sheen: 20, fg: mix(Color32::BLACK, 0.5, 255), keep: 1.0 }
         }
     }
 
     /// Glass with the neutral rim and sheen.
     fn plain(fill: [Color32; 2]) -> Self {
-        Self { fill, rim: Color32::from_white_alpha(48), sheen: 16, fg: Color32::WHITE }
+        Self { fill, rim: Color32::from_white_alpha(48), sheen: 16, fg: Color32::WHITE, keep: 0.45 }
     }
 
     /// Backing of every filled button: a bright top edge over the body, and a sheen at its foot.
@@ -570,16 +627,22 @@ pub fn slider_node(ui: &egui::Ui, r: &egui::Response, label: &str, value: f64, m
 
 /// Label on the left, `− value +` on the right; returns -1, 0 or 1.
 pub fn stepper(ui: &mut egui::Ui, label: &str, value: &str) -> i32 {
+    end_row(ui, label, 36.0, |ui, _| steps(ui, label, value))
+}
+
+/// Room for a stepper's value between its buttons.
+const STEPPER_VALUE: f32 = 56.0;
+
+/// The buttons and value of a [`stepper`], from the right.
+fn steps(ui: &mut egui::Ui, label: &str, value: &str) -> i32 {
     let mut step = 0;
-    end_row(ui, label, 36.0, |ui, _| {
-        if secondary_button(ui, "+").on_hover_text(trf!("Increase {label}", label)).clicked() {
-            step = 1;
-        }
-        ui.add_sized([56.0, 30.0], egui::Label::new(RichText::new(value).size(14.0).color(ui.visuals().strong_text_color())));
-        if secondary_button(ui, "−").on_hover_text(trf!("Decrease {label}", label)).clicked() {
-            step = -1;
-        }
-    });
+    if secondary_button(ui, "+").on_hover_text(trf!("Increase {label}", label)).clicked() {
+        step = 1;
+    }
+    ui.add_sized([STEPPER_VALUE, 30.0], egui::Label::new(RichText::new(value).size(14.0).color(ui.visuals().strong_text_color())));
+    if secondary_button(ui, "−").on_hover_text(trf!("Decrease {label}", label)).clicked() {
+        step = -1;
+    }
     step
 }
 
@@ -598,11 +661,20 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Respon
         p.rect_filled(rect.expand2(vec2(8.0, 0.0)), 6, tint(ui, 14));
     }
     p.text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), ui.visuals().text_color());
-    let t = ui.ctx().animate_bool_with_time(r.id, *on, 0.12);
-    let track = egui::Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(36.0, 20.0));
-    p.rect_filled(track, 10, Color32::from_gray(80).lerp_to_gamma(accent(ui.ctx()), t));
-    p.circle_filled(pos2(egui::lerp(track.left() + 10.0..=track.right() - 10.0, t), track.center().y), 7.0, Color32::WHITE);
+    switch(ui, r.id, egui::Rect::from_center_size(pos2(rect.right() - SWITCH.x / 2.0, rect.center().y), SWITCH), *on);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+const SWITCH: egui::Vec2 = vec2(38.0, 22.0);
+
+/// Paints the switch of the row `id`: a glass track that takes the accent, and a knob that slides.
+fn switch(ui: &egui::Ui, id: egui::Id, track: egui::Rect, on: bool) {
+    let t = ui.ctx().animate_bool_with_time(id, on, 0.12);
+    let (p, off) = (ui.painter(), if ui.visuals().dark_mode { Color32::from_gray(66) } else { Color32::from_gray(170) });
+    p.rect(track, 11, off.lerp_to_gamma(accent(ui.ctx()), t), egui::Stroke::new(1.0, Color32::from_white_alpha(38)), egui::StrokeKind::Inside);
+    let knob = pos2(egui::lerp(track.left() + 11.0..=track.right() - 11.0, t), track.center().y);
+    p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(60));
+    p.circle_filled(knob, 8.0, Color32::WHITE);
 }
 
 /// Settings column width: fields of consecutive rows start at the same x.
@@ -644,7 +716,7 @@ pub fn end_row<R>(ui: &mut egui::Ui, label: &str, height: f32, add: impl FnOnce(
 
 /// Width the action button `text` takes after a field: its text, padding and the gap before it.
 pub fn action_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::new(14.0, bold()), Color32::WHITE).size().x + 40.0
+    small_button_width(ui, text) + ui.spacing().item_spacing.x
 }
 
 /// Checkbox in a list to pick from, leaving `reserve` free on its right. `mixed`: only part of what it stands for is on.
@@ -665,19 +737,14 @@ pub fn check_row(ui: &mut egui::Ui, label: &str, on: &mut bool, mixed: bool, res
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Labeled dropdown over `(name, value)` choices; a value not listed shows as "Custom". True when one is picked.
-pub fn combo_row<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &mut T, choices: &[(&str, T)]) -> bool {
-    end_row(ui, label, 32.0, |ui, _| {
-        let shown = choices.iter().find(|c| c.1 == *value).map_or(tr("Custom"), |c| c.0);
-        let mut changed = false;
-        ui.spacing_mut().combo_width = 160.0; // one width down a column of dropdowns
-        dropdown(ui, label, label, shown, |ui| {
-            for (name, v) in choices {
-                changed |= ui.selectable_value(value, v.clone(), *name).changed();
-            }
-        });
-        changed
-    })
+/// One width down a column of dropdowns.
+pub const DROPDOWN: f32 = 180.0;
+
+/// Width of a [`dropdown`] that shows `text`: [`DROPDOWN`], or more for a longer text.
+pub fn dropdown_width(ui: &egui::Ui, text: &str) -> f32 {
+    let s = ui.spacing();
+    let text = ui.painter().layout_no_wrap(text.into(), egui::TextStyle::Button.resolve(ui.style()), Color32::PLACEHOLDER).size().x;
+    (text + s.icon_spacing + s.icon_width + 2.0 * s.button_padding.x).ceil().max(DROPDOWN)
 }
 
 /// Field look for the buttons drawn next in `ui`: field fill and a thin edge that brightens on hover and takes the accent while open.
@@ -687,7 +754,7 @@ pub fn field_style(ui: &mut egui::Ui) {
     let (field, edge, edge_hover) = if v.dark_mode { (v.extreme_bg_color, Color32::from_gray(60), Color32::from_gray(110)) } else { (v.extreme_bg_color, Color32::from_gray(205), Color32::from_gray(150)) };
     let w = &mut v.widgets;
     for (st, edge) in [(&mut w.inactive, edge), (&mut w.hovered, edge_hover), (&mut w.active, edge_hover), (&mut w.open, accent)] {
-        (st.weak_bg_fill, st.bg_stroke, st.corner_radius) = (field, egui::Stroke::new(1.0, edge), 6.into());
+        (st.weak_bg_fill, st.bg_stroke, st.corner_radius) = (field, egui::Stroke::new(1.0, edge), 8.into());
     }
 }
 
@@ -750,7 +817,7 @@ struct FieldMenu {
 /// Every `TextEdit` of the app goes through this, [`password_field`] or [`bare_text_field`]: egui's has no right-click Cut, Copy and Paste.
 /// `edit` must keep its automatic id.
 pub fn text_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
-    outlined(ui, |ui| field_with_menu(ui, edit, true))
+    outlined(ui, |ui| field_with_menu(ui, as_tall_as_a_button(edit), true))
 }
 
 /// A [`text_field`] without its look, where the panel around it is the field.
@@ -762,14 +829,19 @@ pub fn bare_text_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Respons
 fn outlined(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
     let r = with_widgets(ui, field_style, add);
     if r.has_focus() {
-        ui.painter().rect_stroke(r.rect, 6, egui::Stroke::new(1.0, accent(ui.ctx())), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r.rect, 8, egui::Stroke::new(1.0, accent(ui.ctx())), egui::StrokeKind::Inside);
     }
     r
 }
 
 /// A [`text_field`] with its text masked; the menu won't copy it.
 pub fn password_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
-    outlined(ui, |ui| field_with_menu(ui, edit.password(true), false))
+    outlined(ui, |ui| field_with_menu(ui, as_tall_as_a_button(edit).password(true), false))
+}
+
+/// A field and the button after it share their height.
+fn as_tall_as_a_button(edit: egui::TextEdit) -> egui::TextEdit {
+    edit.min_size(vec2(0.0, SMALL)).align(egui::Align2([Align::Min, Align::Center]))
 }
 
 fn field_with_menu(ui: &mut egui::Ui, edit: egui::TextEdit, copyable: bool) -> egui::Response {
@@ -1113,10 +1185,16 @@ fn pill_radius(rect: egui::Rect) -> u8 {
 }
 
 /// Translucent, fully rounded backing of the header's nav group and search button.
-pub fn island(painter: &egui::Painter, rect: egui::Rect) {
+/// `frost`: the picture it floats over, if any.
+pub fn island(painter: &egui::Painter, rect: egui::Rect, frost: Option<&Frost>) {
     let radius = (rect.height() / 2.0) as u8;
     shadow(painter, rect, radius);
-    painter.add(Tone::plain([faded(9, 8, 10, 205); 2]).glass(painter.ctx(), rect, false));
+    let mut body = 205.0;
+    if let Some(frost) = frost {
+        painter.add(frost.behind(rect, true));
+        body = egui::lerp(body..=70.0, frost.opacity());
+    }
+    painter.add(Tone::plain([faded(9, 8, 10, body as u8); 2]).glass(painter.ctx(), rect, false));
 }
 
 const NAV_FONT: egui::FontId = egui::FontId::proportional(13.0);
@@ -1143,10 +1221,10 @@ pub fn nav_pill(ctx: &egui::Context, rect: egui::Rect) -> egui::Shape {
 }
 
 /// Round icon button on an `island`, like the header's search button.
-pub fn island_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Response {
+pub fn island_button(ui: &mut egui::Ui, icon: &str, label: &str, frost: Option<&Frost>) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    island(ui.painter(), rect);
+    island(ui.painter(), rect, frost);
     if r.hovered() {
         ui.painter().circle_filled(rect.center(), 20.0, Color32::from_white_alpha(10));
     }
@@ -1205,7 +1283,8 @@ pub fn split_button_width(ui: &egui::Ui, text: &str) -> f32 {
 /// Returns the main and chevron responses.
 pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::Response, egui::Response) {
     let font = egui::FontId::new(16.0, bold());
-    let tone = Tone::primary(ui.visuals().dark_mode);
+    let dark = ui.visuals().dark_mode;
+    let tone = Tone::primary(dark).thin(dark);
     let g = ui.painter().layout_no_wrap(text.into(), font, tone.fg);
     let icon_w = 22.0;
     let main_w = 24.0 + icon_w + g.size().x + 20.0;
@@ -1807,33 +1886,26 @@ mod tests {
     }
 
     #[test]
-    fn field_rows_line_up_and_unlisted_combo_value_survives() {
-        let (ctx, mut xs, mut value) = (egui::Context::default(), Vec::new(), 7u32);
+    fn field_rows_line_up() {
+        let (ctx, mut xs) = (egui::Context::default(), Vec::new());
         ctx.run_ui(Default::default(), |ui| {
             xs.clear();
             for label in ["A", "A longer label"] {
                 field_row(ui, label, |ui, _| xs.push(ui.cursor().left()));
             }
-            assert!(!combo_row(ui, "Limit", &mut value, &[("Off", 0)]));
         })
         .drop_without_applying_deltas();
         assert_eq!(xs[0], xs[1]);
-        assert_eq!(value, 7);
     }
 
     #[test]
-    fn dropdowns_share_a_width_and_captions_stay_narrow() {
-        let (ctx, mut widths, mut cap) = (egui::Context::default(), Vec::new(), 0.0);
+    fn captions_stay_narrow() {
+        let (ctx, mut cap) = (egui::Context::default(), 0.0);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 800.0))), ..Default::default() };
         ctx.run_ui(input, |ui| {
-            widths.clear();
-            for choice in ["Off", "Unlimited"] {
-                widths.push(ui.scope(|ui| combo_row(ui, "Limit", &mut 0, &[(choice, 0)])).response.rect.width());
-            }
             cap = caption(ui, "word ".repeat(400)).rect.width();
         })
         .drop_without_applying_deltas();
-        assert_eq!(widths[0], widths[1]);
         assert!(cap > 600.0 && cap <= 720.0, "{cap}");
     }
 
@@ -1952,6 +2024,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn labels_read_on_thin_glass_over_a_white_picture() {
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        for tone in [Tone::primary(true), Tone::secondary(true)].map(|t| t.thin(true)) {
+            for fill in tone.fill {
+                let ratio = (light(tone.fg) + 0.05) / (light(Color32::from_gray(FROST_SHADE).blend(fill)) + 0.05);
+                assert!(ratio >= 4.5, "{:?} on {fill:?} is {ratio}", tone.fg);
+            }
+        }
+    }
+
+    #[test]
+    fn frost_shows_the_part_of_the_picture_behind_the_control() {
+        let area = egui::Rect::from_min_size(pos2(0.0, -100.0), vec2(1000.0, 500.0));
+        let picture = |opacity| FrostPicture { texture: egui::TextureId::default(), uv: egui::Rect::from_min_max(pos2(0.0, 0.2), pos2(1.0, 0.7)), opacity };
+        let frost = Frost { area, pictures: vec![picture(1.0), picture(0.1)] };
+        assert_eq!(frost.opacity(), 1.0, "one fading in leaves no gap over the other");
+        assert_eq!(frost.clone().faded(0.0).opacity(), 0.0);
+        let egui::Shape::Vec(shapes) = frost.behind(egui::Rect::from_min_size(pos2(500.0, 150.0), vec2(100.0, 50.0)), true) else { panic!("both") };
+        let [egui::Shape::Rect(shape), _] = &shapes[..] else { panic!("two rects") };
+        let uv = shape.brush.as_ref().unwrap().uv;
+        assert!((uv.min - pos2(0.5, 0.45)).length() < 1e-4 && (uv.max - pos2(0.6, 0.5)).length() < 1e-4, "{uv:?}");
     }
 
     #[test]

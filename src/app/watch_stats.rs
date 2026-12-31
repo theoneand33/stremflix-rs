@@ -96,7 +96,8 @@ impl Clock {
 impl App {
     pub(crate) fn settings_statistics(&mut self, ui: &mut egui::Ui) {
         let mut enabled = self.switches.watch_stats;
-        if switch_row(ui, tr("Track watch statistics"), &mut enabled).changed() {
+        let note = tr("Saved only on this device for this profile. Turning tracking off keeps your totals.");
+        if group(ui, None, |g| g.switch((tr("Track watch statistics"), note), &mut enabled).changed()) {
             match settings::WATCH_STATS.set(&self.db, &enabled) {
                 Ok(()) => {
                     self.switches.watch_stats = enabled;
@@ -107,18 +108,19 @@ impl App {
                 Err(e) => report(&mut self.error, format!("saving watch statistics preference: {e:#}")),
             }
         }
-        caption(ui, tr("Saved only on this device for this profile. Turning tracking off keeps your totals."));
-        ui.add_space(16.0);
         let totals = &self.watch_totals;
-        for (label, value) in [
-            (tr("Time spent watching"), fmt_time(totals.ms as f64 / 1000.0)),
-            (tr("Movies watched"), totals.movies.to_string()),
-            (tr("Episodes watched"), totals.episodes.to_string()),
-        ] {
-            end_row(ui, label, 30.0, |ui, _| ui.label(RichText::new(value).strong().size(20.0)));
-        }
-        ui.add_space(8.0);
-        caption(ui, tr("Each movie or episode counts once when playback crosses 90%. Rewatching adds time."));
+        group(ui, None, |g| {
+            for (label, value) in [
+                (tr("Time spent watching"), fmt_time(totals.ms as f64 / 1000.0)),
+                (tr("Movies watched"), totals.movies.to_string()),
+                (tr("Episodes watched"), totals.episodes.to_string()),
+            ] {
+                g.row(label, vec2(160.0, SMALL), |ui, _| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(heading_text(ui, value, 20.0)));
+                });
+            }
+            g.note(tr("Each movie or episode counts once when playback crosses 90%. Rewatching adds time."));
+        });
     }
 }
 

@@ -55,7 +55,7 @@ Change the default keys in **Settings → Keyboard shortcuts**.
 | Tab, Shift+Tab | Go through the controls; Enter presses the focused one, ←/→/↑/↓ turn a focused slider |
 | Esc | Leave the focused control / leave full screen / back |
 
-Settings → Keyboard shortcuts lists every action with its key, for the current profile. Change records the next key you press, with Ctrl, Alt or Shift if you hold them; Clear leaves the action without a key; Reset and Reset all bring back the defaults. If the key already belongs to another action, the app asks before moving it. The player and the other pages have separate keys, so one key can do something in each. Esc, Tab and Enter can't be changed, so there is always a way back and to every button. Copy, paste, select all, undo, zoom and quit with Ctrl can't be used either. Right-click a text field to cut, copy or paste with the mouse.
+Settings → Keyboard shortcuts lists every action with its key, for the current profile. The pencil button records the next key you press, with Ctrl, Alt or Shift if you hold them. The buttons beside it reset the action to its default key or leave it without one, and Reset all brings back every default. If the key already belongs to another action, the app asks before moving it. The player and the other pages have separate keys, so one key can do something in each. Esc, Tab and Enter can't be changed, so there is always a way back and to every button. Copy, paste, select all, undo, zoom and quit with Ctrl can't be used either. Right-click a text field to cut, copy or paste with the mouse.
 
 ## Seeking and skipping
 

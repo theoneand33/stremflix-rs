@@ -11,8 +11,8 @@ impl App {
         let ppp = self.poster_ppp.max(1.0);
         // A resize keeps the old texture on screen until the sharper one arrives.
         let old = self.posters.remove(&key);
-        let (tex, bytes) = old.map_or((None, 0), |p| (p.tex, p.bytes));
-        self.posters.insert(key.clone(), Poster { tex, failed: false, bytes, loading: true, asked: ppp, used: Cell::new(self.poster_frame) });
+        let (tex, frost, bytes) = old.map_or((None, None, 0), |p| (p.tex, p.frost, p.bytes));
+        self.posters.insert(key.clone(), Poster { tex, frost, failed: false, bytes, loading: true, asked: ppp, used: Cell::new(self.poster_frame) });
         let (client, slots, disk) = (self.client.clone(), self.poster_slots.clone(), self.images.clone());
         let px = |side: f32| (side * GROW * ppp).ceil() as u32;
         let target = key.starts_with(CARD_KEY).then(|| [px(MAX_CARD_WIDTH), px(MAX_CARD_WIDTH * CARD.y / CARD.x)]);
@@ -22,7 +22,7 @@ impl App {
                 // One of the few slots covers a disk read or write and its decode, but not the wait for the network.
                 let stored = {
                     let (_slot, disk, url) = (slots.acquire().await?, disk.clone(), url.clone());
-                    tokio::task::spawn_blocking(move || disk.get(&url).and_then(|b| decode_poster(&b, target).ok())).await?
+                    tokio::task::spawn_blocking(move || disk.get(&url).and_then(|b| decode_art(&b, target).ok())).await?
                 };
                 if let Some(image) = stored {
                     return Ok(image);
@@ -30,7 +30,7 @@ impl App {
                 let body = client.poster(&url).await?;
                 let _slot = slots.acquire().await?;
                 tokio::task::spawn_blocking(move || {
-                    let image = decode_poster(&body, target)?;
+                    let image = decode_art(&body, target)?;
                     // The JPEG decoder can display a partial scan. Without the end marker,
                     // let the next load try the network again instead of keeping it on disk.
                     if !body.starts_with(&[0xff, 0xd8]) || body.ends_with(&[0xff, 0xd9]) {

@@ -66,6 +66,9 @@ impl App {
     /// `banner`: the page starts with art under the header, not with a title right below it.
     pub(crate) fn ui_header(&mut self, ui: &mut egui::Ui, full: egui::Rect, scrolled: f32, banner: bool) {
         let ctx = ui.ctx().clone();
+        // The banner's art shows through the header's glass until the header turns solid.
+        let frost = self.frost.take().map(|f| f.faded((1.0 - scrolled / 100.0).clamp(0.0, 1.0)));
+        let frost = frost.as_ref();
         let bar = egui::Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
         let bg = ui.visuals().panel_fill;
         // Registered before the header's buttons and after the page: clicks between the buttons stop here, not on what scrolled under it.
@@ -88,7 +91,7 @@ impl App {
             }
             if self.tab == Tab::Home && (self.selected.is_some() || self.search_page.is_some()) {
                 ui.add_space(14.0);
-                if island_button(ui, icons::ARROW_LEFT, tr("Back to browse")).clicked() {
+                if island_button(ui, icons::ARROW_LEFT, tr("Back to browse"), frost).clicked() {
                     self.go_back();
                 }
             }
@@ -106,7 +109,7 @@ impl App {
         let right_controls = 32.0 + 10.0 + 2.0 * (HEADER_GAP + 42.0);
         let left = (bar.center().x - nav_w * 0.5).max(left_end + 10.0).min(inner.right() - right_controls - nav_w);
         let nav = egui::Rect::from_min_size(pos2(left, bar.center().y - 22.0), vec2(nav_w, 44.0));
-        island(ui.painter(), nav);
+        island(ui.painter(), nav, frost);
         let pill_slot = ui.painter().add(egui::Shape::Noop);
         let mut sel_rect = None;
         let mut clicked = None;
@@ -135,13 +138,13 @@ impl App {
             self.pill = None;
         }
         let search = egui::Rect::from_min_size(pos2(nav.right() + HEADER_GAP, bar.center().y - 21.0), vec2(42.0, 42.0));
-        let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, tr("Search")));
+        let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, tr("Search"), frost));
         let ran = ui.input_mut(|i| self.shortcuts.take(Scope::Pages, &mut i.events, self.had_focus));
         if r.clicked() || ran.contains(&Action::Search) || ran.contains(&Action::SearchAlt) {
             // Opens empty, so recent searches show.
             (self.search_open, self.search) = (true, String::new());
         }
-        self.ui_queue_button(ui, search.translate(vec2(42.0 + HEADER_GAP, 0.0)));
+        self.ui_queue_button(ui, search.translate(vec2(42.0 + HEADER_GAP, 0.0)), frost);
         let shown = if self.profile.is_empty() { tr("Default").to_string() } else { self.profile.clone() };
         let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown)).on_hover_text(if locked { tr("Settings") } else { tr("Addons and settings") });
         egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_END).show(|ui| {

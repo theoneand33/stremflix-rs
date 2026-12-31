@@ -134,7 +134,7 @@ enum Msg {
     /// `new_eps_gen`, a saved series and its recently released episodes.
     NewEpisodes(u64, MetaPreview, Option<Vec<Video>>),
     /// Cache key, the scale its size was chosen for, and the decoded image (`None` on failure).
-    Poster(String, f32, Option<egui::ColorImage>),
+    Poster(String, f32, Option<Art>),
     /// What to play, its playable URL/path, and its torrent's id
     Play(Request, String, Option<usize>),
     /// What couldn't be opened, and why.
@@ -686,6 +686,8 @@ struct App {
     installing: bool,
     /// Nav pill animation: tab it's heading to, start rect, target rect, start time.
     pill: Option<(egui::Id, egui::Rect, egui::Rect, f64)>,
+    /// The banner's art as this frame drew it, for the header over it.
+    frost: Option<Frost>,
     player: Option<Playing>,
     cast: Casting,
     last_poll: Instant,
@@ -720,10 +722,11 @@ fn data_dir() -> PathBuf {
     base.join("stremflix-rs")
 }
 
-/// Password field for a child-safe PIN and its button, laid out like a `form_row`; true when pressed (or Enter) with a PIN typed.
-fn pin_row(ui: &mut egui::Ui, pin: &mut String, action: &str) -> bool {
-    field_row(ui, tr("Child-safe PIN"), |ui, l| {
-        let r = password_field(ui, egui::TextEdit::singleline(pin).desired_width(field_width(ui, action_width(ui, action)))).labelled_by(l);
+/// Password field for a child-safe PIN and its button; true when pressed (or Enter) with a PIN typed.
+fn pin_row(g: &mut Group, note: &str, pin: &mut String, action: &str) -> bool {
+    g.field((tr("Child-safe PIN"), note), |ui, l| {
+        let width = ui.available_width() - small_button_width(ui, action) - ui.spacing().item_spacing.x;
+        let r = password_field(ui, egui::TextEdit::singleline(pin).desired_width(width)).labelled_by(l);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         (ui.add_enabled_ui(!pin.is_empty(), |ui| primary_button(ui, action)).inner.clicked() || enter) && !pin.is_empty()
     })
@@ -1016,6 +1019,7 @@ impl App {
             player: None,
             cast: Casting::default(),
             pill: None,
+            frost: None,
             last_poll: Instant::now(),
             sleep: None,
             preload: None,
@@ -1559,12 +1563,13 @@ impl App {
                     return;
                 }
                 // A failed resize keeps the old texture, which is still a fine picture.
-                let (old, old_bytes) = self.posters.remove(&key).map_or((None, 0), |p| (p.tex, p.bytes));
+                let (old, old_frost, old_bytes) = self.posters.remove(&key).map_or((None, None, 0), |p| (p.tex, p.frost, p.bytes));
                 let failed = image.is_none() && old.is_none();
                 // The kept texture still occupies memory, so it still counts against the budget.
-                let bytes = image.as_ref().map_or(old_bytes, |i| i.pixels().len() * 4);
-                let tex = image.map(|i| ctx.load_texture(&key, i, egui::TextureOptions::LINEAR)).or(old);
-                self.posters.insert(key, Poster { tex, failed, bytes, loading: false, asked: ppp, used: Cell::new(self.poster_frame) });
+                let bytes = image.as_ref().map_or(old_bytes, |a| (a.image.pixels().len() + a.frost.as_ref().map_or(0, |f| f.pixels().len())) * 4);
+                let load = |name: &str, i| ctx.load_texture(name, i, egui::TextureOptions::LINEAR);
+                let (tex, frost) = image.map_or((old, old_frost), |a| (Some(load(&key, a.image)), a.frost.map(|f| load("frost", f))));
+                self.posters.insert(key, Poster { tex, frost, failed, bytes, loading: false, asked: ppp, used: Cell::new(self.poster_frame) });
                 // Cheap check first: building the list clones every key, and a screenful of replies arrives at once.
                 if self.posters.len() > POSTER_CACHE || self.posters.values().map(|p| p.bytes).sum::<usize>() > POSTER_BYTES {
                     self.evict_posters(self.poster_frame, POSTER_CACHE, POSTER_BYTES);
@@ -3680,7 +3685,7 @@ mod tests {
         // Frame 7 drew the page; the player, up since, drew the next episode's image.
         (app.page_frame, app.poster_frame) = (7, 9);
         for (key, used) in [("old", 3), ("page 1", 7), ("page 2", 7), ("up next", 9)] {
-            app.posters.insert(key.into(), Poster { tex: None, failed: false, bytes: 10, loading: false, asked: 1.0, used: Cell::new(used) });
+            app.posters.insert(key.into(), Poster { tex: None, frost: None, failed: false, bytes: 10, loading: false, asked: 1.0, used: Cell::new(used) });
         }
         app.show_window(&ctx, false);
         let mut left: Vec<&str> = app.posters.keys().map(String::as_str).collect();
