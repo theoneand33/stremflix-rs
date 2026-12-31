@@ -45,6 +45,7 @@ const FRAME_FORWARD: &[&str] = &["frame-step"];
 /// Returns the absolute position to restore when Undo seek is pressed.
 fn playback_actions(ui: &mut egui::Ui, title: &str, undo: Option<f64>, local: bool, mut command: impl FnMut(&[&str])) -> Option<f64> {
     let mut restore = None;
+    ui.add_space(6.0);
     chip_row(ui, |ui| {
         if ui.add_enabled_ui(undo.is_some(), |ui| secondary_button(ui, tr("Undo seek"))).inner.clicked() {
             restore = undo;
@@ -54,6 +55,7 @@ fn playback_actions(ui: &mut egui::Ui, title: &str, undo: Option<f64>, local: bo
         }
     });
     if local {
+        ui.add_space(6.0);
         chip_row(ui, |ui| {
             for (label, step) in [(tr("Previous frame"), FRAME_BACK), (tr("Next frame"), FRAME_FORWARD)] {
                 if secondary_button(ui, label).clicked() {
@@ -656,17 +658,27 @@ impl App {
                 m.add_triangle(1, 2, 3);
                 paint.add(m);
             };
-            fade(rect.top(), rect.top() + 110.0, [170.0, 0.0]);
-            fade(rect.bottom() - 170.0, rect.bottom(), [0.0, 200.0]);
+            fade(rect.top(), rect.top() + 120.0, [204.0, 0.0]);
+            fade(rect.bottom() - 180.0, rect.bottom(), [0.0, 204.0]);
+            // For light and shadow, which have no color to fade.
+            let mut faded = paint.clone();
+            faded.multiply_opacity(a);
+            let knob = |at: egui::Pos2, size: f32, rim: Color32| {
+                faded.add(Surface { fill: [Color32::WHITE; 2], rim, depth: Depth::raised(255), dark: true }.shape(&ctx, egui::Rect::from_center_size(at, vec2(size, size)), size / 2.0));
+            };
+            let groove = |track: egui::Rect| {
+                faded.rect_filled(track, 2, Color32::from_white_alpha(89));
+                faded.add(relief(&ctx, track, 2.0, Depth::Groove, true));
+            };
             // Keep the open panel's button highlighted while the pointer is in the panel.
             // Its `id` stays while the label changes, or pressing it would lose the keyboard focus.
             let icon = |ui: &mut egui::Ui, id: &str, c: egui::Pos2, glyph: &str, label: &str, selected: bool| {
                 let (r, highlight) = player_button(ui, egui::Rect::from_center_size(c, vec2(56.0, 56.0)), id, label);
                 control(ui, &r, 8);
                 if highlight || selected {
-                    paint.rect_filled(r.rect, 8, Color32::from_white_alpha((20.0 * a) as u8));
+                    paint.rect_filled(r.rect, 8, Color32::from_white_alpha((26.0 * a) as u8));
                 }
-                paint.text(c, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(26.0, if glyph == icons::PLAY || glyph == icons::PAUSE { fill() } else { phosphor() }), white);
+                paint.text(c, egui::Align2::CENTER_CENTER, glyph, icon_font(glyph, 26.0), white);
                 r
             };
             // Top bar: back chevron + title on the left, full screen on the right.
@@ -688,10 +700,9 @@ impl App {
             count_badge(ui, queue_at + vec2(15.0, -13.0), queue_len, a);
             if queue_open {
                 egui::Area::new(ui.scope_id().with("queue menu")).order(egui::Order::Foreground).pivot(egui::Align2::RIGHT_TOP).fixed_pos(pos2(rect.right() - 24.0, rect.top() + 84.0)).show(&ctx, |ui| {
-                    egui::Frame::new().fill(surface(245)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(12).inner_margin(egui::Margin::symmetric(12, 14)).show(ui, |ui| {
-                        ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
+                    dark_panel(ui, MENU_RADIUS, egui::Margin::symmetric(12, 14), |ui| {
                         ui.set_width((rect.width() - 72.0).min(400.0));
-                        ui.label(RichText::new(tr("Queue")).size(18.0).family(bold()).color(Color32::WHITE));
+                        ui.label(RichText::new(tr("Queue")).size(17.0).family(bold()).color(Color32::WHITE));
                         ui.add_space(6.0);
                         // Clear of the seek bar, and of the up-next card in a tall window.
                         queue_act = queue_list(ui, &queue, &self.queue_files, (rect.height() - 330.0).clamp(80.0, 400.0));
@@ -726,9 +737,9 @@ impl App {
             let hot = r.hovered() || r.dragged();
             let th = ctx.animate_value_with_time(r.id.with("h"), if hot { 6.0 } else { 4.0 }, 0.1);
             let track = egui::Rect::from_center_size(bar.center(), vec2(bar.width(), th));
-            paint.rect_filled(track, 2, Color32::from_gray(128).gamma_multiply(a * 0.5));
+            groove(track);
             let buf = buffered_frac(pos, st.cached_to, st.dur);
-            paint.rect_filled(egui::Rect::from_min_size(track.min, vec2(track.width() * buf, th)), 2, Color32::from_gray(160).gamma_multiply(a * 0.6));
+            paint.rect_filled(egui::Rect::from_min_size(track.min, vec2(track.width() * buf, th)), 2, Color32::from_white_alpha(128).gamma_multiply(a));
             paint.rect_filled(egui::Rect::from_min_size(track.min, vec2(track.width() * frac, th)), 2, accent(ui.ctx()).gamma_multiply(a));
             if self.switches.chapter_marks {
                 for (t, _) in st.chapters.iter().filter(|(t, _)| *t > 0.0 && *t < st.dur) {
@@ -736,9 +747,9 @@ impl App {
                     paint.rect_filled(egui::Rect::from_center_size(pos2(x, track.center().y), vec2(2.0, th + 6.0)), 0, white);
                 }
             }
-            let knob = pos2(track.left() + track.width() * frac, track.center().y);
-            paint.circle_filled(knob, if hot { 9.0 } else { 7.0 }, accent(ui.ctx()).gamma_multiply(a));
-            paint.circle_filled(knob, 3.0, white);
+            let playhead = pos2(track.left() + track.width() * frac, track.center().y);
+            knob(playhead, if hot { 18.0 } else { 14.0 }, Color32::TRANSPARENT);
+            faded.circle_stroke(playhead, if hot { 7.0 } else { 5.0 }, egui::Stroke::new(4.0, accent(ui.ctx())));
             if let Some(t) = p.thumbs.as_ref().and_then(|t| t.take()) {
                 p.thumb_missing = matches!(t, player::Thumb::Missing);
                 if let player::Thumb::Frame { size, rgba, .. } = t {
@@ -842,9 +853,9 @@ impl App {
             }
             let vt = egui::Rect::from_center_size(vbar.center(), vec2(vbar.width(), 4.0));
             let vf = if st.muted { 0.0 } else { (p.volume / vmax).clamp(0.0, 1.0) as f32 };
-            paint.rect_filled(vt, 2, Color32::from_gray(128).gamma_multiply(a * 0.5));
+            groove(vt);
             paint.rect_filled(egui::Rect::from_min_size(vt.min, vec2(vt.width() * vf, 4.0)), 2, white);
-            paint.circle_filled(pos2(vt.left() + vt.width() * vf, vt.center().y), 7.0, white);
+            knob(pos2(vt.left() + vt.width() * vf, vt.center().y), 14.0, Color32::TRANSPARENT);
             // Audio, subtitles, playback and cast each open their own popover above the button; all but the last are mpv's.
             let menus = [(Menu::Audio, icons::WAVEFORM, tr("Audio")), (Menu::Subtitles, icons::SUBTITLES, tr("Subtitles")), (Menu::Playback, icons::GEAR, tr("Playback")), (Menu::Cast, icons::SCREENCAST, tr("Play on TV"))];
             let menus = &menus[if tv.is_some() { menus.len() - 1 } else { 0 }..];
@@ -856,15 +867,13 @@ impl App {
                 }
             }
 
-            if let Some((i, &(m, _, title))) = menus.iter().enumerate().find(|(_, x)| Some(x.0) == p.menu) {
-                // Right edge sits 150 px past its button's center, clamped inside the window.
-                let right = (button_x(i) + 150.0).min(rect.right() - 16.0);
+            if let Some(&(m, _, title)) = menus.iter().find(|x| Some(x.0) == p.menu) {
+                let right = rect.right() - 24.0;
                 egui::Area::new(ui.scope_id().with(("menu", title))).order(egui::Order::Foreground).pivot(egui::Align2::RIGHT_BOTTOM).fixed_pos(pos2(right, y - 70.0)).show(&ctx, |ui| {
-                    egui::Frame::new().fill(surface(245)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(12).inner_margin(egui::Margin::symmetric(12, 14)).show(ui, |ui| {
-                        ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
+                    dark_panel(ui, MENU_RADIUS, egui::Margin::symmetric(12, 14), |ui| {
                         ui.set_width(300.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new(title).size(18.0).family(bold()).color(Color32::WHITE));
+                        ui.label(RichText::new(title).size(17.0).family(bold()).color(Color32::WHITE));
                         // Short windows: the body scrolls under the title instead of the popover running over the controls.
                         // Both bounds: the Area's first-frame size guess would otherwise cap it lower.
                         // 200: the popover's top stays under the top bar, clear of the full screen button.
@@ -1011,21 +1020,18 @@ impl App {
                                     }
                                     menu_heading(ui, tr("Style"));
                                     style.scale = (style.scale * 10.0).round() / 10.0 + stepper(ui, tr("Size"), &format!("{:.1}x", style.scale)) as f64 * 0.1;
-                                    field_label(ui, tr("Font"));
-                                    chip_row(ui, |ui| {
-                                        for (name, font) in SUB_FONTS {
-                                            if chip(ui, tr(name), self.sub_font == font, egui::Role::RadioButton).clicked() {
-                                                (self.sub_font, self.font_entry) = (font.into(), font.into());
-                                                if let Err(e) = p.player.set_sub_font(font).and_then(|()| settings::SUB_FONT.set(&self.db, &self.sub_font)) {
-                                                    report(&mut self.error, format!("setting the subtitle font: {e:#}"));
-                                                }
-                                            }
+                                    let mut fonts: Vec<_> = SUB_FONTS.iter().map(|(name, font)| (tr(name), self.sub_font == *font)).collect();
+                                    // One named in Settings.
+                                    let own = self.sub_font.clone();
+                                    if !fonts.iter().any(|f| f.1) {
+                                        fonts.push((&own, true));
+                                    }
+                                    if let Some((_, font)) = labelled_chips(ui, tr("Font"), &fonts).and_then(|i| SUB_FONTS.get(i)) {
+                                        (self.sub_font, self.font_entry) = ((*font).into(), (*font).into());
+                                        if let Err(e) = p.player.set_sub_font(font).and_then(|()| settings::SUB_FONT.set(&self.db, &self.sub_font)) {
+                                            report(&mut self.error, format!("setting the subtitle font: {e:#}"));
                                         }
-                                        // One named in Settings.
-                                        if !SUB_FONTS.iter().any(|(_, f)| *f == self.sub_font) {
-                                            chip(ui, &self.sub_font, true, egui::Role::RadioButton);
-                                        }
-                                    });
+                                    }
                                     swatch_row(ui, tr("Color"), &SUB_COLORS, &mut style.color);
                                     swatch_row(ui, tr("Outline"), &SUB_OUTLINES, &mut style.outline);
                                     style.pos += stepper(ui, tr("Position"), &format!("{}%", style.pos)) as f64 * 5.0;
@@ -1139,15 +1145,11 @@ impl App {
                                     p.zoom = 0;
                                     cmd(&["set", "video-zoom", "0"]);
                                 }
-                                field_label(ui, tr("Rotate"));
-                                chip_row(ui, |ui| {
-                                    for deg in ROTATIONS {
-                                        if chip(ui, &format!("{deg}°"), p.panel.rotate == deg, egui::Role::RadioButton).clicked() {
-                                            p.panel.rotate = deg;
-                                            cmd(&["set", "video-rotate", &deg.to_string()]);
-                                        }
-                                    }
-                                });
+                                let turns = ROTATIONS.map(|deg| (format!("{deg}°"), p.panel.rotate == deg));
+                                if let Some(i) = labelled_chips(ui, tr("Rotate"), &turns.each_ref().map(|(name, on)| (name.as_str(), *on))) {
+                                    p.panel.rotate = ROTATIONS[i];
+                                    cmd(&["set", "video-rotate", &ROTATIONS[i].to_string()]);
+                                }
                                 if switch_row(ui, tr("Deinterlace"), &mut p.panel.deinterlace).changed() {
                                     cmd(&["set", "deinterlace", if p.panel.deinterlace { "yes" } else { "no" }]);
                                 }
@@ -1233,7 +1235,7 @@ impl App {
                 rows.push((tr("Speed"), net.map_or("-".into(), |n| trf!("{down} down, {up} up", down = fmt_rate(n.down), up = fmt_rate(n.up)))));
             }
             egui::Area::new(ui.scope_id().with("stats")).order(egui::Order::Foreground).fixed_pos(pos2(rect.left() + 16.0, rect.top() + 72.0)).interactable(false).show(&ctx, |ui| {
-                egui::Frame::new().fill(surface(230)).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                dark_panel(ui, 20.0, egui::Margin::symmetric(16, 12), |ui| {
                     for (k, v) in rows {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(format!("{k:<8}")).size(13.0).monospace().color(Color32::from_gray(150)));
@@ -1257,10 +1259,10 @@ impl App {
                 let paint = ui.painter().clone();
                 // Swallows clicks on the card so they don't pause the video; the buttons, registered later, win.
                 let _ = ui.interact(card, ui.scope_id().with("up_next_card"), Sense::CLICK);
-                paint.rect_filled(card, 12, surface(255));
+                paint.add(floating(&ctx, card, MENU_RADIUS, true, 1.0));
                 // The buttons need 316 px; the still takes the rest (14 px at the narrowest).
                 let thumb = egui::Rect::from_min_size(card.min, vec2((size.x - 316.0).clamp(0.0, size.y * 1.05), size.y));
-                let left = egui::CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 };
+                let left = egui::CornerRadius { nw: MENU_RADIUS as u8, sw: MENU_RADIUS as u8, ne: 0, se: 0 };
                 paint.rect_filled(thumb, left, Color32::from_gray(40));
                 if let (true, Some(t)) = (thumb.width() > 0.0, img) {
                     egui::Image::from_texture(t).corner_radius(left).uv(cover_uv(thumb, t.size)).paint_at(ui, thumb);
@@ -1285,7 +1287,7 @@ impl App {
                     let (resp, highlight) = player_button(ui, r, id, text);
                     let color = if id == "up_next_watch" || highlight { Color32::WHITE } else { Color32::from_gray(150) };
                     if id == "up_next_watch" {
-                        paint.add(Tone::primary(true).glass(&ctx, r, highlight));
+                        paint.add(Tone::play(true).shape(&ctx, r, highlight));
                     } else if highlight {
                         paint.rect_filled(r, 25, Color32::from_white_alpha(20));
                     }
@@ -1314,7 +1316,7 @@ impl App {
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - LARGE), vec2(200.0, LARGE));
             let paint = ui.painter().clone();
             let (resp, highlight) = player_button(ui, r, "skip", label);
-            paint.add(Tone::secondary(true).glass(&ctx, r, highlight));
+            paint.add(Tone::secondary(true).shape(&ctx, r, highlight));
             control(ui, &resp, 25);
             paint.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(17.0), Color32::WHITE);
             if resp.clicked() && to_next {

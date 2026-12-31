@@ -31,7 +31,7 @@ impl App {
         if right_click {
             popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
         }
-        popup.show(|ui| self.poster_menu_items(ui, m));
+        menu(popup, |ui| self.poster_menu_items(ui, m));
     }
 
     /// The three dots in the card's corner.
@@ -58,7 +58,7 @@ impl App {
         let (save_icon, save) = if self.saved.iter().any(|t| t.key == key) { (icons::X, tr("Remove from library")) } else { (icons::PLUS, tr("Add to library")) };
         // Translations can be long.
         let width = |label: &str| ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(15.0), Color32::WHITE).size().x + 50.0;
-        ui.set_width([tr("Choose source"), mark, save].into_iter().map(width).fold(220.0, f32::max));
+        ui.set_width([tr("Choose source"), mark, save].into_iter().map(width).fold(216.0, f32::max));
         let send = |ui: &mut egui::Ui, r: egui::Response, action| {
             if r.clicked() {
                 let _ = self.tx.send(Msg::PosterAction(m.clone(), action));

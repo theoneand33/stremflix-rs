@@ -144,16 +144,18 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
 const KEY_FONT: egui::FontId = egui::FontId::proportional(14.0);
 
 fn key_cap_width(ui: &egui::Ui, text: &str) -> f32 {
-    text_width(ui, text) + 22.0
+    (text_width(ui, text) + 21.6).ceil().max(30.0)
 }
 
 /// The action's key, drawn like one; plain weak text if it has none.
 fn key_cap(ui: &mut egui::Ui, text: &str, set: bool) {
-    let (rect, r) = ui.allocate_exact_size(vec2(key_cap_width(ui, text), 28.0), Sense::hover());
+    let (rect, r) = ui.allocate_exact_size(vec2(key_cap_width(ui, text), 30.0), Sense::hover());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let color = if set { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
     if set {
-        ui.painter().rect(rect, 7, tint(ui, 20), egui::Stroke::new(1.0, tint(ui, 44)), egui::StrokeKind::Inside);
+        let dark = ui.visuals().dark_mode;
+        let (fill, light) = if dark { (DARK_BUTTON[0], 64) } else { (Color32::from_gray(228), 230) };
+        ui.painter().add(Surface { fill: [fill; 2], rim: tint(ui, 30), depth: Depth::raised(light), dark }.shape(ui.ctx(), rect, 15.0));
     }
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, KEY_FONT, color);
 }
@@ -169,8 +171,8 @@ fn record_field(ui: &mut egui::Ui, action: Action) -> egui::Response {
     let (_, rect) = ui.allocate_space(vec2(record_width(ui), SMALL));
     let r = ui.interact(rect, egui::Id::unique("record shortcut"), Sense::focusable_noninteractive());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{}: {text}", action.label())));
-    ui.painter().rect_filled(rect, 8, tint(ui, 16));
-    focus_ring(ui, &r, 8);
+    ui.painter().rect_filled(rect, 16, tint(ui, 16));
+    focus_ring(ui, &r, 16);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::PLACEHOLDER);
     r
 }

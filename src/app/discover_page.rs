@@ -75,7 +75,7 @@ impl App {
             let label = |addon: &str, c: &CatalogDef| format!("{addon} · {}", c.name.as_deref().unwrap_or(&c.id));
             dropdown(ui, "discover_cat", tr("Catalog"), label(cur.1, cur.2), |ui| {
                 for (u, addon, c) in &in_kind {
-                    ui.selectable_value(&mut d.cat, ((*u).clone(), c.id.clone()), label(addon, c));
+                    option_value(ui, &mut d.cat, ((*u).clone(), c.id.clone()), &label(addon, c));
                 }
             });
         } else {
@@ -89,7 +89,7 @@ impl App {
             });
         }
         for e in cur.2.pickers() {
-            ui.add_space(12.0);
+            ui.add_space(6.0);
             let at = d.extras.iter().find(|(n, _)| *n == e.name).map(|(_, value)| value);
             let optional = !cur.2.is_required(&e.name);
             let mut pick = None;
@@ -108,11 +108,11 @@ impl App {
             } else {
                 let any = trf!("Any {filter}", filter = e.name);
                 dropdown(ui, ("discover_extra", &e.name), &e.name, at.unwrap_or(&any), |ui| {
-                    if optional && ui.selectable_label(at.is_none(), &any).clicked() {
+                    if optional && option(ui, at.is_none(), &any).clicked() {
                         pick = Some(None);
                     }
                     for o in &e.options {
-                        if ui.selectable_label(at == Some(o), o).clicked() {
+                        if option(ui, at == Some(o), o).clicked() {
                             pick = Some(Some(o.clone()));
                         }
                     }
@@ -125,7 +125,7 @@ impl App {
         }
         // What an empty grid can offer to drop. A required filter always has a value.
         let filters: Vec<(String, String)> = d.extras.iter().filter(|(n, _)| !cur.2.is_required(n)).cloned().collect();
-        ui.add_space(16.0);
+        ui.add_space(8.0);
         let mut clear = false;
         let (mut want, mut open, mut quick, mut more, mut retry) = (Vec::new(), None, None, false, false);
         match &self.discover.page.items {

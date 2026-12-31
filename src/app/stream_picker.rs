@@ -1,6 +1,6 @@
 //! A view over the playback-ordered list. Only row indices are filtered and reordered.
 
-use crate::{Stream, dropdown, egui, muted, secondary_button, tr};
+use crate::{Stream, egui, filter_dropdown, muted, option_value, secondary_button, tr};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -113,12 +113,12 @@ impl Filter {
             Self::Unknown => tr("Unknown").to_owned(),
             Self::Value(n) => format(n),
         };
-        dropdown(ui, label, label, format!("{label}: {name}"), |ui| {
-            ui.selectable_value(self, Self::All, tr("All"));
+        filter_dropdown(ui, label, label, format!("{label}: {name}"), |ui| {
+            option_value(ui, self, Self::All, tr("All"));
             for &n in values {
-                ui.selectable_value(self, Self::Value(n), format(n));
+                option_value(ui, self, Self::Value(n), &format(n));
             }
-            ui.selectable_value(self, Self::Unknown, tr("Unknown"));
+            option_value(ui, self, Self::Unknown, tr("Unknown"));
         });
     }
 }
@@ -171,9 +171,9 @@ impl Options {
             }
             let sort = tr("Sort by");
             let selected = &choices.iter().find(|(key, _)| *key == self.sort).unwrap().1;
-            dropdown(ui, "stream_sort", sort, format!("{sort}: {selected}"), |ui| {
+            filter_dropdown(ui, "stream_sort", sort, format!("{sort}: {selected}"), |ui| {
                 for (key, label) in choices {
-                    ui.selectable_value(&mut self.sort, key, label);
+                    option_value(ui, &mut self.sort, key, &label);
                 }
             });
             if secondary_button(ui, tr("Reset")).clicked() {

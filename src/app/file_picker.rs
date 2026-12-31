@@ -123,7 +123,7 @@ impl App {
         }
         let Some(pick) = &mut self.file_pick else { return };
         let title = trf!("Choose files: {title}", title = sanitize_text(&pick.title.title, 80));
-        let card = egui::Modal::new(egui::Id::unique("file_pick")).frame(dialog_frame(&ctx.global_style())).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+        let card = modal(ctx, egui::Id::unique("file_pick"), |ui| {
             ui.set_width((ctx.content_rect().width() - 72.0).min(560.0));
             dialog_height(ui, ctx.content_rect().height());
             let close = dialog_head(ui, &title);

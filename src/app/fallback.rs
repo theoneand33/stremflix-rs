@@ -198,7 +198,7 @@ impl App {
     pub(crate) fn ui_failed(&mut self, ctx: &egui::Context) {
         let Some(f) = &self.failed else { return };
         let (mut next, mut choose, mut close) = (false, false, false);
-        let card = egui::Modal::new(egui::Id::unique("stream_failed")).frame(dialog_frame(&ctx.global_style())).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+        let card = modal(ctx, egui::Id::unique("stream_failed"), |ui| {
             ui.set_width((ctx.content_rect().width() - 72.0).min(440.0));
             close = dialog_head(ui, tr("This stream didn't play"));
             ui.add_space(4.0);

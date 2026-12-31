@@ -79,7 +79,7 @@ impl Destination<'_> {
         if opacity > 0.0 {
             let mut painter = above_drag(ui.painter(), r.id);
             painter.set_opacity(opacity);
-            painter.rect_stroke(rect, 12, (3.0, accent(ui.ctx())), egui::StrokeKind::Inside);
+            painter.rect_stroke(rect, CARD_RADIUS, (3.0, accent(ui.ctx())), egui::StrokeKind::Inside);
             let Some(label) = label else { return false };
             let galley = painter.layout(label.into(), egui::FontId::proportional(14.0), egui::Color32::WHITE, rect.width() - 32.0);
             let badge = egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 53.0), galley.size() + vec2(24.0, 12.0));
@@ -330,7 +330,7 @@ impl App {
                 }
             }
         });
-        ui.add_space(16.0);
+        ui.add_space(20.0);
         match self.library_section {
             Calendar => return self.ui_calendar(ui),
             Downloads => return self.ui_downloads(ui),
@@ -357,7 +357,7 @@ impl App {
             let before = self.lib_sort;
             dropdown(ui, "lib_sort", tr("Sort by"), self.lib_sort.label(), |ui| {
                 for s in [LibSort::Added, LibSort::Title, LibSort::Watched, LibSort::Rating, LibSort::Year] {
-                    ui.selectable_value(&mut self.lib_sort, s, s.label());
+                    option_value(ui, &mut self.lib_sort, s, s.label());
                 }
             });
             // Watch times are read when loaded, so refresh them when the order is picked.
@@ -366,7 +366,7 @@ impl App {
             }
             dropdown(ui, "lib_kind", tr("Type"), self.lib_kind.label(), |ui| {
                 for k in [LibKind::All, LibKind::Movie, LibKind::Series] {
-                    ui.selectable_value(&mut self.lib_kind, k, k.label());
+                    option_value(ui, &mut self.lib_kind, k, k.label());
                 }
             });
             let edit = text_field(ui, egui::TextEdit::singleline(&mut self.lib_query).hint_text(tr("Filter by title")).desired_width(180.0)).accessible_name(tr("Filter library"));
@@ -526,7 +526,6 @@ impl App {
         // A child that allocates nothing: the page must not grow under the drag.
         let mut ui = ui.new_child(UiBuilder::new().layer_id(layer).max_rect(rect));
         ui.set_clip_rect(egui::Rect::EVERYTHING);
-        shadow(ui.painter(), rect, 12);
         let count = match &drag.item {
             Dragged::Titles(titles, m) => {
                 self.paint_poster_art(&ui, rect, &m.poster, &m.name, want);
@@ -630,7 +629,7 @@ impl App {
             let missing = (!on_disk).then(|| tr("File is missing").to_owned());
             let details: Vec<String> = [Some(d.path.display().to_string()), self.deletion_note(d), missing].into_iter().flatten().collect();
             let asking = self.confirm_delete_dl.as_ref() == Some(&d.path);
-            let r = ui.add_enabled_ui(on_disk, |ui| list_row(ui, i + 1, d.title.clone(), details.join("\n"), FILE_ACTIONS)).inner;
+            let r = ui.add_enabled_ui(on_disk, |ui| list_row(ui, i + 1, d.title.clone(), details.join("\n"), FILE_ACTIONS + 12.0)).inner;
             row_actions(ui, &r, FILE_ACTIONS, |ui| {
                 if !asking && secondary_button(ui, tr("Delete")).on_hover_text(tr("Delete the downloaded file")).clicked() {
                     self.confirm_delete_dl = Some(d.path.clone());

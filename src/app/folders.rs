@@ -104,8 +104,7 @@ impl App {
         let label = tr("Add to folder");
         let button = Button::secondary(label);
         let button = if bulk { button } else { button.large().icon_only(icons::LIST_PLUS) };
-        let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let open = button.menu(ui, config, |ui| {
+        let open = button.menu(ui, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_width(320.0);
             ui.spacing_mut().button_padding = vec2(12.0, 6.0);
             let mut change = None;
@@ -284,7 +283,7 @@ impl App {
         if posters.is_empty() {
             card_text(ui, rect, &folder.name);
         } else {
-            ui.painter().rect_filled(rect, 12, blank_fill(ui));
+            ui.painter().rect_filled(rect, CARD_RADIUS, blank_fill(ui));
         }
         let area = rect.shrink(5.0);
         for (i, &texture) in posters.iter().enumerate() {
@@ -302,7 +301,7 @@ impl App {
                     tile.min.y = area.center().y + 1.5;
                 }
             }
-            egui::Image::from_texture(texture).uv(cover_uv(tile, texture.size)).corner_radius(8).paint_at(ui, tile);
+            egui::Image::from_texture(texture).uv(cover_uv(tile, texture.size)).corner_radius(CARD_RADIUS - 5).paint_at(ui, tile);
         }
         card_edge(ui, rect);
         card_badge(ui, rect, if folder.grouped { tr("Group") } else { tr("Folder") });

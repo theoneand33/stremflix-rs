@@ -46,15 +46,21 @@ pub(crate) fn has_input(i: &egui::InputState) -> bool {
 pub(crate) fn ui_still_watching(ui: &mut egui::Ui, rect: egui::Rect) -> Option<bool> {
     let mut answer = None;
     egui::Area::new(ui.scope_id().with("still_watching")).order(egui::Order::Foreground).pivot(egui::Align2::CENTER_CENTER).fixed_pos(rect.center()).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(surface(250)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(14).inner_margin(16).show(ui, |ui| {
-            ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
-            // The mini player is as narrow as 240 px.
+        // The mini player is as narrow as 240 px.
+        let small = rect.width() < 480.0;
+        dark_panel(ui, DIALOG_RADIUS, if small { 16 } else { 24 }, |ui| {
             ui.set_max_width((rect.width() - 48.0).min(360.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(tr("Are you still watching?")).size(if rect.width() < 480.0 { 15.0 } else { 20.0 }).family(bold()).color(Color32::WHITE));
+                ui.label(RichText::new(tr("Are you still watching?")).size(if small { 15.0 } else { 20.0 }).family(bold()).color(Color32::WHITE));
             });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
+            // Under the middle of the question, where there is room.
+            let buttons = small_button_width(ui, tr("Keep watching")) + 8.0 + small_button_width(ui, tr("Stop"));
+            let indent = ((ui.min_rect().width() - buttons) / 2.0).max(0.0);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.add_space(indent);
                 if primary_button(ui, tr("Keep watching")).clicked() {
                     answer = Some(true);
                 }
