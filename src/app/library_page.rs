@@ -551,7 +551,7 @@ impl App {
 
     fn ui_calendar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let live: Vec<_> = self.upcoming.iter().filter(|(m, _)| self.saved.iter().any(|t| t.key == key::item("series", &m.id))).cloned().collect();
+        let live: Vec<_> = saved_episode_rows(&self.upcoming, self.saved.iter().map(|t| t.key.as_str())).cloned().collect();
         let groups = calendar_groups(&live, unix_days());
         if self.calendar_pending > 0 {
             loading(ui, tr("Checking upcoming episodes…"));

@@ -540,10 +540,7 @@ impl App {
                 r
             });
         }
-        let mut fresh: Vec<(&MetaPreview, &Video)> = self
-            .new_episodes
-            .iter()
-            .filter(|(m, _)| self.saved.iter().any(|t| t.key == key::item("series", &m.id)))
+        let mut fresh: Vec<(&MetaPreview, &Video)> = saved_episode_rows(&self.new_episodes, self.saved.iter().map(|t| t.key.as_str()))
             .filter_map(|(m, vs)| vs.iter().filter(|v| !self.watched_keys.contains(&key::item(&m.kind, &v.id))).max_by_key(|v| (v.released.as_deref().and_then(|d| d.get(..10)), v.season, v.episode)).map(|v| (m, v)))
             .collect();
         fresh.sort_by(|a, b| b.1.released.cmp(&a.1.released));
