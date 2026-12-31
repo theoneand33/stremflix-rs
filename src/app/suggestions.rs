@@ -154,8 +154,14 @@ fn ranked<'a>(query: &str, catalogs: impl Iterator<Item = (&'a Source, &'a Vec<M
         let popularity: usize = ranks.values().map(|pos| 10000 / (10 + pos)).sum();
         (Reverse((score, popularity)), m)
     }).collect();
-    hits.sort_unstable_by_key(|(rank, m)| (*rank, &m.name, &m.kind, &m.id));
-    hits.into_iter().take(8).map(|(_, m)| m.clone()).collect()
+    const LIMIT: usize = 8;
+    let order = |(rank, m): &(_, &'a MetaPreview)| (*rank, &m.name, &m.kind, &m.id);
+    if hits.len() > LIMIT {
+        hits.select_nth_unstable_by_key(LIMIT, order);
+        hits.truncate(LIMIT);
+    }
+    hits.sort_unstable_by_key(order);
+    hits.into_iter().map(|(_, m)| m.clone()).collect()
 }
 
 #[cfg(test)]
@@ -187,6 +193,16 @@ mod tests {
         let items = ["Stardust", "Postwar", "The War Room", "War Games", "WAR"].map(title).to_vec();
         let hits = ranked("War", [(&src, &items)].into_iter());
         assert_eq!(hits.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["WAR", "War Games", "The War Room", "Postwar"]);
+    }
+
+    #[test]
+    fn suggestions_keep_the_best_eight_across_catalogs() {
+        let a = Source::default();
+        let b = ("b".into(), String::new(), String::new());
+        let first = (0..10).map(|i| title(&format!("Sky {i}"))).collect();
+        let second = vec![title("Sky 9"), title("Sky")];
+        let hits = ranked("sky", [(&a, &first), (&b, &second)].into_iter());
+        assert_eq!(hits.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Sky", "Sky 9", "Sky 0", "Sky 1", "Sky 2", "Sky 3", "Sky 4", "Sky 5"]);
     }
 
     #[test]
