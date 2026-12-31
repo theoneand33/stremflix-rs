@@ -992,8 +992,7 @@ impl App {
                                             caption(ui, note);
                                         }
                                         egui::ScrollArea::vertical().id_salt("sub_search").max_height(200.0).show(ui, |ui| {
-                                            // shortcut: first 100 matches only; type a filter to narrow.
-                                            for f in hits.into_iter().take(100) {
+                                            for f in hits {
                                                 ui.horizontal(|ui| {
                                                     if secondary_button(ui, tr("Save")).on_hover_text(tr("Save next to the video or in downloads")).clicked() {
                                                         sub_act = Some((true, f.clone()));
