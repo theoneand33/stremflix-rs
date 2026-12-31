@@ -52,6 +52,11 @@ impl PlayQueue {
         self.0.retain(|i| i.key != key);
     }
 
+    /// Remove the selected keys in one pass, keeping the other items in play order.
+    pub fn remove_all(&mut self, keys: &std::collections::HashSet<String>) {
+        self.0.retain(|i| !keys.contains(&i.key));
+    }
+
     /// Exchange the places of two items; nothing happens unless both are queued.
     pub fn swap(&mut self, a: &str, b: &str) {
         let at = |key: &str| self.0.iter().position(|i| i.key == key);
