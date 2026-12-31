@@ -138,8 +138,13 @@ pub(crate) fn arrange_rows(keys: &[String], order: &[String]) -> Vec<usize> {
 }
 
 /// `urls` (global priority) with those in `order` first; stale ids in `order` are ignored, unlisted urls keep global order after.
-pub(crate) fn order_urls(urls: Vec<String>, order: &[String]) -> Vec<String> {
-    arrange_rows(&urls, order).into_iter().map(|i| urls[i].clone()).collect()
+pub(crate) fn order_urls(mut urls: Vec<String>, order: &[String]) -> Vec<String> {
+    // Without a per-type override the input is already in request order.
+    if order.is_empty() {
+        return urls;
+    }
+    // arrange_rows visits each index once, so the strings can move with their priority.
+    arrange_rows(&urls, order).into_iter().map(|i| std::mem::take(&mut urls[i])).collect()
 }
 
 /// Max items kept per catalog row.
@@ -223,6 +228,7 @@ mod tests {
         assert_eq!(order_urls(global.clone(), &k(&["c", "a", "b"])), k(&["c", "a", "b"]), "per-type order applied");
         assert_eq!(order_urls(global.clone(), &[]), global, "type without an order follows global");
         assert_eq!(order_urls(global.clone(), &k(&["gone", "b"])), k(&["b", "a", "c"]), "stale ids ignored");
+        assert_eq!(order_urls(k(&["a", "b", "a", "c"]), &k(&["b", "a", "b"])), k(&["b", "a", "a", "c"]), "each input slot is used once");
         assert_eq!(order_urls(k(&["a", "b", "c", "new"]), &k(&["c", "a", "b"])), k(&["c", "a", "b", "new"]), "new addons appended");
     }
 
