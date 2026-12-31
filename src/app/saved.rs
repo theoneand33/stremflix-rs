@@ -122,7 +122,7 @@ pub(crate) fn saved_view<'a>(items: &'a [SavedTitle], kind: LibKind, sort: LibSo
     // Stable sorts keep the "Recently added" order among ties; `None` is the smallest, so it ends up last when reversed.
     match sort {
         LibSort::Added => {}
-        LibSort::Title => v.sort_by_key(|t| t.title.to_lowercase()),
+        LibSort::Title => v.sort_by_cached_key(|t| t.title.to_lowercase()),
         LibSort::Watched => v.sort_by_key(|t| std::cmp::Reverse(t.last_watched)),
         LibSort::Year => v.sort_by_key(|t| std::cmp::Reverse(t.year)),
         LibSort::Rating => v.sort_by(|a, b| b.rating.unwrap_or(f64::NEG_INFINITY).total_cmp(&a.rating.unwrap_or(f64::NEG_INFINITY))),
@@ -154,6 +154,12 @@ mod tests {
         assert_eq!(keys(saved_view(&items, LibKind::All, LibSort::Title, "")), ["movie:tt3", "series:tt2", "movie:tt1"]);
         assert_eq!(keys(saved_view(&items, LibKind::Series, LibSort::Title, "")), ["series:tt2"]);
         assert!(saved_view(&items, LibKind::Series, LibSort::Added, "").len() == 1);
+        let tied = [
+            SavedTitle { title: "Écho".into(), ..items[0].clone() },
+            items[1].clone(),
+            SavedTitle { title: "éCHO".into(), ..items[2].clone() },
+        ];
+        assert_eq!(keys(saved_view(&tied, LibKind::All, LibSort::Title, "")), keys(vec![&tied[1], &tied[0], &tied[2]]));
         // Watched, rating and year: best first, missing last, ties keep the added order.
         let items = [
             SavedTitle { last_watched: Some(5), year: Some(1999), rating: Some(6.0), ..items[0].clone() },
