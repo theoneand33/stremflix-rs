@@ -1406,15 +1406,17 @@ impl App {
             Msg::NewEpisodes(epoch, meta, videos) => {
                 if epoch == self.new_eps_gen {
                     self.calendar_pending -= 1;
+                    let series_key = key::item("series", &meta.id);
+                    let saved_series = self.saved.iter().any(|t| t.key == series_key);
                     let Some(mut videos) = videos else {
-                        self.calendar_failed |= self.saved.iter().any(|t| t.key == key::item("series", &meta.id));
+                        self.calendar_failed |= saved_series;
                         return;
                     };
                     sort_episodes(&mut videos);
                     self.apply_imported_watched(&meta, &videos);
                     self.auto_episodes(&meta, &videos);
                     self.upcoming.retain(|(m, _)| m.id != meta.id);
-                    if self.saved.iter().any(|t| t.key == key::item("series", &meta.id)) {
+                    if saved_series {
                         let (videos, ahead) = episode_windows(videos, unix_days());
                         if !ahead.is_empty() {
                             self.upcoming.push((meta.clone(), ahead));
@@ -4389,6 +4391,20 @@ mod tests {
         assert!(app.notice.is_none());
         assert_eq!(settings::NOTIFIED_EPS.get(&app.db).unwrap(), ["tt1:", "tt1:ep1"]);
         assert_eq!(app.new_episodes[0].1[0].id, "ep1");
+    }
+
+    #[test]
+    fn a_failed_refresh_for_a_removed_series_ignores_a_saved_movie_with_the_same_id() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let series = MetaPreview { kind: "series".into(), id: "src:1".into(), name: "Show".into(), ..Default::default() };
+        assert!(app.toggle_saved(&series));
+        assert!(app.toggle_saved(&MetaPreview { kind: "movie".into(), ..series.clone() }));
+        app.fetch_new_episodes(&ctx);
+        assert!(app.toggle_saved(&series));
+        app.handle(&ctx, Msg::NewEpisodes(app.new_eps_gen, series, None));
+        assert_eq!(app.calendar_pending, 0);
+        assert!(!app.calendar_failed);
     }
 
     #[test]
