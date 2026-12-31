@@ -134,27 +134,27 @@ pub(crate) fn ui_shortcuts(ui: &mut egui::Ui, rect: egui::Rect, shortcuts: &Shor
     // Under the list, over the player: takes the click that closes it.
     let shade = egui::Area::new(ui.scope_id().with("shortcuts_shade")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
         let r = ui.allocate_rect(rect, Sense::click());
-        ui.painter().rect_filled(rect, 0, Color32::from_black_alpha(150));
+        ui.painter().rect_filled(rect, 0, Color32::from_black_alpha(153));
         r.clicked()
     });
     // Not just "shortcuts": that is the id of the button that opens it.
     let card = egui::Area::new(ui.scope_id().with("shortcuts_list")).order(egui::Order::Tooltip).pivot(egui::Align2::CENTER_CENTER).fixed_pos(rect.center()).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(surface(250)).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(14).inner_margin(20).show(ui, |ui| {
-            ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
-            ui.set_width((rect.width() - 80.0).min(480.0));
+        dark_panel(ui, DIALOG_RADIUS, egui::Margin { bottom: 17, ..24.into() }, |ui| {
+            ui.set_width((rect.width() - 80.0).min(472.0));
             let close = dialog_head(ui, tr("Keyboard shortcuts"));
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             // Both bounds: the Area's first-frame size guess would otherwise cap it lower.
-            let body = (rect.height() - 140.0).max(80.0);
+            let body = (rect.height() - 128.0).max(80.0);
             egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(body).min_scrolled_height(body).show(ui, |ui| {
                 let keys_w = ui.available_width() * 0.42;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let own = Action::ALL.iter().filter(|a| a.scope() == Scope::Player).filter_map(|a| Some((shortcuts.key(*a)?.label(), a.label())));
                 for (keys, action) in own.chain(FIXED.map(|(keys, action)| (tr(keys).into(), tr(action)))) {
                     ui.horizontal(|ui| {
-                        ui.set_min_height(24.0);
+                        ui.set_min_height(28.0);
                         let l = ui.label(RichText::new(keys).size(14.0).family(bold()).color(Color32::WHITE));
                         ui.add_space((keys_w - l.rect.width()).max(0.0));
-                        ui.label(RichText::new(action).size(14.0).color(Color32::from_gray(200)));
+                        ui.label(RichText::new(action).size(14.0).color(SOFT));
                     });
                 }
             });

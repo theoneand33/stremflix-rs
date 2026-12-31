@@ -63,17 +63,17 @@ pub fn group<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut Gr
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.set_max_width(ui.available_width().min(WIDTH));
         if let Some(title) = title {
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.label(heading_text(ui, title, 14.0));
-            ui.add_space(10.0);
+            ui.add_space(12.0);
         }
         let backing = ui.painter().add(egui::Shape::Noop);
         let card = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(PAD as i8, 2)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(&mut Group { ui, empty: true })
         });
-        ui.painter().set(backing, pane(ui, card.response.rect));
-        ui.add_space(16.0);
+        ui.painter().set(backing, pane(ui, card.response.rect, 24.0));
+        ui.add_space(20.0);
         card.inner
     })
     .inner
@@ -169,10 +169,10 @@ impl Group<'_> {
         }
         let around = r.rect.expand2(vec2(10.0, -3.0));
         if r.hovered() {
-            ui.painter().rect_filled(around, 10, tint(ui, 10));
+            ui.painter().rect_filled(around, 20, tint(ui, 10));
         }
         if r.has_focus() {
-            ui.painter().rect_stroke(around, 10, egui::Stroke::new(2.0, accent(ui.ctx())), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(around, 20, egui::Stroke::new(2.0, accent(ui.ctx())), egui::StrokeKind::Inside);
         }
         ui.painter().galley(line.label_at, line.label, Color32::PLACEHOLDER);
         if let Some(note) = line.note {
@@ -192,7 +192,7 @@ impl Group<'_> {
             ui.spacing_mut().combo_width = width;
             dropdown(ui, text.label, text.label, shown, |ui| {
                 for (name, v) in choices {
-                    changed |= ui.selectable_value(value, v.clone(), *name).changed();
+                    changed |= option_value(ui, value, v.clone(), name).changed();
                 }
             });
             changed
@@ -246,12 +246,14 @@ impl Group<'_> {
     }
 }
 
-/// Glass sheet under a card: a faint fill, a rim, and on the dark theme light along its top edge that fades out before the corners.
-pub fn pane(ui: &egui::Ui, rect: egui::Rect) -> egui::Shape {
-    const RADIUS: u8 = 16;
-    let (fill, rim, light) = if ui.visuals().dark_mode { (Color32::from_white_alpha(10), Color32::from_white_alpha(20), Color32::from_white_alpha(70)) } else { (Color32::WHITE, Color32::from_black_alpha(26), Color32::TRANSPARENT) };
-    let sheet = egui::Shape::Rect(egui::epaint::RectShape::new(rect, RADIUS, fill, egui::Stroke::new(1.0, rim), egui::StrokeKind::Inside));
-    let (left, right, mid) = (rect.left() + f32::from(RADIUS), rect.right() - f32::from(RADIUS), rect.center().x);
+/// Sheet under a card or the list of sections, sunk into the page, with light along its top edge on the dark theme.
+pub fn pane(ui: &egui::Ui, rect: egui::Rect, radius: f32) -> egui::Shape {
+    /// The light fades out this far from the corners.
+    const INSET: f32 = 16.0;
+    let dark = ui.visuals().dark_mode;
+    let (fill, rim, light) = if dark { (Color32::from_white_alpha(10), Color32::from_white_alpha(20), Color32::from_white_alpha(70)) } else { (Color32::WHITE, Color32::from_black_alpha(26), Color32::TRANSPARENT) };
+    let sheet = Surface { fill: [fill; 2], rim, depth: Depth::Sunken { light: 38 }, dark }.shape(ui.ctx(), rect, radius);
+    let (left, right, mid) = (rect.left() + INSET, rect.right() - INSET, rect.center().x);
     let mut edge = egui::Mesh::default();
     for (x, color) in [(left, Color32::TRANSPARENT), (mid, light), (right, Color32::TRANSPARENT)] {
         edge.colored_vertex(pos2(x, rect.top()), color);

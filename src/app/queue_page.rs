@@ -78,7 +78,7 @@ pub(crate) fn queue_menu(ui: &mut egui::Ui, large: bool, queue: &PlayQueue, item
     let button = Button::secondary(tr("Add to queue")).icon_only(icons::QUEUE);
     let button = if large { button.large() } else { button };
     let change = button.menu(ui, Default::default(), |ui| {
-        ui.set_width(220.0);
+        ui.set_width(216.0);
         let item = item();
         for (icon, label, place) in [(icons::SKIP_FORWARD, tr("Play next"), Place::Next), (icons::QUEUE, tr("Add to queue"), Place::Last)] {
             let r = menu_item(ui, icon, label);
@@ -335,9 +335,9 @@ impl App {
     }
 
     /// The header's queue button, at `rect`, and the list it opens.
-    pub(crate) fn ui_queue_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect, frost: Option<&Frost>) {
+    pub(crate) fn ui_queue_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let n = self.shown_queue().count();
-        let r = ui.put(rect, |ui: &mut egui::Ui| island_button(ui, icons::QUEUE, tr("Queue"), frost));
+        let r = ui.put(rect, |ui: &mut egui::Ui| header_button(ui, icons::QUEUE, tr("Queue")));
         let (t, scale) = queue_feedback().icon(ui.ctx(), self.reduce_motion);
         let center = rect.right_top() + vec2(-7.0, 7.0);
         ui.with_visual_transform(egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale), |ui| {
@@ -347,16 +347,17 @@ impl App {
         if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) {
             self.check_queue_files(ui.ctx());
         }
-        let act = popup.show(|ui| {
-            ui.set_width(360.0);
-            menu_heading(ui, tr("Queue"));
+        let act = menu(popup.gap(8.0), |ui| egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
+            ui.set_width(341.0);
+            section_label(ui, tr("Queue"));
+            ui.add_space(5.0);
             let items: Vec<_> = self.shown_queue().collect();
             let act = queue_list(ui, &items, &self.queue_files, (ui.ctx().content_rect().height() - 220.0).clamp(120.0, 480.0));
             if matches!(act, Some(QueueAct::Play(_))) {
                 ui.close();
             }
             act
-        });
+        }).inner);
         if let Some(act) = act.and_then(|r| r.inner) {
             self.queue_act(ui.ctx(), act);
         }

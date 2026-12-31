@@ -28,13 +28,13 @@ impl App {
                 dropdown(ui, "profiles", tr("Profile"), shown(&self.profile_next), |ui| {
                     for name in std::iter::once(String::new()).chain(names) {
                         let label = shown(&name);
-                        ui.selectable_value(&mut self.profile_next, name, label);
+                        option_value(ui, &mut self.profile_next, name, &label);
                     }
                 });
                 button.show(ui).clicked()
             });
-            let create = g.form((tr("New profile"), tr("A profile has its own addons, library, progress and settings")), &mut self.profile_new, tr("Name"), tr("Create"), false);
-            let note = tr("Child-safe: a PIN locks this profile. It hides the Addons page, these settings and addons flagged adult until the PIN is entered here.");
+            let create = g.form((tr("New profile"), tr("A profile has its own addons, library, progress and settings.")), &mut self.profile_new, tr("Name"), tr("Create"), false);
+            let note = tr("A PIN locks this profile. It hides the Addons page, these settings and addons flagged adult until the PIN is entered here.");
             (switch, create, pin_row(g, note, &mut self.pin_entry, tr("Lock")))
         });
         if switch {
@@ -134,23 +134,27 @@ impl App {
                     let (rect, r) = ui.allocate_exact_size(vec2(136.0, 94.0), Sense::click());
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, name));
                     let p = ui.painter();
-                    let (bg, ink) = if light { (Color32::from_gray(238), BG) } else { (RAISED, Color32::WHITE) };
-                    p.rect_filled(rect, 12, bg);
+                    let (bg, ink, tile_fill, depth) = if light {
+                        (Color32::from_gray(237), Color32::BLACK, Color32::from_rgb(207, 207, 205), Depth::Raised { light: 255, foot: 51 })
+                    } else {
+                        (RAISED, Color32::WHITE, Color32::from_rgb(61, 58, 56), Depth::raised(64))
+                    };
+                    p.add(Surface { fill: [bg; 2], rim: Color32::TRANSPARENT, depth, dark: ui.visuals().dark_mode }.shape(ui.ctx(), rect, f32::from(CARD_RADIUS)));
                     let a = accent(ui.ctx());
                     let origin = rect.min + vec2(14.0, 13.0);
                     p.rect_filled(egui::Rect::from_min_size(origin, vec2(44.0, 6.0)), 3, ink);
                     for i in 0..4 {
                         let tile = egui::Rect::from_min_size(origin + vec2(i as f32 * 28.0, 14.0), vec2(24.0, 30.0));
-                        p.rect_filled(tile, 4, if i == 0 { a } else { ink.gamma_multiply(0.15) });
+                        p.rect_filled(tile, 8, if i == 0 { a } else { tile_fill });
                     }
-                    p.text(origin + vec2(0.0, 62.0), egui::Align2::LEFT_CENTER, name, egui::FontId::new(14.0, bold()), ink);
+                    p.text(origin + vec2(0.0, 63.0), egui::Align2::LEFT_CENTER, name, egui::FontId::new(14.0, bold()), ink);
                     if selected {
-                        p.text(rect.right_bottom() - vec2(23.0, 19.0), egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(18.0, phosphor()), a);
+                        p.text(rect.right_bottom() - vec2(22.7, 17.5), egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::new(18.0, phosphor()), a);
                     }
                     if selected || r.hovered() {
-                        p.rect_stroke(rect.expand(2.0), 14, egui::Stroke::new(2.0, if selected { a } else { tint(ui, 80) }), egui::StrokeKind::Outside);
+                        p.rect_stroke(rect, CARD_RADIUS, egui::Stroke::new(2.0, if selected { a } else { tint(ui, 80) }), egui::StrokeKind::Outside);
                     }
-                    focus_ring(ui, &r, 12);
+                    focus_ring(ui, &r, CARD_RADIUS);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
                         self.light = light;
                         save.push(settings::THEME_LIGHT.entry(&light));
@@ -387,7 +391,7 @@ impl App {
                 self.tuning.read_ahead = Some(read_ahead);
                 save.push(settings::READ_AHEAD.entry(&self.tuning.read_ahead));
             }
-            if g.form((tr("External player"), tr("Command run with the stream URL; no shell")), &mut self.external_player, "vlc", tr("Save"), true) {
+            if g.form((tr("External player"), tr("Command run with the stream URL; no shell.")), &mut self.external_player, "vlc", tr("Save"), true) {
                 save.push(settings::EXTERNAL_PLAYER.entry(&self.external_player.trim().to_string()));
             }
         });
@@ -415,9 +419,8 @@ impl App {
             }
             for (i, setting, label) in [(0, &settings::SEEK_STEP, tr("Short seek")), (1, &settings::SEEK_STEP_SHIFT, tr("Long seek"))] {
                 g.row(label, vec2(72.0, SMALL), |ui, l| {
-                    field_style(ui);
                     let value = egui::DragValue::new(&mut self.seek_steps[i]).range(SEEK_STEP_RANGE).suffix(" s");
-                    if ui.add_sized(ui.available_size(), value).labelled_by(l).changed() {
+                    if field_look(ui, egui::Response::has_focus, |ui| ui.add_sized(ui.available_size(), value)).labelled_by(l).changed() {
                         save.push(setting.entry(&self.seek_steps[i]));
                     }
                 });
@@ -512,7 +515,7 @@ impl App {
             g.swatches(tr("Subtitle color"), &tr_choices(&SUB_COLORS), &mut style.color);
             g.swatches(tr("Subtitle outline"), &tr_choices(&SUB_OUTLINES), &mut style.outline);
             g.switch(tr("Subtitle background box"), &mut style.background);
-            let note = format!("{}. {}", tr("Name of an installed font; empty for the default"), tr("Subtitles with a style of their own (ASS) keep their font."));
+            let note = format!("{} {}", tr("Name of an installed font; empty for the default."), tr("Subtitles with a style of their own (ASS) keep their font."));
             set_font = g.form((tr("Subtitle font"), &*note), &mut self.font_entry, tr("Sans"), tr("Save"), true);
         });
         group(ui, None, |g| {
@@ -569,7 +572,7 @@ impl App {
     fn settings_torrents(&mut self, ui: &mut egui::Ui, save: &mut Vec<(&'static str, String)>) {
         let hint = self.data_dir.join("torrents").display().to_string();
         group(ui, None, |g| {
-            if g.form((tr("Cache location"), tr("Empty: the app's data folder")), &mut self.torrent_dir, &hint, tr("Save"), true) {
+            if g.form((tr("Cache location"), tr("Empty: the app's data folder.")), &mut self.torrent_dir, &hint, tr("Save"), true) {
                 let d = self.torrent_dir.trim().to_string();
                 // Relative paths would depend on the working directory.
                 if d.is_empty() || std::path::Path::new(&d).is_absolute() {
@@ -591,7 +594,7 @@ impl App {
                     save.push(setting.entry(val));
                 }
             }
-            if g.form((tr("Listen port"), tr("Empty: peers can't connect to you")), &mut self.port_entry, tr("Off"), tr("Save"), true) {
+            if g.form((tr("Listen port"), tr("Empty: peers can't connect to you.")), &mut self.port_entry, tr("Off"), tr("Save"), true) {
                 match settings::parse_port(&self.port_entry) {
                     Some(port) => {
                         self.torrent_listen.port = port;
@@ -725,7 +728,7 @@ impl App {
         let (export, import) = group(ui, None, |g| {
             let note = tr("The export includes addon URLs, which can hold account tokens. Keep it private.");
             let export = g.button((tr("Export data"), note), Button::secondary(tr("Export"))).on_hover_text(tr("Write addons, saved titles, progress and settings to a JSON file in the data folder")).clicked();
-            let import = g.form((tr("Import file"), tr("Merges the file into your data; nothing is deleted")), &mut self.data_import, "/path/to/stremflix-rs-export.json", tr("Import"), false);
+            let import = g.form((tr("Import file"), tr("Merges the file into your data; nothing is deleted.")), &mut self.data_import, "/path/to/stremflix-rs-export.json", tr("Import"), false);
             if let Some(m) = &self.data_msg {
                 g.note(m);
             }
@@ -794,20 +797,24 @@ impl App {
                         let selected = current == s;
                         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, s.title()));
-                        if selected || r.hovered() {
-                            ui.painter().rect_filled(rect, 10, tint(ui, if selected { 24 } else { 10 }));
+                        let tone = Tone::on(ui.visuals().dark_mode, accent(ui.ctx()));
+                        if selected {
+                            ui.painter().add(tone.shape(ui.ctx(), rect, r.hovered()));
+                        } else if r.hovered() {
+                            ui.painter().rect_filled(rect, 20, tint(ui, 10));
                         }
-                        focus_ring(ui, &r, 10);
-                        let color = if selected { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+                        focus_ring(ui, &r, 20);
+                        let color = if selected { tone.fg } else { ui.visuals().weak_text_color() };
                         let p = ui.painter();
-                        p.text(rect.left_center() + vec2(22.0, 0.0), egui::Align2::CENTER_CENTER, s.icon(), egui::FontId::new(19.0, phosphor()), if selected { accent(ui.ctx()) } else { color });
+                        let weight = if s.outlined() { phosphor() } else { fill() };
+                        p.text(rect.left_center() + vec2(22.0, 0.0), egui::Align2::CENTER_CENTER, s.icon(), egui::FontId::new(18.0, weight), color);
                         p.text(rect.left_center() + vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, s.title(), egui::FontId::proportional(15.0), color);
                         if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             current = s;
                         }
                     }
                 }));
-                ui.painter().set(backing, pane(ui, list.response.rect));
+                ui.painter().set(backing, pane(ui, list.response.rect, 28.0));
                 ui.add_space(32.0);
                 ui.vertical(|ui| {
                     ui.add_space(6.0);
@@ -857,6 +864,11 @@ impl Section {
             Self::Network => tr("Network"),
             Self::Data => tr("Data"),
         }
+    }
+
+    /// Whether its icon would be a blot if drawn solid.
+    fn outlined(self) -> bool {
+        matches!(self, Self::Languages | Self::Torrents | Self::Network)
     }
 
     fn icon(self) -> &'static str {

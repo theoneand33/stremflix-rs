@@ -1,7 +1,7 @@
 //! The Addons tab: install, order, configure, update and browse addons.
 
 use crate::*;
-use super::addon_card::{addon_frame, addon_heading, remove_button};
+use super::addon_card::{addon_card, addon_heading, remove_button};
 
 /// Remember the visible fraction so reversing a click starts where the panel is.
 #[derive(Clone, Copy)]
@@ -38,13 +38,13 @@ impl App {
                 }
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(20.0);
         if self.store.open {
             self.ui_addon_store(ui);
             return;
         }
         let ctx = ui.ctx().clone();
-        muted(ui, tr("Import your addons, library and progress from Stremio on this device."));
+        caption(ui, tr("Import your addons, library and progress from Stremio on this device."));
         ui.add_space(8.0);
         let action = if self.importing { tr("Importing…") } else { tr("Import from Stremio") };
         if ui.add_enabled_ui(!self.importing, |ui| form_row(ui, tr("Stremio data"), &mut self.import_path, tr("Auto-detect local Stremio"), action, Some(tr("Import addons, library, watched titles and progress")), true)).inner {
@@ -55,8 +55,8 @@ impl App {
                 Ok(Msg::Imported(imp))
             });
         }
-        ui.add_space(12.0);
-        muted(ui, tr("Or paste the installation link provided by an addon to add its catalogs or streams."));
+        ui.add_space(9.0);
+        caption(ui, tr("Or paste the installation link provided by an addon to add its catalogs or streams."));
         ui.add_space(8.0);
         let adding = self.adding.contains_key(self.addon_url.trim());
         let action = if adding { tr("Installing…") } else { tr("Install") };
@@ -98,7 +98,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
                 field_label(ui, tr("Order for"));
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
                 for (k, label) in [("", tr("All")), ("movie", tr("Movies")), ("series", tr("Series"))] {
                     if chip(ui, label, self.addon_order_kind == k, egui::Role::RadioButton).clicked() {
                         self.addon_order_kind = k.to_string();
@@ -108,6 +108,7 @@ impl App {
                     reset_order = true;
                 }
             });
+            ui.add_space(5.0);
             caption(ui, tr("Per-type order applies to metadata, streams and subtitles; catalog rows and search keep the global order."));
         }
         let n = self.addons.len();
@@ -116,9 +117,9 @@ impl App {
         let mut want = Vec::new();
         for (pos, &i) in view.iter().enumerate() {
             let (url, m) = &self.addons[i];
-            ui.add_space(8.0);
+            ui.add_space(9.0);
             let texture = self.addon_texture(ui, m, &mut want);
-            ui.push_id(url, |ui| addon_frame(ui).show(ui, |ui| {
+            ui.push_id(url, |ui| addon_card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 addon_heading(ui, m, url, texture);
                 ui.add_space(6.0);

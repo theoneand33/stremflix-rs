@@ -52,11 +52,13 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(RichText::new(&s.addon).size(17.0).family(bold()).color(ui.visuals().weak_text_color()));
             }
+            // Under the addon's name, or between two streams.
+            ui.add_space(9.0);
             let request = download_request(s);
             let r = stream_row(ui, i + 1, s, if request.is_some() { EPISODE_BUTTON.x + 12.0 } else { 0.0 });
             if let Some((src, headers, hint)) = request {
                 // Overlaid like the episode rows' "Mark watched".
-                let b = egui::Rect::from_min_size(pos2(r.rect.right() - 80.0 - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
+                let b = egui::Rect::from_min_size(pos2(r.rect.right() - ROW_END - EPISODE_BUTTON.x, r.rect.center().y - EPISODE_BUTTON.y / 2.0), EPISODE_BUTTON);
                 let dl = ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| secondary_button(ui, tr("Download"))).inner;
                 ui.advance_cursor_after_rect(r.rect);
                 if dl.clicked() {
@@ -146,7 +148,7 @@ impl App {
             return;
         }
         let area = egui::Modal::default_area(id).fade_in(false);
-        let backdrop = Color32::from_black_alpha((170.0 * t) as u8);
+        let backdrop = DIM.gamma_multiply(t);
         let act = if open {
             let card = egui::Modal::new(id).area(area).frame(egui::Frame::NONE).backdrop_color(backdrop).show(ctx, |ui| self.source_card(ui, t));
             // The mouse's Back button too: the page leaves it to the pop-up.
@@ -187,7 +189,7 @@ impl App {
         let grow = egui::emath::TSTransform::new(screen.center().to_vec2() * (1.0 - scale), scale);
         ui.with_visual_transform(grow, |ui| {
             ui.set_opacity(t);
-            dialog_frame(ui.style()).show(ui, |ui| self.source_choices(ui, screen.size())).inner
+            dialog(ui, |ui| self.source_choices(ui, screen.size()))
         }).inner
     }
 
@@ -197,13 +199,13 @@ impl App {
         let count = streams.len();
         let nothing = count == 0 && self.episode.as_ref().and_then(|_| self.local_file(&key)).is_none();
         let asked = self.has_stream_addon(meta, self.episode.as_ref());
-        ui.set_width((screen.x - 72.0).min(if nothing { 440.0 } else { 720.0 }));
+        ui.set_width((screen.x - 72.0).min(if nothing { 434.0 } else { 712.0 }));
         dialog_height(ui, screen.y);
         let mut act = None;
         if dialog_head(ui, if nothing { tr("Nothing to play yet") } else { tr("Choose a source") }) {
             act = Some(Act::Close);
         }
-        ui.add(egui::Label::new(RichText::new(title).color(ui.visuals().weak_text_color())).truncate());
+        ui.add(egui::Label::new(RichText::new(title).size(13.0).color(ui.visuals().weak_text_color())).truncate());
         ui.add_space(12.0);
         if nothing {
             ui.label(if asked {
@@ -227,7 +229,7 @@ impl App {
         // Own offset per title and episode.
         egui::ScrollArea::vertical().id_salt(&key).max_height(max).auto_shrink([false, true]).show(ui, |ui| {
             // As tall as the whole list, so filtering it doesn't move the filters from under the pointer.
-            ui.set_min_height((48.0 + 88.0 * count as f32).min(max));
+            ui.set_min_height((80.0 + 76.0 * count as f32).min(max));
             self.ui_streams(ui)
         }).inner.map(Act::Stream).or(act)
     }

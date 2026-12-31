@@ -470,7 +470,7 @@ impl App {
             let mut keep = s.keep;
             dropdown(ui, "auto_keep", tr("Episodes to keep ready"), keep.to_string(), |ui| {
                 for n in KEEP {
-                    ui.selectable_value(&mut keep, n, n.to_string());
+                    option_value(ui, &mut keep, n, &n.to_string());
                 }
             });
             if keep != s.keep {

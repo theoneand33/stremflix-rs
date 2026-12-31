@@ -19,7 +19,11 @@ fn toast(ui: &mut egui::Ui, id: egui::Id, message: &str, reduced: bool, contents
             ui.disable();
             ui.set_opacity(1.0 - progress);
         }
-        egui::Frame::popup(ui.style()).corner_radius(12).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, contents).inner
+        panel(ui, 25.0, egui::Margin { left: 20, right: 9, top: 9, bottom: 9 }, |ui| {
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(13.0));
+            ui.visuals_mut().override_text_color = Some(soft(ui));
+            contents(ui)
+        }).inner
     }).inner;
     if let Some(r) = dismiss.filter(|r| r.clicked()) {
         if !r.clicked_by(egui::PointerButton::Primary) {
@@ -66,19 +70,13 @@ impl App {
     /// `banner`: the page starts with art under the header, not with a title right below it.
     pub(crate) fn ui_header(&mut self, ui: &mut egui::Ui, full: egui::Rect, scrolled: f32, banner: bool) {
         let ctx = ui.ctx().clone();
-        // The banner's art shows through the header's glass until the header turns solid.
-        let frost = self.frost.take().map(|f| f.faded((1.0 - scrolled / 100.0).clamp(0.0, 1.0)));
-        let frost = frost.as_ref();
         let bar = egui::Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
         let bg = ui.visuals().panel_fill;
         // Registered before the header's buttons and after the page: clicks between the buttons stop here, not on what scrolled under it.
         ui.interact(bar, ui.make_persistent_id("header"), Sense::click());
-        // Hold contrast above the controls, then let the backdrop show through.
-        let edge = bg.gamma_multiply(0.8);
-        fade(ui.painter(), bar.with_max_y(bar.top() + 30.0), bg, edge);
-        // Longer over art; on the other pages it would dim their title.
+        // Holds contrast behind the controls. Longer over art; on the other pages it would dim their title.
         let end = if banner { 120.0 } else { HEADER_H };
-        fade(ui.painter(), bar.with_min_y(bar.top() + 30.0).with_max_y(bar.top() + end), edge, Color32::TRANSPARENT);
+        fade(ui.painter(), bar.with_max_y(bar.top() + end), bg.gamma_multiply(0.9), Color32::TRANSPARENT);
         ui.painter().rect_filled(bar, 0, bg.gamma_multiply((scrolled / 100.0).clamp(0.0, 0.92)));
         let inset = ((full.width() - 1216.0) * 0.5).max(if full.width() < 768.0 { 24.0 } else { 32.0 });
         let inner = bar.shrink2(vec2(inset, 0.0));
@@ -91,7 +89,7 @@ impl App {
             }
             if self.tab == Tab::Home && (self.selected.is_some() || self.search_page.is_some()) {
                 ui.add_space(14.0);
-                if island_button(ui, icons::ARROW_LEFT, tr("Back to browse"), frost).clicked() {
+                if header_button(ui, icons::ARROW_LEFT, tr("Back to browse")).clicked() {
                     self.go_back();
                 }
             }
@@ -109,7 +107,7 @@ impl App {
         let right_controls = 32.0 + 10.0 + 2.0 * (HEADER_GAP + 42.0);
         let left = (bar.center().x - nav_w * 0.5).max(left_end + 10.0).min(inner.right() - right_controls - nav_w);
         let nav = egui::Rect::from_min_size(pos2(left, bar.center().y - 22.0), vec2(nav_w, 44.0));
-        island(ui.painter(), nav, frost);
+        nav_groove(ui, nav);
         let pill_slot = ui.painter().add(egui::Shape::Noop);
         let mut sel_rect = None;
         let mut clicked = None;
@@ -138,18 +136,25 @@ impl App {
             self.pill = None;
         }
         let search = egui::Rect::from_min_size(pos2(nav.right() + HEADER_GAP, bar.center().y - 21.0), vec2(42.0, 42.0));
-        let r = ui.put(search, |ui: &mut egui::Ui| island_button(ui, icons::MAGNIFYING_GLASS, tr("Search"), frost));
+        let r = ui.put(search, |ui: &mut egui::Ui| header_button(ui, icons::MAGNIFYING_GLASS, tr("Search")));
         let ran = ui.input_mut(|i| self.shortcuts.take(Scope::Pages, &mut i.events, self.had_focus));
         if r.clicked() || ran.contains(&Action::Search) || ran.contains(&Action::SearchAlt) {
             // Opens empty, so recent searches show.
             (self.search_open, self.search) = (true, String::new());
         }
-        self.ui_queue_button(ui, search.translate(vec2(42.0 + HEADER_GAP, 0.0)), frost);
+        self.ui_queue_button(ui, search.translate(vec2(42.0 + HEADER_GAP, 0.0)));
         let shown = if self.profile.is_empty() { tr("Default").to_string() } else { self.profile.clone() };
-        let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown)).on_hover_text(if locked { tr("Settings") } else { tr("Addons and settings") });
-        egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-            ui.set_width(240.0);
-            menu_heading(ui, &shown);
+        let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 21.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown)).on_hover_text(if locked { tr("Settings") } else { tr("Addons and settings") });
+        // Flush with the page's edge, which the button stands in from.
+        let edge = egui::PopupAnchor::ParentRect(r.rect.with_max_x(inner.right()));
+        menu(egui::Popup::menu(&r).anchor(edge).align(egui::RectAlign::BOTTOM_END).gap(13.0), |ui| {
+            ui.set_width(238.0);
+            ui.add_space(9.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                section_label(ui, &shown);
+            });
+            ui.add_space(4.0);
             if !locked && menu_item(ui, icons::PUZZLE_PIECE, tr("Addons")).clicked() {
                 self.go_tab(Tab::Addons);
             }
@@ -186,24 +191,21 @@ impl App {
         }
         let id = egui::Id::unique("search_palette");
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, ctx.content_rect().height() * 0.15));
-        let style = ctx.global_style();
-        let fill = if style.visuals.dark_mode { Color32::from_rgb(20, 18, 17) } else { style.visuals.window_fill };
-        let frame = egui::Frame::popup(&style).fill(fill).corner_radius(14).inner_margin(0)
-            .shadow(egui::epaint::Shadow { offset: [0, 15], blur: 52, spread: 0, color: Color32::from_black_alpha(140) });
         if let Some(suggestions) = &mut self.suggestions {
             suggestions.navigate(ctx);
         }
         let mut open = None;
         let (mut run, mut del, mut clear) = (None, None, false);
-        let resp = egui::Modal::new(id).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 32.0).min(576.0));
+        let resp = egui::Modal::new(id).area(area).frame(egui::Frame::NONE).backdrop_color(DIM).show(ctx, |ui| panel(ui, DIALOG_RADIUS, 0, |ui| {
+            ui.set_width((ctx.content_rect().width() - 32.0).min(578.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
             let weak = ui.visuals().weak_text_color();
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 14)).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 23, right: 24, top: 16, bottom: 17 }).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Tall enough for the ESC tag, so the icon and the field center on it.
                     ui.set_min_height(28.0);
-                    ui.label(RichText::new(icons::MAGNIFYING_GLASS).family(phosphor()).size(18.0).color(weak));
-                    let edit = egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search titles, people, genres…")).font(egui::FontId::proportional(16.0)).desired_width(ui.available_width() - 52.0);
+                    ui.label(RichText::new(icons::MAGNIFYING_GLASS).family(phosphor()).size(18.0).color(soft(ui)));
+                    let edit = egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search titles, people, genres…")).font(egui::FontId::proportional(13.0)).desired_width(ui.available_width() - 52.0);
                     let r = bare_text_field(ui, edit).accessible_name(tr("Search"));
                     // Checked before focus is taken back below, which would clear `lost_focus`.
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty() {
@@ -215,7 +217,7 @@ impl App {
                 });
             });
             let line = ui.cursor().top();
-            ui.painter().hline(ui.max_rect().x_range(), line, egui::Stroke::new(1.0, HAIRLINE));
+            ui.painter().hline(ui.max_rect().x_range(), line, egui::Stroke::new(1.0, tint(ui, 30)));
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 10)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 open = self.ui_suggestions(ui, run.is_some());
@@ -224,9 +226,9 @@ impl App {
                 }
                 if self.search_history.is_empty() {
                     ui.vertical_centered(|ui| {
-                        ui.add_space(28.0);
-                        muted(ui, tr("Start typing to search…"));
-                        ui.add_space(28.0);
+                        ui.add_space(27.0);
+                        caption(ui, tr("Start typing to search…"));
+                        ui.add_space(33.0);
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -252,7 +254,7 @@ impl App {
                     });
                 }
             });
-        });
+        }).inner);
         if clear || del.is_some() {
             match del {
                 Some(i) => drop(self.search_history.remove(i)),

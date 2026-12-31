@@ -1,7 +1,7 @@
 //! One directory view over every installed provider's addon catalogs.
 use crate::*;
 use super::motion::Transition;
-use super::addon_card::{addon_frame, addon_heading, host, remove_button};
+use super::addon_card::{addon_card, addon_heading, host, remove_button};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -159,20 +159,21 @@ impl App {
         let mut remove = None;
         let mut confirm = self.confirm_uninstall.take();
         let cols = (ui.available_width() / 340.0).floor().max(1.0) as usize;
-        ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+        ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
         for row in items.chunks(cols) {
             ui.columns(cols, |columns| {
                 for (ui, entry) in columns.iter_mut().zip(row) {
                     let url = &entry.transport_url;
                     let installed_caption = Transition::single(egui::Id::unique(("installed caption", url)));
                     let m = &entry.manifest;
-                    ui.push_id(url, |ui| addon_frame(ui).show(ui, |ui| {
+                    ui.push_id(url, |ui| addon_card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                         addon_heading(ui, m, url, self.addon_texture(ui, m, &mut want));
                         ui.add_space(5.0);
                         let desc = m.description.as_deref().unwrap_or(&m.id);
-                        let mut job = egui::text::LayoutJob::simple(desc.replace('\n', " "), egui::FontId::proportional(14.0), ui.visuals().text_color(), ui.available_width());
+                        let mut job = egui::text::LayoutJob::simple(desc.replace('\n', " "), egui::FontId::proportional(13.0), soft(ui), ui.available_width());
+                        job.sections[0].format.line_height = Some(17.0);
                         job.wrap.max_rows = 2;
                         ui.allocate_ui(vec2(ui.available_width(), 38.0), |ui| {
                             ui.set_min_height(38.0);
