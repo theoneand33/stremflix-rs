@@ -22,6 +22,9 @@ enum Act {
     Stream(StreamAct),
 }
 
+/// Room at the right of the list for its scrollbar.
+const SCROLLBAR: i8 = 16;
+
 fn dialog_id() -> egui::Id {
     egui::Id::unique("source_dialog")
 }
@@ -227,11 +230,13 @@ impl App {
         }
         let max = (screen.y * 0.85 - 130.0).max(160.0);
         // Own offset per title and episode.
-        egui::ScrollArea::vertical().id_salt(&key).max_height(max).auto_shrink([false, true]).show(ui, |ui| {
+        let list = egui::ScrollArea::vertical().id_salt(&key).max_height(max).auto_shrink([false, true]).content_margin(egui::Margin { right: SCROLLBAR, ..Default::default() });
+        // Reaches into the dialog's margin, so its scrollbar stands beside the play buttons, not over them.
+        egui::Frame::NONE.outer_margin(egui::Margin { right: -SCROLLBAR, ..Default::default() }).show(ui, |ui| list.show(ui, |ui| {
             // As tall as the whole list, so filtering it doesn't move the filters from under the pointer.
             ui.set_min_height((80.0 + 76.0 * count as f32).min(max));
             self.ui_streams(ui)
-        }).inner.map(Act::Stream).or(act)
+        }).inner).inner.map(Act::Stream).or(act)
     }
 }
 
@@ -325,6 +330,23 @@ mod tests {
         // The second is taller than the first left the area.
         assert!(height(6) > 550.0);
         assert!(height(12) > 1000.0);
+    }
+
+    #[test]
+    fn the_scrollbar_leaves_the_play_buttons_free() {
+        let (_dir, mut app, ctx) = test_app("movie");
+        // More than fit, so the list scrolls.
+        app.selected.as_mut().unwrap().1 = (0..80).map(|i| stream(&i.to_string())).collect();
+        app.choosing = true;
+        settled(&mut app, &ctx);
+        let pop_up = |app: &mut App, events| page_frame(&ctx, events, |ui| app.ui_source_dialog(&ui.ctx().clone()));
+        let row = pop_up(&mut app, vec![])["Play 3"];
+        // The right edge of the row's play button, inside the dialog's margin of 24.
+        let pos = pos2(ctx.memory(|m| m.area_rect(dialog_id())).unwrap().right() - 24.0 - 2.0, row.y);
+        for pressed in [true, false] {
+            pop_up(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert!(app.rx.try_iter().any(|m| matches!(m, Msg::Play(r, ..) if r.source == "https://x.example/3")));
     }
 
     #[test]
