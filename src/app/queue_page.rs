@@ -335,9 +335,9 @@ impl App {
     }
 
     /// The header's queue button, at `rect`, and the list it opens.
-    pub(crate) fn ui_queue_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+    pub(crate) fn ui_queue_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect, frost: Option<&Frost>) {
         let n = self.shown_queue().count();
-        let r = ui.put(rect, |ui: &mut egui::Ui| island_button(ui, icons::QUEUE, tr("Queue")));
+        let r = ui.put(rect, |ui: &mut egui::Ui| island_button(ui, icons::QUEUE, tr("Queue"), frost));
         let (t, scale) = queue_feedback().icon(ui.ctx(), self.reduce_motion);
         let center = rect.right_top() + vec2(-7.0, 7.0);
         ui.with_visual_transform(egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale), |ui| {
