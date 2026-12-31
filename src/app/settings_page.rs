@@ -644,8 +644,12 @@ impl App {
         }
         group(ui, None, |g| {
             for t in torrents {
+                let state = if t.paused { tr("stopped") } else { tr("running") };
+                let (done, total) = t.progress;
+                let label = trf!("{name} · {state}, {percent}% of {size}, uploaded {uploaded}", name = t.name, state, percent = done * 100 / total.max(1), size = fmt_size(total), uploaded = fmt_size(t.uploaded));
                 if self.confirm_delete == Some(t.id) {
-                    let answer = g.free(|ui| ui.horizontal(|ui| widgets::confirm(ui, tr("Delete files?"))).inner);
+                    g.row(&*label, egui::Vec2::ZERO, |_, _| ());
+                    let answer = g.under(|ui| ui.horizontal(|ui| widgets::confirm(ui, tr("Delete files?"))).inner);
                     if answer.is_some() {
                         self.confirm_delete = None;
                     }
@@ -666,9 +670,6 @@ impl App {
                     }
                     continue;
                 }
-                let state = if t.paused { tr("stopped") } else { tr("running") };
-                let (done, total) = t.progress;
-                let label = trf!("{name} · {state}, {percent}% of {size}, uploaded {uploaded}", name = t.name, state, percent = done * 100 / total.max(1), size = fmt_size(total), uploaded = fmt_size(t.uploaded));
                 if playing == Some(t.id) {
                     g.row(&*label, egui::Vec2::ZERO, |_, _| ());
                 } else if g.button(&*label, Button::secondary(tr("Delete"))).on_hover_text(tr("Stop and delete its files")).clicked() {
