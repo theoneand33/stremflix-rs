@@ -717,7 +717,8 @@ impl App {
         if !self.library.is_empty() {
             text_field(ui, egui::TextEdit::singleline(&mut self.local_query).hint_text(tr("Filter local files"))).accessible_name(tr("Filter local files"));
         }
-        for (i, it) in self.library.iter().filter(|it| title_matches(&it.title, &self.local_query)).enumerate() {
+        let matches = title_filter(&self.local_query);
+        for (i, it) in self.library.iter().filter(|it| matches(&it.title)).enumerate() {
             let r = list_row(ui, i + 1, it.title.clone(), it.path.display().to_string(), SMALL_ICON + 12.0);
             row_actions(ui, &r, SMALL_ICON, |ui| {
                 queue = queue_menu(ui, false, &self.play_queue, || queued_file(key::file(&it.path.to_string_lossy()), &it.title, &it.path)).or(queue.take());

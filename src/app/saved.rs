@@ -112,12 +112,14 @@ pub(crate) fn pick_index(n: usize, r: u32) -> usize {
 }
 
 /// Case-insensitive substring match; a blank query matches everything.
-pub(crate) fn title_matches(title: &str, query: &str) -> bool {
-    title.to_lowercase().contains(&query.trim().to_lowercase())
+pub(crate) fn title_filter(query: &str) -> impl Fn(&str) -> bool + use<> {
+    let needle = query.trim().to_lowercase();
+    move |title| needle.is_empty() || title.to_lowercase().contains(&needle)
 }
 
 pub(crate) fn matching_saved<'a>(items: &'a [SavedTitle], kind: LibKind, query: &str) -> impl Iterator<Item = &'a SavedTitle> {
-    items.iter().filter(move |t| kind.matches(&t.kind) && title_matches(&t.title, query))
+    let matches = title_filter(query);
+    items.iter().filter(move |t| kind.matches(&t.kind) && matches(&t.title))
 }
 
 /// Saved titles of `kind` matching `query`, newest first unless sorted: by title (case-insensitive), or best first with missing values last.
@@ -190,10 +192,13 @@ mod tests {
 
     #[test]
     fn title_match_folds_case() {
-        assert!(title_matches("Amélie", "AMÉL"));
-        assert!(title_matches("Straße", "straße"));
-        assert!(title_matches("anything", "  "));
-        assert!(!title_matches("Alpha", "beta"));
+        let matches = title_filter("  AMÉL  ");
+        assert!(matches("Amélie"));
+        assert!(!matches("Alpha"));
+        assert!(matches("Madame Amélie"));
+        assert!(title_filter("straße")("Straße"));
+        assert!(title_filter("  ")("anything"));
+        assert!(title_filter("")(""));
     }
 
     #[test]
