@@ -125,14 +125,19 @@ impl App {
 fn relevance(name: &str, query: &str) -> Option<u8> {
     let name = name.trim().to_lowercase();
     if name == query {
-        Some(4)
-    } else if name.starts_with(query) {
-        Some(3)
-    } else if name.match_indices(query).any(|(i, _)| name[..i].ends_with(|c: char| !c.is_alphanumeric())) {
-        Some(2)
-    } else {
-        name.contains(query).then_some(1)
+        return Some(4);
     }
+    if name.starts_with(query) {
+        return Some(3);
+    }
+    let mut score = None;
+    for (i, _) in name.match_indices(query) {
+        if name[..i].ends_with(|c: char| !c.is_alphanumeric()) {
+            return Some(2);
+        }
+        score = Some(1);
+    }
+    score
 }
 
 fn ranked<'a>(query: &str, catalogs: impl Iterator<Item = (&'a Source, &'a Vec<MetaPreview>)>) -> Vec<MetaPreview> {
@@ -193,6 +198,14 @@ mod tests {
         let items = ["Stardust", "Postwar", "The War Room", "War Games", "WAR"].map(title).to_vec();
         let hits = ranked("War", [(&src, &items)].into_iter());
         assert_eq!(hits.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["WAR", "War Games", "The War Room", "Postwar"]);
+    }
+
+    #[test]
+    fn a_later_word_match_outranks_an_earlier_substring() {
+        let src = Source::default();
+        let items = ["Postwar", "Prewar — War Stories"].map(title).to_vec();
+        let hits = ranked("war", [(&src, &items)].into_iter());
+        assert_eq!(hits.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Prewar — War Stories", "Postwar"]);
     }
 
     #[test]
