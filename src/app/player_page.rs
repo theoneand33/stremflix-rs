@@ -1316,7 +1316,7 @@ impl App {
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - LARGE), vec2(200.0, LARGE));
             let paint = ui.painter().clone();
             let (resp, highlight) = player_button(ui, r, "skip", label);
-            paint.add(Tone::clear(true).shape(&ctx, r, highlight));
+            paint.add(Tone::secondary(true).shape(&ctx, r, highlight));
             control(ui, &resp, 25);
             paint.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(17.0), Color32::WHITE);
             if resp.clicked() && to_next {
