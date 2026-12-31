@@ -450,8 +450,10 @@ impl App {
             self.fetch_poster(&ctx, u);
         }
         let has_next = up_next.is_some();
-        let (queue_len, queue_open) = (self.shown_queue().count(), self.player.as_ref().is_some_and(|p| p.menu == Some(Menu::Queue)));
-        let queue: Vec<_> = if queue_open { self.shown_queue().cloned().collect() } else { vec![] };
+        let queue_open = self.player.as_ref().is_some_and(|p| p.menu == Some(Menu::Queue));
+        // Borrow just the queue so the player can handle input while its menu is open.
+        let queue: Vec<_> = if queue_open { self.play_queue.items().iter().filter(|i| self.queue_allows(i)).collect() } else { vec![] };
+        let queue_len = if queue_open { queue.len() } else { self.shown_queue().count() };
         let mut queue_act = None;
         let Some(p) = &mut self.player else { return };
         let tv = self.cast.session.as_ref();
