@@ -1399,22 +1399,22 @@ impl App {
                             self.upcoming.push((meta.clone(), ahead));
                         }
                         // Also with no recent episode: seeds the series' marker so its next one notifies.
-                        let ids: Vec<&str> = videos.iter().map(|v| v.id.as_str()).collect();
                         let saved_ids: Vec<&str> = self.saved.iter().filter_map(|t| key::id_of(&t.key, "series")).collect();
                         prune_unsaved(&mut self.notified, &saved_ids);
-                        let fresh = fresh_episodes(&mut self.notified, &meta.id, &ids);
+                        let fresh = fresh_episodes(&mut self.notified, &meta.id, &videos);
                         if let Err(e) = settings::NOTIFIED_EPS.set(&self.db, &self.notified) {
                             report(&mut self.error, format!("saving notified episodes: {e:#}"));
                         }
-                        let labels: Vec<String> = videos
-                            .iter()
-                            .filter(|v| fresh.contains(&v.id) && !self.watched_keys.contains(&key::item(&meta.kind, &v.id)))
-                            .map(|v| format!("S{}E{}", v.season.unwrap_or(0), v.episode.unwrap_or(0)))
-                            .collect();
-                        if self.notify_eps && !labels.is_empty() {
-                            let body = trf!("New: {episodes}", episodes = labels.join(", "));
-                            self.notice = Some(format!("{}: {}", meta.name, body));
-                            os_notify(meta.name.clone(), body);
+                        if self.notify_eps {
+                            let labels: Vec<String> = fresh.into_iter()
+                                .filter(|v| !self.watched_keys.contains(&key::item(&meta.kind, &v.id)))
+                                .map(|v| format!("S{}E{}", v.season.unwrap_or(0), v.episode.unwrap_or(0)))
+                                .collect();
+                            if !labels.is_empty() {
+                                let body = trf!("New: {episodes}", episodes = labels.join(", "));
+                                self.notice = Some(format!("{}: {}", meta.name, body));
+                                os_notify(meta.name.clone(), body);
+                            }
                         }
                         upsert_by_id(&mut self.new_episodes, meta, videos);
                     }
@@ -4315,6 +4315,24 @@ mod tests {
         assert!(app.tab == Tab::Home);
         app.go_back();
         assert!(app.tab == Tab::Library);
+    }
+
+    #[test]
+    fn muted_episode_notifications_still_record_new_releases() {
+        let (_dir, mut app) = test_app();
+        let m = MetaPreview { kind: "series".into(), id: "tt1".into(), name: "Show".into(), ..Default::default() };
+        app.toggle_saved(&m);
+        app.notify_eps = false;
+        app.notified = vec!["tt1:".into()];
+        app.calendar_pending = 1;
+        let video = Video {
+            id: "ep1".into(), season: Some(1), episode: Some(1), released: Some(date_string(unix_days() - 1)),
+            title: None, thumbnail: None,
+        };
+        app.handle(&egui::Context::default(), Msg::NewEpisodes(app.new_eps_gen, m, Some(vec![video])));
+        assert!(app.notice.is_none());
+        assert_eq!(settings::NOTIFIED_EPS.get(&app.db).unwrap(), ["tt1:", "tt1:ep1"]);
+        assert_eq!(app.new_episodes[0].1[0].id, "ep1");
     }
 
     #[test]
