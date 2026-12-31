@@ -30,7 +30,7 @@ fn details_id(url: &str) -> egui::Id {
 impl App {
     pub(crate) fn ui_addons(&mut self, ui: &mut egui::Ui) {
         browse_heading(ui, tr("Addons"));
-        ui.horizontal(|ui| {
+        chip_row(ui, |ui| {
             for (store, title) in [(false, tr("Installed")), (true, tr("Store"))] {
                 if chip(ui, title, self.store.open == store, egui::Role::Tab).clicked() {
                     self.store.open = store;
@@ -45,6 +45,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         muted(ui, tr("Import your addons, library and progress from Stremio on this device."));
+        ui.add_space(8.0);
         let action = if self.importing { tr("Importing…") } else { tr("Import from Stremio") };
         if ui.add_enabled_ui(!self.importing, |ui| form_row(ui, tr("Stremio data"), &mut self.import_path, tr("Auto-detect local Stremio"), action, Some(tr("Import addons, library, watched titles and progress")), true)).inner {
             self.importing = true;
@@ -56,6 +57,7 @@ impl App {
         }
         ui.add_space(12.0);
         muted(ui, tr("Or paste the installation link provided by an addon to add its catalogs or streams."));
+        ui.add_space(8.0);
         let adding = self.adding.contains_key(self.addon_url.trim());
         let action = if adding { tr("Installing…") } else { tr("Install") };
         if ui.add_enabled_ui(!adding, |ui| form_row(ui, tr("Manifest URL"), &mut self.addon_url, tr("Addon link or manifest URL"), action, None, false)).inner {
@@ -96,6 +98,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
                 field_label(ui, tr("Order for"));
+                ui.spacing_mut().item_spacing.x = 6.0;
                 for (k, label) in [("", tr("All")), ("movie", tr("Movies")), ("series", tr("Series"))] {
                     if chip(ui, label, self.addon_order_kind == k, egui::Role::RadioButton).clicked() {
                         self.addon_order_kind = k.to_string();
