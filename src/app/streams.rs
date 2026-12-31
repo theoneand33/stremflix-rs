@@ -27,10 +27,13 @@ pub(crate) struct SubSearch {
     pub(crate) status: String,
 }
 
-/// Results whose language or addon name contains `q` (case-insensitive, blank matches all).
+/// First 100 matches shown in the search panel. Filter before limiting so later tracks remain searchable.
 pub(crate) fn filter_subs<'a>(found: &'a [SubFound], q: &str) -> Vec<&'a SubFound> {
     let q = q.trim().to_lowercase();
-    found.iter().filter(|f| f.lang.to_lowercase().contains(&q) || f.addon.to_lowercase().contains(&q)).collect()
+    found.iter()
+        .filter(|f| q.is_empty() || f.lang.to_lowercase().contains(&q) || f.addon.to_lowercase().contains(&q))
+        .take(100)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -290,6 +293,21 @@ mod tests {
         assert_eq!(filter_subs(&all, "other").len(), 2);
         assert_eq!(filter_subs(&all, "").len(), 3);
         assert!(filter_subs(&all, "xx").is_empty());
+    }
+
+    #[test]
+    fn subtitle_search_limits_matches_in_addon_order_after_filtering() {
+        let all: Vec<_> = (0..210).map(|i| SubFound {
+            addon: format!("Source {i}"),
+            lang: if i % 2 == 0 { "eng" } else { "fra" }.into(),
+            url: String::new(),
+        }).collect();
+        let hits = filter_subs(&all, " FRA ");
+        assert_eq!(hits.len(), 100);
+        assert_eq!(hits[0].addon, "Source 1");
+        assert_eq!(hits[99].addon, "Source 199");
+        assert_eq!(filter_subs(&all, "  ").len(), 100);
+        assert_eq!(filter_subs(&all, "source 209")[0].lang, "fra");
     }
 
     #[test]
