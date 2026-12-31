@@ -116,9 +116,13 @@ pub(crate) fn title_matches(title: &str, query: &str) -> bool {
     title.to_lowercase().contains(&query.trim().to_lowercase())
 }
 
+pub(crate) fn matching_saved<'a>(items: &'a [SavedTitle], kind: LibKind, query: &str) -> impl Iterator<Item = &'a SavedTitle> {
+    items.iter().filter(move |t| kind.matches(&t.kind) && title_matches(&t.title, query))
+}
+
 /// Saved titles of `kind` matching `query`, newest first unless sorted: by title (case-insensitive), or best first with missing values last.
 pub(crate) fn saved_view<'a>(items: &'a [SavedTitle], kind: LibKind, sort: LibSort, query: &str) -> Vec<&'a SavedTitle> {
-    let mut v: Vec<&SavedTitle> = items.iter().filter(|t| kind.matches(&t.kind) && title_matches(&t.title, query)).collect();
+    let mut v: Vec<&SavedTitle> = matching_saved(items, kind, query).collect();
     // Stable sorts keep the "Recently added" order among ties; `None` is the smallest, so it ends up last when reversed.
     match sort {
         LibSort::Added => {}

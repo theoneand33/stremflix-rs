@@ -3037,6 +3037,28 @@ mod tests {
     }
 
     #[test]
+    fn surprise_and_grid_share_the_unwatched_folder_filter() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let folder = app.db.create_list("Weekend").unwrap();
+        let title = |name: &str| app.saved_title(&MetaPreview { kind: "movie".into(), id: name.into(), name: name.into(), ..Default::default() });
+        let mut invalid = title("Invalid");
+        invalid.key.clear(); // A damaged row cannot produce a preview.
+        app.db.set_many_in_list(folder, &[title("Seen"), title("Fresh"), invalid], true).unwrap();
+        app.db.add_saved_title(&title("Outside")).unwrap();
+        app.reload_saved();
+        app.lib_list = Some(folder);
+        app.switches.library_progress = true;
+        app.unwatched_only = true;
+        app.watched_keys.insert(key::item("movie", "Seen"));
+        let grid = page_frame(&ctx, vec![], |ui| app.ui_library(ui));
+        assert!(grid.contains_key("Fresh"));
+        assert!(["Seen", "Outside", "Invalid"].iter().all(|name| !grid.contains_key(*name)));
+        click_on(&mut app, &ctx, App::ui_library, "Surprise me");
+        assert_eq!(app.opening.unwrap().1, "Fresh");
+    }
+
+    #[test]
     fn picker_creates_a_child_in_the_chosen_branch() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
