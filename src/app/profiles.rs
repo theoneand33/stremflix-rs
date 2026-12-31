@@ -20,12 +20,12 @@ impl App {
         if self.locked() || self.transition.is_some() || name == self.profile {
             return;
         }
-        let (root, current, locales) = (self.root.clone(), self.data_dir.clone(), self.locales.clone());
+        let (root, current, locales, bundled) = (self.root.clone(), self.data_dir.clone(), self.locales.clone(), self.bundled);
         let worker = std::thread::spawn(move || {
             profile::prepare(&root, &name)?;
             // Different spellings can refer to the same folder on case-insensitive filesystems.
             anyhow::ensure!(profile::dir(&root, &name).canonicalize()? != current.canonicalize()?, "profile already open");
-            Self::prepare_profile(root, name, locales)
+            Self::prepare_profile(root, name, locales, bundled)
         });
         self.transition = Some(Transition::Loading(worker));
         ctx.request_repaint();
