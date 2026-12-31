@@ -4219,7 +4219,7 @@ mod tests {
         let items = queue_of_all_kinds(&mut app, dir.path());
         let ctx = egui::Context::default();
         let page = |app: &mut App, ui: &mut egui::Ui| {
-            let shown: Vec<_> = app.shown_queue().cloned().collect();
+            let shown: Vec<_> = app.shown_queue().collect();
             if let Some(act) = queue_list(ui, &shown, &app.queue_files, 400.0) {
                 app.queue_act(ui.ctx(), act);
             }

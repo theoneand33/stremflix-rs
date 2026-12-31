@@ -92,14 +92,14 @@ pub(crate) fn queue_menu(ui: &mut egui::Ui, large: bool, queue: &PlayQueue, item
 }
 
 /// The queue's items with their buttons, at most `height` tall.
-pub(crate) fn queue_list(ui: &mut egui::Ui, items: &[QueueItem], files: &QueueFiles, height: f32) -> Option<QueueAct> {
+pub(crate) fn queue_list(ui: &mut egui::Ui, items: &[&QueueItem], files: &QueueFiles, height: f32) -> Option<QueueAct> {
     if items.is_empty() {
         caption(ui, tr("The queue is empty. Add movies, episodes or local files with their queue button."));
         return None;
     }
     let mut act = None;
     egui::ScrollArea::vertical().id_salt("queue").max_height(height).min_scrolled_height(height).show(ui, |ui| {
-        for (i, item) in items.iter().enumerate() {
+        for (i, &item) in items.iter().enumerate() {
             ui.push_id(&item.key, |ui| {
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -135,7 +135,7 @@ pub(crate) fn queue_list(ui: &mut egui::Ui, items: &[QueueItem], files: &QueueFi
 
 impl App {
     /// Whether the profile may see `item`: a child-safe one doesn't when only addons hidden from it have streams for it.
-    fn queue_allows(&self, item: &QueueItem) -> bool {
+    pub(crate) fn queue_allows(&self, item: &QueueItem) -> bool {
         match &item.what {
             What::Title { meta, episode } if self.locked() => self.has_stream_addon(meta, episode.as_ref()),
             _ => true,
@@ -350,7 +350,7 @@ impl App {
         let act = popup.show(|ui| {
             ui.set_width(360.0);
             menu_heading(ui, tr("Queue"));
-            let items: Vec<QueueItem> = self.shown_queue().cloned().collect();
+            let items: Vec<_> = self.shown_queue().collect();
             let act = queue_list(ui, &items, &self.queue_files, (ui.ctx().content_rect().height() - 220.0).clamp(120.0, 480.0));
             if matches!(act, Some(QueueAct::Play(_))) {
                 ui.close();
