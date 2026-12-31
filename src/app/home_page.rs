@@ -773,12 +773,13 @@ impl App {
         if let Some(t) = backdrop {
             painter.image(t.id, bleed, cover_uv(bleed, t.size), Color32::WHITE.gamma_multiply(bg_alpha));
         }
-        // Darkens towards the foot, faster in its upper half, behind the title and into the page. The header shades the top.
+        // Darkens towards the foot, faster in its upper part, behind the title and into the page. The header shades the top.
         // Measured from the foot, like the text, so the shade behind the text is the same in a banner of any height.
-        let from = bleed.bottom() - if detail { 380.0 } else { 420.0 };
-        let middle = egui::lerp(from..=bleed.bottom(), 0.55);
-        fade(&painter, bleed.with_min_y(from).with_max_y(middle), Color32::TRANSPARENT, bg.gamma_multiply(0.7));
-        fade(&painter, bleed.with_min_y(middle), bg.gamma_multiply(0.7), bg);
+        // Home's text stands higher than a title page's: a title of two lines starts about 410 up.
+        let (from, middle, shade) = if detail { (380.0, 171.0, 0.7) } else { (600.0, 270.0, 0.85) };
+        let (from, middle, shade) = (bleed.bottom() - from, bleed.bottom() - middle, bg.gamma_multiply(shade));
+        fade(&painter, bleed.with_min_y(from).with_max_y(middle), Color32::TRANSPARENT, shade);
+        fade(&painter, bleed.with_min_y(middle), shade, bg);
         let (strong, soft, weak) = (ui.visuals().strong_text_color(), soft(ui), ui.visuals().weak_text_color());
         let kind = title_kind(&meta.kind);
         let title_key = key::item(&meta.kind, &meta.id);
@@ -1010,6 +1011,50 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_banner_text_reads_over_any_picture() {
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        let meta = MetaPreview { kind: "movie".into(), id: "a".into(), name: "A title long enough to take two lines".into(), description: Some("A description that is long enough to take two lines of the banner as well, like most of them.".into()), genres: vec!["Drama".into()], release_info: Some("2024".into()), ..Default::default() };
+        // The worst picture for each theme's text.
+        for (light_theme, picture) in [(false, Color32::WHITE), (true, Color32::BLACK)] {
+            let (_dir, mut app) = crate::tests::test_app();
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            apply_theme(&ctx, light_theme, ACCENTS[0].1);
+            let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))), ..Default::default() };
+            let mut frame = || {
+                let mut out = ctx.run_ui(input(), |ui| app.ui_hero(ui, &meta, &mut vec![], &mut None, &mut None, &mut None));
+                out.textures_delta.clear();
+                out.shapes
+            };
+            frame();
+            let shapes = frame();
+            // The two fades: untextured meshes over the whole width.
+            let fades: Vec<_> = shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() && m.vertices.len() == 4 && m.calc_bounds().width() >= 1280.0 => Some(m),
+                _ => None,
+            }).collect();
+            assert_eq!(fades.len(), 2);
+            for (text, least) in [(meta.name.as_str(), 3.0), ("Movie · Drama", 4.5), (meta.description.as_deref().unwrap(), 4.5), ("2024", 4.5)] {
+                let (y, rows, ink) = shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some((t.visual_bounding_rect().top(), t.galley.rows.len(), t.galley.job.sections[0].format.color)),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("no {text:?}"));
+                assert_eq!(rows, if text.len() > 20 { 2 } else { 1 }, "{text:?}");
+                let behind = fades.iter().filter(|m| m.calc_bounds().y_range().contains(y)).fold(picture, |under, m| {
+                    let area = m.calc_bounds();
+                    under.blend(m.vertices[0].color.lerp_to_gamma(m.vertices[2].color, (y - area.top()) / area.height()))
+                });
+                let (a, b) = (light(behind), light(ink));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= least, "light theme {light_theme}: {text:?} in {ink:?} on {behind:?} is {ratio}");
+            }
+        }
+    }
 
     #[test]
     fn only_late_artwork_fades_and_the_poster_stays_underneath() {

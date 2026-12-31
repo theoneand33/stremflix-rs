@@ -36,6 +36,8 @@ fn toast(ui: &mut egui::Ui, id: egui::Id, message: &str, reduced: bool, contents
 
 /// Between the nav island and the round buttons after it.
 const HEADER_GAP: f32 = 8.0;
+/// The avatar's button stands in this far from the page's edge, for the ring around it.
+const AVATAR_INSET: f32 = 5.0;
 
 impl App {
     pub(crate) fn main_tab_visible(&self, tab: Tab) -> bool {
@@ -104,7 +106,7 @@ impl App {
         let tabs = self.main_tabs();
         // Keep the tabs centered when Back or the loading spinner appears.
         let nav_w = tabs.iter().map(|(_, name)| nav_width(ui, name)).sum::<f32>() + 2.0 * (tabs.len() - 1) as f32 + 10.0;
-        let right_controls = 32.0 + 10.0 + 2.0 * (HEADER_GAP + 42.0);
+        let right_controls = AVATAR_INSET + 32.0 + 10.0 + 2.0 * (HEADER_GAP + 42.0);
         let left = (bar.center().x - nav_w * 0.5).max(left_end + 10.0).min(inner.right() - right_controls - nav_w);
         let nav = egui::Rect::from_min_size(pos2(left, bar.center().y - 22.0), vec2(nav_w, 44.0));
         nav_groove(ui, nav);
@@ -144,7 +146,7 @@ impl App {
         }
         self.ui_queue_button(ui, search.translate(vec2(42.0 + HEADER_GAP, 0.0)));
         let shown = if self.profile.is_empty() { tr("Default").to_string() } else { self.profile.clone() };
-        let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 21.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown)).on_hover_text(if locked { tr("Settings") } else { tr("Addons and settings") });
+        let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - AVATAR_INSET - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown)).on_hover_text(if locked { tr("Settings") } else { tr("Addons and settings") });
         // Flush with the page's edge, which the button stands in from.
         let edge = egui::PopupAnchor::ParentRect(r.rect.with_max_x(inner.right()));
         menu(egui::Popup::menu(&r).anchor(edge).align(egui::RectAlign::BOTTOM_END).gap(13.0), |ui| {
@@ -412,6 +414,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_avatar_stands_clear_of_the_queue_button_in_the_narrowest_window() {
+        let (_dir, mut app) = crate::tests::test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), MIN_WINDOW.into())), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let full = ui.max_rect();
+            app.ui_header(ui, full, 0.0, true);
+        });
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let bounds = |label| nodes.iter().find(|(_, n)| n.label() == Some(label)).and_then(|(_, n)| n.bounds()).unwrap();
+        // The avatar's ring is 3 wider than its button.
+        let gap = bounds(tr("Profile menu")).x0 - 3.0 - bounds(tr("Queue")).x1;
+        assert!(gap >= 6.0, "{gap}");
+    }
 
     #[test]
     fn keyboard_dismissal_is_immediate() {
