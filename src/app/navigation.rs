@@ -280,6 +280,11 @@ impl App {
         self.nav
     }
 
+    pub(crate) fn has_stream_addon(&self, meta: &MetaPreview, episode: Option<&Video>) -> bool {
+        let id = episode.map_or(&meta.id, |v| &v.id);
+        self.addons.iter().any(|(_, m)| m.serves("stream", &meta.kind, id))
+    }
+
     /// URLs of installed addons serving `res` for this type and id.
     pub(crate) fn addons_for(&self, res: &str, kind: &str, id: &str) -> Vec<String> {
         let urls: Vec<String> = self.addons.iter().filter(|(_, m)| m.serves(res, kind, id)).map(|(u, _)| u.clone()).collect();
