@@ -194,8 +194,8 @@ impl App {
             QueueAct::Remove(key) => self.change_queue(|q| q.remove(&key)),
             QueueAct::Clear => {
                 // Only what is shown: a child-safe profile keeps the items hidden from it.
-                let keys: Vec<String> = self.shown_queue().map(|i| i.key.clone()).collect();
-                self.change_queue(|q| keys.iter().for_each(|k| q.remove(k)));
+                let keys = self.shown_queue().map(|i| i.key.clone()).collect();
+                self.change_queue(|q| q.remove_all(&keys));
             }
         }
     }

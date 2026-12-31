@@ -4195,6 +4195,9 @@ mod tests {
         app.addons.push(("a".into(), manifest));
         assert_eq!(app.shown_queue().collect::<Vec<_>>(), [&items[1], &items[3]]);
         assert_eq!(app.next_queued(), Some(&items[1]));
+        app.queue_act(&Default::default(), QueueAct::Clear);
+        app.child_pin.clear();
+        assert_eq!(app.shown_queue().collect::<Vec<_>>(), [&items[0], &items[2]]);
     }
 
     #[test]
