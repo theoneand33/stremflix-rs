@@ -127,6 +127,7 @@ pub mod icons {
     pub const CARET_LINE_RIGHT: &str = "\u{E130}";
     pub const CARET_RIGHT: &str = "\u{E13A}";
     pub const CARET_UP: &str = "\u{E13C}";
+    pub const CHAT_CIRCLE_TEXT: &str = "\u{E16E}";
     pub const CHECK: &str = "\u{E182}";
     pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
     pub const PAUSE: &str = "\u{E39E}";
@@ -139,6 +140,8 @@ pub mod icons {
     pub const QUESTION: &str = "\u{E3E8}";
     pub const QUEUE: &str = "\u{E6AC}";
     pub const SHUFFLE: &str = "\u{E422}";
+    pub const SIGN_IN: &str = "\u{E428}";
+    pub const SIGN_OUT: &str = "\u{E42A}";
     pub const STAR: &str = "\u{E46A}";
     pub const SKIP_FORWARD: &str = "\u{E5A6}";
     pub const SPEAKER_HIGH: &str = "\u{E44A}";

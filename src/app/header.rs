@@ -148,7 +148,7 @@ impl App {
         let shown = if self.profile.is_empty() { tr("Default").to_string() } else { self.profile.clone() };
         let r = ui.put(egui::Rect::from_center_size(pos2(inner.right() - 16.0, bar.center().y), vec2(32.0, 32.0)), |ui: &mut egui::Ui| avatar(ui, &shown)).on_hover_text(if locked { tr("Settings") } else { tr("Addons and settings") });
         egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-            ui.set_width(200.0);
+            ui.set_width(240.0);
             menu_heading(ui, &shown);
             if !locked && menu_item(ui, icons::PUZZLE_PIECE, tr("Addons")).clicked() {
                 self.go_tab(Tab::Addons);
@@ -156,7 +156,27 @@ impl App {
             if menu_item(ui, icons::GEAR, tr("Settings")).clicked() {
                 self.go_tab(Tab::Settings);
             }
+            // The account is among the settings a lock hides.
+            if !locked {
+                self.account_item(ui);
+            }
+            if menu_item(ui, icons::CHAT_CIRCLE_TEXT, tr("Send feedback")).on_hover_text(tr("Report a bug or suggest an idea on GitHub")).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(stremflix_rs::update::issues_url()));
+            }
         });
+    }
+
+    /// Signs out of the Stremio account, or opens its sign-in form in Settings.
+    fn account_item(&mut self, ui: &mut egui::Ui) {
+        if let Some(email) = &self.account {
+            let note = trf!("Signed in as {email}", email);
+            if menu_item(ui, icons::SIGN_OUT, tr("Sign out of Stremio")).on_hover_text(note).clicked() {
+                self.sign_out();
+            }
+        } else if menu_item(ui, icons::SIGN_IN, tr("Sign in to Stremio")).clicked() {
+            self.settings_section = super::settings_page::Section::Profile;
+            self.go_tab(Tab::Settings);
+        }
     }
 
     /// Search as a centered command palette over the dimmed page: recent searches or matching titles.
@@ -405,5 +425,35 @@ mod tests {
             }).textures_delta.clear();
         }
         assert!(dismissed);
+    }
+
+    #[test]
+    fn the_profile_menu_signs_in_and_out() {
+        use crate::tests::{click_on, page_frame, test_app};
+        let header = |app: &mut App, ui: &mut egui::Ui| {
+            let full = ui.max_rect();
+            app.ui_header(ui, full, 0.0, false);
+        };
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        click_on(&mut app, &ctx, header, "Profile menu");
+        click_on(&mut app, &ctx, header, "Sign in to Stremio");
+        assert!(app.tab == Tab::Settings);
+        assert!(page_frame(&ctx, vec![], |ui| app.ui_settings(ui)).contains_key("Password"), "opens at the sign-in form");
+
+        // Signing out tells the server: keep that off the network.
+        app.account_api = "http://127.0.0.1:1".into();
+        app.account = Some("me@example.com".into());
+        settings::STREMIO_AUTH.set(&app.db, &Some("key".into())).unwrap();
+        settings::STREMIO_EMAIL.set(&app.db, &"me@example.com".into()).unwrap();
+        app.child_pin = "1234".into();
+        let menu = click_on(&mut app, &ctx, header, "Profile menu");
+        assert!(menu.contains_key("Send feedback") && !menu.contains_key("Sign out of Stremio"), "a lock hides the account");
+        app.child_pin.clear();
+        assert!(!page_frame(&ctx, vec![], |ui| header(&mut app, ui)).contains_key("Sign in to Stremio"));
+        click_on(&mut app, &ctx, header, "Sign out of Stremio");
+        assert_eq!(app.account, None);
+        assert_eq!(settings::STREMIO_AUTH.get(&app.db).unwrap(), None, "still signed out after a restart");
+        assert_eq!(settings::STREMIO_EMAIL.get(&app.db).unwrap(), "");
     }
 }
