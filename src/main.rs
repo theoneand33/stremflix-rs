@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
 use stremflix_rs::addon::{AddonClient, Skip, SkipKind, AddonEntry, CatalogDef, DeepLink, Manifest, Meta, MetaPreview, Stream, Video, flags_to_codes, parse_magnet_hash, sanitize_text};
 use stremflix_rs::{api, image_cache::ImageCache, instance, key, memory, trf};
+use stremflix_rs::bundled::{self, Bundled};
 use stremflix_rs::i18n::{LANGUAGES, mark, tr, tr_choices};
 use stremflix_rs::shortcuts::{Action, Chord, Scope, Shortcuts, is_modifier};
 use stremflix_rs::settings::{self, Setting, SEEK_STEP_RANGE};
@@ -630,6 +631,8 @@ struct App {
     language: String,
     /// The system's languages, preferred first.
     locales: Vec<String>,
+    /// Addons a new profile starts with.
+    bundled: &'static [Bundled],
     /// Index into `ACCENTS`.
     accent: usize,
     reduce_motion: bool,
@@ -751,17 +754,25 @@ fn fill_deep_linked(sel: &mut MetaPreview, d: &Meta) {
 }
 
 impl App {
+    /// Without bundled addons, so tests start empty and stay off the network.
+    #[cfg(test)]
     fn new(root: PathBuf, locales: Vec<String>) -> anyhow::Result<Self> {
+        Self::open(root, locales, &[])
+    }
+
+    fn open(root: PathBuf, locales: Vec<String>, bundled: &'static [Bundled]) -> anyhow::Result<Self> {
         let profile = profile::active(&root);
-        let mut app = Self::prepare_profile(root, profile, locales)?();
+        let mut app = Self::prepare_profile(root, profile, locales, bundled)?();
         app.activate_profile(app.db.begin_session().unwrap_or(false));
         Ok(app)
     }
 
     /// Read the database on a worker. Only the returned constructor creates thread-bound UI state.
-    fn prepare_profile(root: PathBuf, profile: String, locales: Vec<String>) -> anyhow::Result<profiles::Prepared> {
+    fn prepare_profile(root: PathBuf, profile: String, locales: Vec<String>, bundled: &'static [Bundled]) -> anyhow::Result<profiles::Prepared> {
         let data_dir = profile::dir(&root, &profile);
-        let db = Db::open(&data_dir.join("stremflix-rs.db"))?;
+        let path = data_dir.join("stremflix-rs.db");
+        let new_profile = !path.exists();
+        let db = Db::open(&path)?;
         let language = settings::LANGUAGE.get(&db)?;
         // One for all profiles: it holds only what addon servers sent.
         let images = ImageCache::new(root.join("images"), stremflix_rs::image_cache::MAX_BYTES);
@@ -835,6 +846,9 @@ impl App {
             Ok(None) => None,
             Err(e) => Some(format!("database check: {e:#}")),
         };
+        if new_profile && let Err(e) = bundled::install(&db, bundled) {
+            report(&mut error, format!("installing the bundled addons: {e:#}"));
+        }
         // Unreadable lists stop a switch, but not a launch: Settings must stay reachable to leave a damaged profile.
         let addons = db.addons().unwrap_or_else(|e| { report(&mut error, format!("reading addons: {e:#}")); Vec::new() });
         let recent = db.recent_progress(RECENT_SHOWN).unwrap_or_else(|e| { report(&mut error, format!("reading progress: {e:#}")); Vec::new() });
@@ -930,6 +944,7 @@ impl App {
             home_all: Vec::new(),
             language,
             locales,
+            bundled,
             light,
             reduce_motion,
             accent,
@@ -2137,7 +2152,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     stremflix_rs::diag::init(&dir);
-    let mut app = App::new(dir.clone(), sys_locale::get_locales().collect()).expect("failed to initialise app data");
+    let mut app = App::open(dir.clone(), sys_locale::get_locales().collect(), bundled::ADDONS).expect("failed to initialise app data");
     let (desktop, events) = channel();
     app.desktop = events;
     let services = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("desktop services");
@@ -2703,6 +2718,23 @@ mod tests {
         app.child_pin = "1234".into();
         app.leave_hidden_tab();
         assert!(!labels(&mut app, App::ui_home).iter().any(|l| l == "Get addons"));
+    }
+
+    #[test]
+    fn new_profiles_start_with_the_bundled_addons() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::open(dir.path().into(), vec![], bundled::ADDONS).unwrap();
+        assert_eq!(app.addons.len(), 1);
+        app.request_profile(&ctx, "Kids".into());
+        let Some(app::profiles::Transition::Loading(worker)) = app.transition.take() else { panic!("not loading") };
+        assert_eq!(worker.join().unwrap().unwrap()().addons.len(), 1);
+
+        let url = app.addons[0].0.clone();
+        app.db.remove_addon(&url).unwrap();
+        drop(app);
+        let reopened = App::open(dir.path().into(), vec![], bundled::ADDONS).unwrap();
+        assert!(reopened.addons.is_empty(), "an existing profile is left as it is");
     }
 
     #[test]
