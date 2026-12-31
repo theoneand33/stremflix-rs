@@ -299,14 +299,13 @@ impl App {
         }
     }
 
-    /// Whether the open folder shows `t` with the filters as set.
-    fn listed(&self, t: &SavedTitle) -> bool {
-        let grouped = || self.lists.iter().any(|f| f.grouped && f.parent == self.lib_list && f.keys.contains(&t.key));
-        self.lib_kind.matches(&t.kind)
-            && title_matches(&t.title, &self.lib_query)
-            && self.lists.iter().find(|l| Some(l.id) == self.lib_list).is_none_or(|l| l.keys.contains(&t.key))
-            && !grouped()
-            && t.preview().is_some_and(|m| !self.switches.library_progress || !self.unwatched_only || self.unwatched(&m))
+    /// Apply folder and watch filters to a title that matched the type and query.
+    fn listed_preview(&self, t: &SavedTitle) -> Option<MetaPreview> {
+        let folder = self.lists.iter().find(|l| Some(l.id) == self.lib_list);
+        if folder.is_some_and(|l| !l.keys.contains(&t.key)) || self.lists.iter().any(|f| f.grouped && f.parent == self.lib_list && f.keys.contains(&t.key)) {
+            return None;
+        }
+        t.preview().filter(|m| !self.switches.library_progress || !self.unwatched_only || self.unwatched(m))
     }
 
     pub(crate) fn ui_library(&mut self, ui: &mut egui::Ui) {
@@ -381,7 +380,7 @@ impl App {
                 self.lib_select = if self.lib_select.is_some() { None } else { Some(Selection::default()) };
             }
             if !self.saved.is_empty() && self.lib_select.is_none() {
-                let any = self.saved.iter().any(|t| self.listed(t));
+                let any = matching_saved(&self.saved, self.lib_kind, &self.lib_query).any(|t| self.listed_preview(t).is_some());
                 surprise = Button::secondary(tr("Surprise me")).icon(icons::SHUFFLE).enabled(any).show(ui).on_hover_text(tr("Open one of these titles at random")).clicked();
             }
         });
@@ -391,8 +390,7 @@ impl App {
         let children: Vec<_> = self.lists.iter().filter(|f| f.parent == self.lib_list).collect();
         let items: Vec<MetaPreview> = saved_view(&self.saved, self.lib_kind, self.lib_sort, &self.lib_query)
             .into_iter()
-            .filter(|t| self.listed(t))
-            .filter_map(SavedTitle::preview)
+            .filter_map(|t| self.listed_preview(t))
             .collect();
         if surprise && !items.is_empty() {
             // Without system randomness, the first one is as good.
