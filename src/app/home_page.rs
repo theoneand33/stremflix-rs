@@ -1,7 +1,7 @@
 //! Home: catalog rows, search results, the banner and an open title's page.
 
 use crate::*;
-use super::motion::{Transition, ease_out};
+use crate::widgets::motion::{Transition, ease_out};
 
 // Reset when navigating, so cached art is visible on the very first frame.
 // Separate tracks let the poster finish fading in underneath a late backdrop.
@@ -300,10 +300,6 @@ impl App {
     }
 
     pub(crate) fn ui_home(&mut self, ui: &mut egui::Ui) {
-        if self.reduce_motion {
-            // The rows' arrows jump instead of sliding.
-            ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
-        }
         if self.selected.is_none() && self.search_page.is_some() {
             return self.ui_search(ui);
         }
@@ -714,7 +710,13 @@ impl App {
 
     pub(super) fn paint_poster_art(&self, ui: &egui::Ui, rect: egui::Rect, poster: &Option<String>, name: &str, want: &mut Vec<String>) {
         match self.card_image(poster, want) {
-            Some(t) => egui::Image::from_texture(t).alt_text(name).corner_radius(CARD_RADIUS).paint_at(ui, rect),
+            Some(t) => {
+                let opacity = self.card_opacity(ui.ctx(), poster);
+                if opacity < 1.0 {
+                    card_text(ui, rect, name);
+                }
+                egui::Image::from_texture(t).alt_text(name).corner_radius(CARD_RADIUS).tint(Color32::WHITE.gamma_multiply(opacity)).paint_at(ui, rect);
+            }
             None => card_text(ui, rect, name),
         }
         card_edge(ui, rect);

@@ -104,7 +104,8 @@ impl App {
                     .shortcut_text(info).truncate().min_size(vec2(ui.available_width(), 36.0));
                 let r = ui.push_id((&m.kind, &m.id), |ui| ui.add(button)).inner;
                 if selected {
-                    r.scroll_to_me(None);
+                    // At once: the arrow keys must not wait for the list.
+                    r.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
                 }
                 if r.clicked() || (selected && enter) {
                     open = Some(m.clone());

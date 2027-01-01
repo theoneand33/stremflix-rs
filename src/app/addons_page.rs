@@ -20,7 +20,7 @@ fn fraction(ctx: &egui::Context, id: egui::Id, open: bool, reduced: bool) -> f32
         return end;
     }
     ctx.request_repaint();
-    egui::lerp(reveal.from..=end, super::motion::ease_out(t))
+    egui::lerp(reveal.from..=end, motion::ease_out(t))
 }
 
 fn details_id(url: &str) -> egui::Id {
@@ -293,7 +293,7 @@ impl App {
         self.build_rows(ctx);
     }
 
-    pub(super) fn install_addon(&mut self, ctx: &egui::Context, url: String, feedback: Option<super::motion::Transition>) {
+    pub(super) fn install_addon(&mut self, ctx: &egui::Context, url: String, feedback: Option<motion::Transition>) {
         // Directory entries are previews. Always install the manifest served by the addon.
         self.adding.insert(url.clone(), feedback);
         let (client, failed) = (self.client.clone(), url.clone());

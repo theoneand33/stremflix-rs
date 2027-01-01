@@ -11,8 +11,8 @@ impl App {
         let ppp = self.poster_ppp.max(1.0);
         // A resize keeps the old texture on screen until the sharper one arrives.
         let old = self.posters.remove(&key);
-        let (tex, bytes) = old.map_or((None, 0), |p| (p.tex, p.bytes));
-        self.posters.insert(key.clone(), Poster { tex, failed: false, bytes, loading: true, asked: ppp, used: Cell::new(self.poster_frame) });
+        let (tex, bytes, arrived) = old.map_or((None, 0, None), |p| (p.tex, p.bytes, p.arrived));
+        self.posters.insert(key.clone(), Poster { tex, failed: false, bytes, loading: true, asked: ppp, used: Cell::new(self.poster_frame), arrived });
         let (client, slots, disk) = (self.client.clone(), self.poster_slots.clone(), self.images.clone());
         let px = |side: f32| (side * GROW * ppp).ceil() as u32;
         let target = key.starts_with(CARD_KEY).then(|| [px(MAX_CARD_WIDTH), px(MAX_CARD_WIDTH * CARD.y / CARD.x)]);
@@ -71,6 +71,12 @@ impl App {
     /// Like [`Self::image`], shrunk to card size.
     pub(crate) fn card_image(&self, url: &Option<String>, want: &mut Vec<String>) -> Option<egui::load::SizedTexture> {
         self.texture(&format!("{CARD_KEY}{}", url.as_ref()?), want)
+    }
+
+    /// How far the card-size picture of `url` has faded in since it loaded.
+    pub(crate) fn card_opacity(&self, ctx: &egui::Context, url: &Option<String>) -> f32 {
+        let arrived = url.as_ref().and_then(|url| self.posters.get(&format!("{CARD_KEY}{url}"))?.arrived);
+        arrived.map_or(1.0, |start| motion::since(ctx, start, if self.reduce_motion { 0.1 } else { 0.2 }))
     }
 
     pub(crate) fn texture(&self, key: &str, want: &mut Vec<String>) -> Option<egui::load::SizedTexture> {
