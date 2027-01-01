@@ -20,7 +20,6 @@ pub(crate) mod header;
 pub(crate) mod home_page;
 pub(crate) mod images;
 pub(crate) mod library_page;
-pub(crate) mod motion;
 pub(crate) mod navigation;
 pub(crate) mod playback;
 pub(crate) mod series_playback;

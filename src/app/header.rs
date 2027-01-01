@@ -1,9 +1,9 @@
 //! The floating header, the search palette and the toasts over every page; tab and Back navigation.
 
 use crate::*;
-use super::motion::Transition;
+use crate::widgets::motion::Transition;
 
-/// Only pointer dismissals animate. A replacement in the same slot stays open.
+/// A new message slides in from the right, and one dismissed with the pointer leaves the same way. A replacement in the same slot stays open.
 fn toast(ui: &mut egui::Ui, id: egui::Id, message: &str, reduced: bool, contents: impl FnOnce(&mut egui::Ui) -> Option<egui::Response>) -> bool {
     let exit = Transition::new(id, id.with(message));
     let progress = exit.progress(ui.ctx(), if reduced { 0.1 } else { 0.2 });
@@ -12,13 +12,15 @@ fn toast(ui: &mut egui::Ui, id: egui::Id, message: &str, reduced: bool, contents
         return true;
     }
     let closing = progress.is_some();
-    let progress = progress.unwrap_or(0.0);
-    let shift = if reduced { 0.0 } else { 12.0 * progress };
+    let out = progress.unwrap_or(0.0);
+    let inward = entrance(ui.ctx(), id, message).progress(ui.ctx(), if reduced { 0.1 } else { 0.2 }).unwrap_or(1.0);
+    let shift = if reduced { 0.0 } else { 12.0 * (1.0 - inward + out) };
     let dismiss = ui.with_visual_transform(egui::emath::TSTransform::from_translation(vec2(shift, 0.0)), |ui| {
         if closing {
             ui.disable();
-            ui.set_opacity(1.0 - progress);
         }
+        // Not multiplied: a disabled ui is already at half.
+        ui.set_opacity(inward * (1.0 - out));
         panel(ui, 25.0, egui::Margin { left: 20, right: 9, top: 9, bottom: 9 }, |ui| {
             ui.style_mut().override_font_id = Some(egui::FontId::proportional(13.0));
             ui.visuals_mut().override_text_color = Some(soft(ui));
@@ -32,6 +34,23 @@ fn toast(ui: &mut egui::Ui, id: egui::Id, message: &str, reduced: bool, contents
         exit.start(ui.ctx());
     }
     false
+}
+
+/// The way in of `message`, started when it was not in its slot in the last frame.
+fn entrance(ctx: &egui::Context, id: egui::Id, message: &str) -> Transition {
+    // The main window and the player's own both show toasts, each counting its own frames.
+    let (slot, content) = (id.with(("entrance", ctx.viewport_id())), id.with(message));
+    let frame = ctx.cumulative_frame_nr();
+    let last = ctx.data_mut(|d| {
+        let last = d.get_temp::<(egui::Id, u64)>(slot);
+        d.insert_temp(slot, (content, frame));
+        last
+    });
+    let entrance = Transition::new(slot, content);
+    if last.is_none_or(|(shown, n)| shown != content || frame > n + 1) {
+        entrance.start(ctx);
+    }
+    entrance
 }
 
 /// Between the nav island and the round buttons after it.
@@ -192,7 +211,8 @@ impl App {
             return;
         }
         let id = egui::Id::unique("search_palette");
-        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, ctx.content_rect().height() * 0.15));
+        // At once: it mostly opens from the keyboard, many times a day.
+        let area = egui::Modal::default_area(id).fade_in(false).anchor(egui::Align2::CENTER_TOP, vec2(0.0, ctx.content_rect().height() * 0.15));
         if let Some(suggestions) = &mut self.suggestions {
             suggestions.navigate(ctx);
         }
@@ -296,7 +316,7 @@ impl App {
             return;
         }
         let (corner, offset) = if over_player { (egui::Align2::RIGHT_TOP, vec2(-24.0, 92.0)) } else { (egui::Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0)) };
-        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Foreground).anchor(corner, offset).show(ctx, |ui| {
+        egui::Area::new(egui::Id::unique("toasts")).fade_in(false).order(egui::Order::Foreground).anchor(corner, offset).show(ctx, |ui| {
             ui.set_max_width(440.0);
             let id = ui.scope_id();
             if let Some(e) = self.error.clone()
@@ -368,23 +388,26 @@ impl App {
         self.reload_history();
     }
 
-    /// Nav pill position: eases (cubic out) from where it is to the selected tab.
+    /// Nav pill position: eases from where it is to the selected tab, or jumps there with reduced motion.
     fn pill_rect(&mut self, ctx: &egui::Context, id: egui::Id, target: egui::Rect) -> egui::Rect {
-        const DURATION: f64 = 0.35;
+        const DURATION: f64 = 0.25;
         let now = ctx.input(|i| i.time);
         let (tab, from, to, start) = self.pill.get_or_insert((id, target, target, now));
         if *tab != id {
             // Restart from the pill's current spot, so a mid-slide click doesn't jump.
             let t = ((now - *start) / DURATION).clamp(0.0, 1.0) as f32;
-            *from = from.lerp_towards(to, egui::emath::easing::cubic_out(t));
+            *from = from.lerp_towards(to, motion::ease_out(t));
             (*tab, *start) = (id, now);
         }
         *to = target; // Follow window resizes without restarting.
+        if self.reduce_motion {
+            return target;
+        }
         let t = ((now - *start) / DURATION).clamp(0.0, 1.0) as f32;
         if t < 1.0 {
             ctx.request_repaint();
         }
-        from.lerp_towards(to, egui::emath::easing::cubic_out(t))
+        from.lerp_towards(to, motion::ease_out(t))
     }
 
     /// A nav click. Home while already on Home also leaves the open title, like Back; from another tab it returns to that title.
@@ -432,6 +455,30 @@ mod tests {
         // The avatar's ring is 3 wider than its button.
         let gap = bounds(tr("Profile menu")).x0 - 3.0 - bounds(tr("Queue")).x1;
         assert!(gap >= 6.0, "{gap}");
+    }
+
+    #[test]
+    fn a_toast_fades_in_and_leaves_from_full_opacity() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("slot");
+        let opacity = |time, message: &str| {
+            let mut seen = 0.0;
+            ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+                toast(ui, id, message, false, |ui| {
+                    seen = ui.opacity();
+                    None
+                });
+            }).textures_delta.clear();
+            seen
+        };
+        assert_eq!(opacity(0.0, "one"), 0.0);
+        let midway = opacity(0.05, "one");
+        assert!(midway > 0.0 && midway < 1.0);
+        assert_eq!(opacity(1.0, "one"), 1.0);
+        Transition::new(id, id.with("one")).start(&ctx);
+        assert_eq!(opacity(1.0, "one"), 1.0);
+        assert!(opacity(1.05, "one") < 1.0);
+        assert_eq!(opacity(1.06, "two"), 0.0, "what replaces it comes in anew");
     }
 
     #[test]

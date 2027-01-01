@@ -188,6 +188,7 @@ impl App {
         }
         if !save.is_empty() {
             apply_theme(ui.ctx(), self.light, ACCENTS[self.accent].1);
+            motion::set_reduced(ui.ctx(), self.reduce_motion);
         }
         group(ui, Some(tr("Customize navigation")), |g| {
             for (label, setting, on) in [

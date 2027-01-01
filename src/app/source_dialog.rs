@@ -1,7 +1,6 @@
 //! Where the open title can play from: the list of its streams, shown on its page and in the pop-up that Play opens
 //! when it can't start by itself, because there is a choice to make or nothing to play.
 
-use super::motion::ease_out;
 use crate::*;
 
 /// What was clicked in the list of streams.
@@ -138,7 +137,7 @@ impl App {
 
     /// Ends the pop-up's way out where it is not drawn, or it would go on once the player is left.
     pub(crate) fn skip_source_dialog(ctx: &egui::Context) {
-        ctx.animate_bool_with_time(dialog_id(), false, 0.0);
+        motion::ease_to(ctx, dialog_id(), 0.0, 0.0);
     }
 
     /// The pop-up over the title's page.
@@ -146,7 +145,7 @@ impl App {
         let open = self.source_dialog_open();
         let id = dialog_id();
         // Runs from where it is when reversed midway.
-        let t = ctx.animate_bool_with_time_and_easing(id, open, if open { 0.2 } else { 0.15 }, ease_out);
+        let t = if open { motion::ease_to(ctx, id, 1.0, 0.2) } else { motion::ease_to(ctx, id, 0.0, 0.15) };
         if !open && t == 0.0 {
             return;
         }

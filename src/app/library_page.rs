@@ -1,6 +1,6 @@
 //! The Library tab: saved titles and folders, downloads, local folders, calendar.
 
-use super::motion::Transition;
+use crate::widgets::motion::Transition;
 use crate::*;
 
 fn selection_check(key: &str) -> Transition {
@@ -52,7 +52,7 @@ impl LibraryDrag {
 
 /// Dims a card while it is dragged. Keyed by the item, so the fade survives the grid reflowing after a drop.
 fn dim_dragged(ui: &mut egui::Ui, item: impl std::hash::Hash + std::fmt::Debug, dragged: bool) {
-    let t = ui.ctx().animate_bool_with_time_and_easing(egui::Id::unique(("library dragged", item)), dragged, 0.15, super::motion::ease_out);
+    let t = motion::ease_to(ui.ctx(), egui::Id::unique(("library dragged", item)), if dragged { 1.0 } else { 0.0 }, 0.15);
     ui.multiply_opacity(1.0 - 0.6 * t);
 }
 
@@ -75,7 +75,7 @@ impl Destination<'_> {
         let drag = egui::DragAndDrop::payload::<LibraryDrag>(ui.ctx());
         let label = drag.as_deref().and_then(|d| self.action(d));
         let active = r.contains_pointer() && label.is_some();
-        let opacity = ui.ctx().animate_bool_with_time_and_easing(r.id.with("drop"), active, 0.15, egui::emath::easing::cubic_out);
+        let opacity = motion::ease_to(ui.ctx(), r.id.with("drop"), if active { 1.0 } else { 0.0 }, 0.15);
         if opacity > 0.0 {
             let mut painter = above_drag(ui.painter(), r.id);
             painter.set_opacity(opacity);

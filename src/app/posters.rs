@@ -23,6 +23,8 @@ pub(crate) struct Poster {
     pub(crate) asked: f32,
     /// Frame it was last drawn on.
     pub(crate) used: Cell<u64>,
+    /// When its first texture came in, which its card fades in from.
+    pub(crate) arrived: Option<f64>,
 }
 
 /// Keys to drop, least recently used first, to get 10% under the limits. Entries drawn on `frame` stay, so what is on screen never thrashes.

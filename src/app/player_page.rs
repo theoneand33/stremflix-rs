@@ -735,7 +735,7 @@ impl App {
             let pos = p.scrub.unwrap_or(st.pos);
             let frac = if st.dur > 0.0 { (pos / st.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
             let hot = r.hovered() || r.dragged();
-            let th = ctx.animate_value_with_time(r.id.with("h"), if hot { 6.0 } else { 4.0 }, 0.1);
+            let th = motion::ease_to(&ctx, r.id.with("h"), if hot { 6.0 } else { 4.0 }, if self.reduce_motion { 0.0 } else { 0.1 });
             let track = egui::Rect::from_center_size(bar.center(), vec2(bar.width(), th));
             groove(track);
             let buf = buffered_frac(pos, st.cached_to, st.dur);
@@ -1250,16 +1250,20 @@ impl App {
         if let Some((heading, series, label, img)) = up_next {
             // Needs a duration over 60 s so a short or still-loading stream doesn't show the card at once.
             let open = !p.next_dismissed && !self.attendance.asking && !p.looping() && rect.width() >= 362.0 && st.dur > 60.0 && st.dur - st.pos <= 30.0;
-            let t = ctx.animate_bool_with_time(ui.scope_id().with("up_next"), open, 0.4);
+            // It takes its time to come in, but leaves as soon as it is dismissed.
+            let (to, time) = if open { (1.0, 0.4) } else { (0.0, 0.2) };
+            let t = motion::ease_to(&ctx, ui.scope_id().with("up_next"), to, if self.reduce_motion { 0.1 } else { time });
             card_shown = t > 0.0;
             if t > 0.0 {
-                let ease = 1.0 - (1.0 - t).powi(3);
+                let (slide, opacity) = if self.reduce_motion { (1.0, t) } else { (t, 1.0) };
+                let before = ui.opacity();
+                ui.multiply_opacity(opacity);
                 let size = vec2(480.0f32.min(rect.width() - 64.0).max(330.0), 160.0);
-                let card = egui::Rect::from_min_size(pos2(rect.right() - (size.x + 32.0) * ease, rect.bottom() - 130.0 - size.y), size);
+                let card = egui::Rect::from_min_size(pos2(rect.right() - (size.x + 32.0) * slide, rect.bottom() - 130.0 - size.y), size);
                 let paint = ui.painter().clone();
                 // Swallows clicks on the card so they don't pause the video; the buttons, registered later, win.
                 let _ = ui.interact(card, ui.scope_id().with("up_next_card"), Sense::CLICK);
-                paint.add(floating(&ctx, card, MENU_RADIUS, true, 1.0));
+                paint.add(floating(&ctx, card, MENU_RADIUS, true, ui.opacity()));
                 // The buttons need 316 px; the still takes the rest (14 px at the narrowest).
                 let thumb = egui::Rect::from_min_size(card.min, vec2((size.x - 316.0).clamp(0.0, size.y * 1.05), size.y));
                 let left = egui::CornerRadius { nw: MENU_RADIUS as u8, sw: MENU_RADIUS as u8, ne: 0, se: 0 };
@@ -1300,6 +1304,7 @@ impl App {
                         if id == "up_next_watch" { next = true } else { p.next_dismissed = true }
                     }
                 }
+                ui.set_opacity(before);
             }
         }
         // Skip button while the playhead is in an addon-marked, chapter-named or TheIntroDB intro/recap/credits span.
@@ -1308,13 +1313,16 @@ impl App {
             p.skip_done = None;
         }
         let skip = p.skip_spans().filter(|s| !(has_next && s.kind == SkipKind::Credits && (card_shown || p.next_dismissed || p.looping())) && p.skip_done != Some(s.end)).find(|s| s.start <= st.pos && st.pos < s.end);
-        if let Some(sk) = skip
-            && rect.width() >= 250.0
-        {
+        let skip = skip.filter(|_| rect.width() >= 250.0);
+        // Fades in over the picture, and goes with its span.
+        let (to, time) = if skip.is_some() { (1.0, 0.15) } else { (0.0, 0.0) };
+        let skip_opacity = motion::ease_to(&ctx, ui.scope_id().with("skip opacity"), to, time);
+        if let Some(sk) = skip {
             let to_next = has_next && sk.kind == SkipKind::Credits;
             let label = if to_next { next_label } else { tr(sk.kind.label()) };
             let r = egui::Rect::from_min_size(pos2(rect.right() - 32.0 - 200.0, rect.bottom() - 130.0 - LARGE), vec2(200.0, LARGE));
-            let paint = ui.painter().clone();
+            let mut paint = ui.painter().clone();
+            paint.multiply_opacity(skip_opacity);
             let (resp, highlight) = player_button(ui, r, "skip", label);
             paint.add(Tone::secondary(true).shape(&ctx, r, highlight));
             control(ui, &resp, 25);

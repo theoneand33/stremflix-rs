@@ -3,8 +3,8 @@
 use crate::*;
 use stremflix_rs::play_queue::{Place, PlayQueue, QueueItem, What};
 
-fn queue_feedback() -> super::motion::Transition {
-    super::motion::Transition::single(egui::Id::unique("queue addition"))
+fn queue_feedback() -> motion::Transition {
+    motion::Transition::single(egui::Id::unique("queue addition"))
 }
 
 fn add_clicked(r: &egui::Response, queue: &PlayQueue, key: &str) -> bool {

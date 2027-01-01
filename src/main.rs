@@ -571,7 +571,7 @@ struct App {
     /// An import from Stremio is running.
     importing: bool,
     /// Pending installs and their optional pointer-triggered Store feedback.
-    adding: HashMap<String, Option<app::motion::Transition>>,
+    adding: HashMap<String, Option<motion::Transition>>,
     /// Stremio account sign-in form, and the signed-in email (set while a `stremio_auth` key is stored).
     login: (String, String),
     account: Option<String>,
@@ -1073,6 +1073,7 @@ impl App {
 
     fn start_profile(&mut self, ctx: &egui::Context) {
         apply_theme(ctx, self.light, ACCENTS[self.accent].1);
+        motion::set_reduced(ctx, self.reduce_motion);
         self.build_rows(ctx);
         self.fetch_recent_posters(ctx);
         self.sync_account(ctx, false);
@@ -1582,12 +1583,14 @@ impl App {
                     return;
                 }
                 // A failed resize keeps the old texture, which is still a fine picture.
-                let (old, old_bytes) = self.posters.remove(&key).map_or((None, 0), |p| (p.tex, p.bytes));
+                let (old, old_bytes, arrived) = self.posters.remove(&key).map_or((None, 0, None), |p| (p.tex, p.bytes, p.arrived));
                 let failed = image.is_none() && old.is_none();
                 // The kept texture still occupies memory, so it still counts against the budget.
                 let bytes = image.as_ref().map_or(old_bytes, |i| i.pixels().len() * 4);
                 let tex = image.map(|i| ctx.load_texture(&key, i, egui::TextureOptions::LINEAR)).or(old);
-                self.posters.insert(key, Poster { tex, failed, bytes, loading: false, asked: ppp, used: Cell::new(self.poster_frame) });
+                // A sharper copy of a picture already on screen doesn't fade in again.
+                let arrived = arrived.or_else(|| tex.is_some().then(|| ctx.input(|i| i.time)));
+                self.posters.insert(key, Poster { tex, failed, bytes, loading: false, asked: ppp, used: Cell::new(self.poster_frame), arrived });
                 // Cheap check first: building the list clones every key, and a screenful of replies arrives at once.
                 if self.posters.len() > POSTER_CACHE || self.posters.values().map(|p| p.bytes).sum::<usize>() > POSTER_BYTES {
                     self.evict_posters(self.poster_frame, POSTER_CACHE, POSTER_BYTES);
@@ -3383,12 +3386,23 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_opens_with_its_reduced_motion() {
+        let (_dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        for reduced in [true, false] {
+            app.reduce_motion = reduced;
+            app.start_profile(&ctx);
+            assert_eq!(motion::reduced(&ctx), reduced);
+        }
+    }
+
+    #[test]
     fn a_rows_arrows_turn_it_a_page_at_a_time() {
         let (_dir, mut app) = test_app();
-        app.reduce_motion = true;
         app.recent = (0..12).map(|i| Progress { key: format!("movie:{i}"), title: format!("T{i}"), source: "s".into(), position: 5.0, duration: 60.0, poster: None }).collect();
         let ctx = egui::Context::default();
         install_fonts(&ctx);
+        motion::set_reduced(&ctx, true); // The arrows jump.
         // As on a page that scrolls, there is no height left for the row.
         let frame = |app: &mut App, events| page_frame(&ctx, events, |ui| {
             ui.set_max_height(1.0);
@@ -3761,7 +3775,7 @@ mod tests {
         // Frame 7 drew the page; the player, up since, drew the next episode's image.
         (app.page_frame, app.poster_frame) = (7, 9);
         for (key, used) in [("old", 3), ("page 1", 7), ("page 2", 7), ("up next", 9)] {
-            app.posters.insert(key.into(), Poster { tex: None, failed: false, bytes: 10, loading: false, asked: 1.0, used: Cell::new(used) });
+            app.posters.insert(key.into(), Poster { tex: None, failed: false, bytes: 10, loading: false, asked: 1.0, used: Cell::new(used), arrived: None });
         }
         app.show_window(&ctx, false);
         let mut left: Vec<&str> = app.posters.keys().map(String::as_str).collect();

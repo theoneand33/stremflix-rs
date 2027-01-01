@@ -1,6 +1,6 @@
 //! One directory view over every installed provider's addon catalogs.
 use crate::*;
-use super::motion::Transition;
+use crate::widgets::motion::Transition;
 use super::addon_card::{addon_card, addon_heading, host, remove_button};
 use std::collections::HashSet;
 

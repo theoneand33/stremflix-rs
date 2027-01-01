@@ -2,7 +2,7 @@
 //! addon types: screens in `main.rs` compose these and own what they mean.
 
 use eframe::egui;
-use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, pos2, vec2};
+use egui::{Align, Color32, Layout, RichText, Sense, UiBuilder, layers::ShapeIdx, pos2, vec2};
 use std::sync::Arc;
 use stremflix_rs::i18n::{mark, tr};
 use stremflix_rs::trf;
@@ -10,6 +10,7 @@ use stremflix_rs::trf;
 mod backdrop;
 mod group;
 mod material;
+pub mod motion;
 pub use group::{Group, Text, group, pane};
 pub use material::{Depth, Surface, dark_panel, floating, panel, relief, rim};
 
@@ -372,6 +373,7 @@ impl<'a> Button<'a> {
         // Never wrapped: in a wrapping row a button moves to the next row whole.
         let button = egui::Button::new(content).min_size(vec2(min_w, self.height)).fill(Color32::TRANSPARENT).stroke(egui::Stroke::NONE).wrap_mode(egui::TextWrapMode::Extend);
         // The backing goes under the label, but its size and state are known only after the button is added.
+        let first = next_shape(ui);
         let slot = ui.painter().add(egui::Shape::Noop);
         let (padding, gap) = (ui.spacing().button_padding, ui.spacing().icon_spacing);
         ui.spacing_mut().button_padding = vec2(if large && !self.label_hidden { 17.0 } else { SMALL_PADDING }, 6.0);
@@ -394,8 +396,33 @@ impl<'a> Button<'a> {
         }
         painter.set(slot, tone.shape(ui.ctx(), r.rect, highlight));
         focus_ring(ui, &r, pill_radius(r.rect));
+        press(ui, first, &r);
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
         if self.label_hidden { r.accessible_name(self.label).on_hover_text(self.label) } else { r }
+    }
+}
+
+/// Where the next shape on the layer of `ui` goes: taken before painting a control, for [`press`].
+fn next_shape(ui: &egui::Ui) -> ShapeIdx {
+    ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(ShapeIdx(0), |l| l.next_idx()))
+}
+
+/// Gives a control under the pointer's press: what was painted since `first` shrinks a little towards its middle.
+fn press(ui: &egui::Ui, first: ShapeIdx, r: &egui::Response) {
+    press_part(ui, first, r.id, r.rect, r.is_pointer_button_down_on());
+}
+
+/// [`press`] for a control of several parts, which give as one.
+// Moves the painted shapes, not a child ui, so a button still wraps in a row.
+fn press_part(ui: &egui::Ui, first: ShapeIdx, id: egui::Id, rect: egui::Rect, down: bool) {
+    let down = down && !motion::reduced(ui.ctx());
+    let scale = motion::ease_to(ui.ctx(), id.with("press"), if down { 0.97 } else { 1.0 }, 0.12);
+    if scale < 1.0 {
+        let give = egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - scale), scale);
+        ui.ctx().graphics_mut(|g| {
+            let shapes = g.entry(ui.layer_id());
+            shapes.transform_range(first, shapes.next_idx(), give);
+        });
     }
 }
 
@@ -536,9 +563,11 @@ pub fn chip(ui: &mut egui::Ui, label: &str, selected: bool, role: egui::Role) ->
     let g = ui.painter().layout_no_wrap(label.to_string(), chip_font(selected), tone.fg);
     let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 24.0, SMALL), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(role, true, selected, label));
+    let first = next_shape(ui);
     ui.painter().add(tone.shape(ui.ctx(), rect, r.hovered()));
     focus_ring(ui, &r, pill_radius(rect));
     ui.painter().galley(rect.center() - g.size() / 2.0, g, tone.fg);
+    press(ui, first, &r);
     // A filter strip scrolls sideways.
     if r.gained_focus() {
         r.scroll_to_me(None);
@@ -708,7 +737,8 @@ fn switch_look(dark: bool, accent: Color32, on: bool) -> (Tone, Color32) {
 
 /// Paints the switch of the row `id`: a sunken track that takes the accent, and a raised knob that slides.
 fn switch(ui: &egui::Ui, id: egui::Id, track: egui::Rect, on: bool) {
-    let t = ui.ctx().animate_bool_with_time(id, on, 0.12);
+    let to = if on { 1.0 } else { 0.0 };
+    let t = motion::ease_to(ui.ctx(), id.with("switch"), to, 0.16);
     let (p, ctx, dark) = (ui.painter(), ui.ctx(), ui.visuals().dark_mode);
     let [(off, off_knob), (on, on_knob)] = [false, true].map(|on| switch_look(dark, accent(ctx), on));
     // One fades in over the other.
@@ -719,7 +749,8 @@ fn switch(ui: &egui::Ui, id: egui::Id, track: egui::Rect, on: bool) {
             p.add(look.surface(false, Depth::Sunken { light }).shape(ctx, track, track.height() / 2.0));
         }
     }
-    let knob = knob_rect(track, t);
+    // With reduced motion the knob jumps, and only the colors fade.
+    let knob = knob_rect(track, if motion::reduced(ctx) { to } else { t });
     let depth = if t < 0.5 { Depth::Raised { light: 140, foot: 115 } } else { Depth::raised(255) };
     let look = Surface { fill: [off_knob.lerp_to_gamma(on_knob, t); 2], rim: Color32::TRANSPARENT, depth, dark };
     p.add(look.shape(ctx, knob, knob.height() / 2.0));
@@ -1339,9 +1370,11 @@ pub fn header_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Respon
     let (rect, r) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let tone = header_tone(ui.visuals().dark_mode);
+    let first = next_shape(ui);
     ui.painter().add(tone.shape(ui.ctx(), rect, r.hovered()));
     focus_ring(ui, &r, 21);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, icon_font(icon, 18.0), tone.fg);
+    press(ui, first, &r);
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
 }
 
@@ -1349,6 +1382,7 @@ pub fn header_button(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Respon
 pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
     let r = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(vec2(30.0, 30.0), Sense::click())).inner;
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let first = next_shape(ui);
     if r.hovered() {
         ui.painter().rect_filled(r.rect, 15, tint(ui, 20));
     }
@@ -1356,6 +1390,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) ->
     // A child ui that is disabled fades by itself.
     let color = ui.visuals().strong_text_color().gamma_multiply(if enabled { 1.0 } else { 0.4 });
     ui.painter().text(r.rect.center(), egui::Align2::CENTER_CENTER, icon, icon_font(icon, 16.0), color);
+    press(ui, first, &r);
     if enabled { r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label) } else { r }
 }
 
@@ -1378,6 +1413,7 @@ pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Profile menu")));
     let c = rect.center();
+    let first = next_shape(ui);
     let round = |at: egui::Pos2, size: f32, fill: Color32, rim: Color32, depth: Depth| {
         ui.painter().add(Surface { fill: [fill; 2], rim, depth, dark: true }.shape(ui.ctx(), egui::Rect::from_center_size(at, vec2(size, size)), size / 2.0));
     };
@@ -1389,6 +1425,7 @@ pub fn avatar(ui: &mut egui::Ui, name: &str) -> egui::Response {
     ui.painter().text(badge, egui::Align2::CENTER_CENTER, icons::CARET_DOWN, egui::FontId::new(10.0, phosphor()), Color32::WHITE);
     let initial = name.chars().next().map_or("?".to_string(), |ch| ch.to_uppercase().collect());
     ui.painter().text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::new(14.0, bold()), Color32::WHITE);
+    press(ui, first, &r);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1413,6 +1450,7 @@ pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::
     let arrow = ui.interact(arrow_rect, ui.scope_id().with(("split-arrow", text)), Sense::click());
     main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, arrow_label));
+    let first = next_shape(ui);
     let p = ui.painter();
     // Hover lightens only the half under the pointer.
     for (r, rr, cr) in [(&main, main_rect, egui::CornerRadius { nw: 23, sw: 23, ne: 0, se: 0 }), (&arrow, arrow_rect, egui::CornerRadius { nw: 0, sw: 0, ne: 23, se: 23 })] {
@@ -1428,6 +1466,7 @@ pub fn split_button(ui: &mut egui::Ui, text: &str, arrow_label: &str) -> (egui::
     p.text(pos2(main_rect.left() + 35.7, rect.center().y), egui::Align2::CENTER_CENTER, icons::PLAY, egui::FontId::new(18.0, fill()), tone.fg);
     p.galley(pos2(main_rect.left() + 24.0 + icon_w + 2.0, rect.center().y - g.size().y / 2.0), g, tone.fg);
     p.text(arrow_rect.center() + vec2(-1.0, 0.0), egui::Align2::CENTER_CENTER, icons::CARET_DOWN, egui::FontId::new(16.0, phosphor()), tone.fg);
+    press_part(ui, first, main.id, rect, main.is_pointer_button_down_on() || arrow.is_pointer_button_down_on());
     (main.on_hover_cursor(egui::CursorIcon::PointingHand), arrow.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(arrow_label))
 }
 
@@ -1520,7 +1559,8 @@ pub fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> (egui::Response
     }
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let target = if r.is_pointer_button_down_on() { 0.96 } else if r.contains_pointer() || r.has_focus() { GROW } else { 1.0 };
-    let s = ui.ctx().animate_value_with_time(r.id, target, 0.15);
+    // With reduced motion it jumps: its size is what shows the focus.
+    let s = motion::ease_to(ui.ctx(), r.id.with("scale"), target, if motion::reduced(ui.ctx()) { 0.0 } else { 0.2 });
     let poster = egui::Rect::from_min_size(slot.min, size * GROW);
     let rect = egui::Rect::from_center_size(poster.center(), size * s);
     (r.on_hover_cursor(egui::CursorIcon::PointingHand), rect)
@@ -2081,6 +2121,27 @@ mod tests {
         assert_eq!(accent(&ctx), ACCENTS[2].1);
         apply_theme(&ctx, false, ACCENTS[3].1);
         assert_eq!(accent(&ctx), ACCENTS[3].1);
+    }
+
+    #[test]
+    fn a_focused_card_grows_at_once_with_reduced_motion() {
+        for reduced in [false, true] {
+            let ctx = egui::Context::default();
+            motion::set_reduced(&ctx, reduced);
+            let width = |focus: bool| {
+                let mut width = 0.0;
+                ctx.run_ui(Default::default(), |ui| {
+                    let (r, rect) = card(ui, CARD, "Film");
+                    if focus {
+                        r.request_focus();
+                    }
+                    width = rect.width();
+                }).textures_delta.clear();
+                width
+            };
+            assert_eq!(width(true), CARD.x);
+            assert_eq!(width(false) > CARD.x + 7.0, reduced);
+        }
     }
 
     #[test]
