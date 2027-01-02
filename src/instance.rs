@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const FILE: &str = "instance";
-const MAX_LINE: u64 = 16 * 1024;
+// Leave room for long magnet tracker lists and the token, while bounding each loopback read.
+const MAX_LINE: u64 = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Hand `link` to a running instance; true if it took it.
@@ -18,6 +19,7 @@ pub fn forward(dir: &Path, link: &str) -> bool {
     let Ok(port) = port.parse::<u16>() else { return false };
     let Ok(mut c) = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT) else { return false };
     let _ = c.set_read_timeout(Some(TIMEOUT));
+    let _ = c.set_write_timeout(Some(TIMEOUT));
     let mut reply = String::new();
     // A stale file may point at another program's port: only the instance answers "ok".
     writeln!(c, "{token} {}", link.replace(['\r', '\n'], "")).is_ok() && (&c).take(8).read_to_string(&mut reply).is_ok() && reply == "ok\n"
@@ -32,7 +34,8 @@ pub fn listen(dir: &Path, on_link: impl Fn(String) + Send + 'static) -> std::io:
         for c in l.incoming().flatten() {
             let _ = c.set_read_timeout(Some(TIMEOUT));
             let mut line = String::new();
-            if BufReader::new((&c).take(MAX_LINE)).read_line(&mut line).is_err() {
+            // EOF or the size limit can cut off the file selection at the end of a magnet.
+            if BufReader::new((&c).take(MAX_LINE)).read_line(&mut line).is_err() || !line.ends_with('\n') {
                 continue;
             }
             if let Some(link) = line.trim_end_matches(['\r', '\n']).strip_prefix(token.as_str()).and_then(|r| r.strip_prefix(' ')) {
