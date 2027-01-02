@@ -973,7 +973,7 @@ impl Db {
     /// Remembered ([`Mark::Unprogress`]), so an account sync doesn't bring back a resume point that is not newer.
     pub fn remove_progress(&self, key: &str) -> Result<Vec<Progress>> {
         let title = self.title_key(key)?;
-        let gone: Vec<Progress> = self.progress_by_title()?.into_iter().filter(|(t, _)| *t == title).map(|(_, p)| p).collect();
+        let gone = self.matching_progress(usize::MAX, |t| t == title)?;
         if gone.is_empty() {
             return Ok(gone);
         }
@@ -1155,17 +1155,21 @@ impl Db {
     /// Continue Watching: the latest resume point of each title, so a series shows once. Latest first.
     pub fn recent_progress(&self, limit: usize) -> Result<Vec<Progress>> {
         let mut seen = std::collections::HashSet::new();
-        Ok(self.progress_by_title()?.into_iter().filter_map(|(title, p)| seen.insert(title).then_some(p)).take(limit).collect())
+        self.matching_progress(limit, |title| seen.insert(title))
     }
 
-    /// Every resume point with the key of its title ([`crate::key::title`]), latest first.
-    fn progress_by_title(&self) -> Result<Vec<(String, Progress)>> {
+    /// Latest first. Apply the limit after matching titles so repeated episodes don't consume slots.
+    fn matching_progress(&self, limit: usize, mut include: impl FnMut(String) -> bool) -> Result<Vec<Progress>> {
         let mut st = self.conn.prepare(
             "SELECT p.key, p.title, p.source, p.position, p.duration, p.poster, s.value
              FROM progress p LEFT JOIN settings s ON s.key = ?1 || p.key ORDER BY max(p.updated_at, p.shown_at) DESC, p.key",
         )?;
         let rows = st.query_map([crate::settings::EPISODE_SERIES.key_at("")], |r| Ok((row_progress(r)?, r.get::<_, Option<String>>(6)?)))?;
-        Ok(rows.filter_map(logged).map(|(p, series)| (crate::key::title(&p.key, series.as_deref()), p)).collect())
+        Ok(rows.filter_map(logged)
+            .filter(|(p, series)| include(crate::key::title(&p.key, series.as_deref())))
+            .map(|(p, _)| p)
+            .take(limit)
+            .collect())
     }
 
     /// All resume points and when each was saved, in Stremio's ISO 8601 form (`2026-01-02T03:04:05.000Z`).
