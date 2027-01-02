@@ -485,6 +485,65 @@ fn addons_are_added_removed_and_ordered_on_every_device() {
 }
 
 #[test]
+fn local_saves_do_not_replace_unreadable_account_items() {
+    let at = ms("2026-01-01T00:00:00Z");
+    let up = Upload { saved: vec![(title("tt1"), at), (title("tt2"), at), (title("tt3"), at)], ..Default::default() };
+    let remote = json!([
+        {"_id":"tt1","type":"movie","state":null},
+        {"_id":"tt2","type":"movie","state":{"watched":false},"_mtime":"2025-01-01T00:00:00Z"}
+    ]);
+    let changes = library_changes(&up, &remote);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["_id"], "tt3");
+}
+
+#[test]
+fn unreadable_history_keeps_the_last_confirmed_library_membership() {
+    let (account, server) = serve(json!([]));
+    let device = Device::new(&account);
+    let sync = |temp: bool, state: Value| {
+        server.lock().unwrap().library = vec![json!({
+            "_id":"tt1", "type":"movie", "name":"Film", "_mtime":"2025-01-01T00:00:00Z",
+            "temp":temp, "state":state
+        })];
+        assert_eq!(device.sync(), (false, 0));
+    };
+    sync(false, json!({}));
+    assert_eq!(device.saved().len(), 1);
+    sync(true, Value::Null);
+    assert_eq!(device.saved().len(), 1);
+    sync(true, json!({}));
+    assert!(device.saved().is_empty());
+}
+
+#[test]
+fn malformed_account_state_does_not_clear_or_replace_episode_history() {
+    use stremflix_rs::{key, settings, stremio_import::encode_bitfield};
+    let (account, server) = serve(json!([]));
+    let device = Device::new(&account);
+    let show = MetaPreview { id: "tt2".into(), kind: "series".into(), name: "Show".into(), ..Default::default() };
+    let videos: Vec<Video> = serde_json::from_value(json!([{"id":"tt2:1:1"}])).unwrap();
+    let series = key::item(&show.kind, &show.id);
+    let episode = key::item(&show.kind, &videos[0].id);
+    let field = encode_bitfield(&videos, |_| true).unwrap();
+    let sync = |state: Value| {
+        server.lock().unwrap().library = vec![json!({
+            "_id":"tt2", "type":"series", "name":"Show", "_mtime":"2025-01-01T00:00:00Z", "state":state
+        })];
+        assert_eq!(device.sync(), (false, 0));
+        merge_episodes(&device.db, &show, &videos).unwrap();
+    };
+    sync(json!({"watched":field}));
+    for state in [Value::Null, json!({"watched":42}), json!({"watched":[]})] {
+        sync(state);
+        assert!(device.watched(&episode));
+        assert_eq!(settings::ACCOUNT_EPISODES.get_at(&device.db, &series).unwrap().as_ref(), Some(&field));
+    }
+    sync(json!({"watched":null}));
+    assert!(!device.watched(&episode));
+}
+
+#[test]
 fn unreadable_episode_fields_do_not_clear_watched_history() {
     use stremflix_rs::{key, settings, stremio_import::encode_bitfield};
     let db = Db::open(":memory:".as_ref()).unwrap();

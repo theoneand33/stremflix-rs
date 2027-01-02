@@ -66,6 +66,12 @@ fn in_library(it: &Value) -> bool {
     !history_only(it) && it["removed"] != true
 }
 
+/// A missing or null watched field means no marks. A malformed state cannot tell us that.
+fn readable_state(it: &Value) -> bool {
+    let state = &it["state"];
+    state.is_object() && (state["watched"].is_null() || state["watched"].is_string())
+}
+
 /// The watched-episodes bitfield of a series.
 fn episodes(it: &Value) -> Option<&str> {
     it["state"]["watched"].as_str().filter(|f| !f.is_empty())
@@ -216,8 +222,17 @@ pub fn addon_collection(up: &Upload, remote: &Value) -> Result<Vec<Value>> {
 /// `remote` items. Each has `_mtime` set to when that happened, so a device that was offline doesn't beat a later change
 /// by uploading it later. A local change without a known time only ever adds.
 pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
-    let account = remote.as_array().into_iter().flatten().filter(|it| it["state"].is_object());
-    let mut items: BTreeMap<String, Value> = account.filter_map(|it| Some((item_key(it)?, it.clone()))).collect();
+    // Keep unreadable keys reserved so a local edit cannot replace them with a new item.
+    let mut unreadable = HashSet::new();
+    let mut items = BTreeMap::new();
+    for it in remote.as_array().into_iter().flatten() {
+        let Some(k) = item_key(it) else { continue };
+        if readable_state(it) {
+            items.insert(k, it.clone());
+        } else {
+            unreadable.insert(k);
+        }
+    }
     let mtimes: HashMap<String, i64> = items.iter().map(|(k, it)| (k.clone(), mtime(it))).collect();
     let newer = |k: &str, at: i64| mtimes.get(k).is_none_or(|m| at > *m);
     // Changed items and when.
@@ -336,6 +351,9 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
     changed
         .into_iter()
         .filter_map(|(k, at)| {
+            if unreadable.contains(&k) {
+                return None;
+            }
             let mut it = items.remove(&k)?;
             // Later than the account's, which is how Stremio's clients notice a change.
             let account = mtimes.get(&k).filter(|m| **m != i64::MAX);
@@ -400,8 +418,6 @@ impl Synced {
                 db.set_addon_positions(&urls)?;
                 settings::ADDONS_REORDERED.set(db, &at)?;
             }
-            let saved = self.library.iter().filter(|it| in_library(it)).filter_map(item_key).collect();
-            settings::ACCOUNT_SAVED.set(db, &saved)?;
             settings::ACCOUNT_ADDONS.set(db, &urls)
         })
     }
@@ -425,9 +441,20 @@ impl Synced {
     /// Everything an import, which only adds, would leave behind or skip.
     fn save_items(&self, db: &Db) -> Result<()> {
         let (unsaved, watched, unwatched) = (db.marks(Mark::Unsaved)?, db.marks(Mark::Watched)?, db.marks(Mark::Unwatched)?);
-        let account_saved = settings::ACCOUNT_SAVED.get(db)?;
+        let account_saved: HashSet<_> = settings::ACCOUNT_SAVED.get(db)?.into_iter().collect();
+        let mut saved = Vec::new();
         for it in &self.library {
             let Some(k) = item_key(it) else { continue };
+            if !readable_state(it) {
+                // Keep the previous membership until a readable item can confirm a change.
+                if account_saved.contains(&k) {
+                    saved.push(k);
+                }
+                continue;
+            }
+            if in_library(it) {
+                saved.push(k.clone());
+            }
             let changed = mtime(it);
             let older = |marks: &Marks| matches!(marks.get(&k), Some(Some(at)) if *at <= changed);
             if in_library(it) && older(&unsaved) {
@@ -462,7 +489,7 @@ impl Synced {
                 set_or_clear(db, &settings::ACCOUNT_EPISODES, &k, field)?;
             }
         }
-        Ok(())
+        settings::ACCOUNT_SAVED.set(db, &saved)
     }
 }
 
