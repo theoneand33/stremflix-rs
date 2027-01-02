@@ -250,6 +250,15 @@ fn meta_videos_parsing() {
 }
 
 #[test]
+fn magnet_file_selection_precedes_the_fragment() {
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Film%23Name";
+    let body = format!(r#"{{"streams":[{{"url":"{magnet}#pack","fileIdx":7}}]}}"#);
+    let source = parse_streams(body.as_bytes()).unwrap()[0].source().unwrap();
+    assert_eq!(source, format!("{magnet}&so=7#pack"));
+    assert!(stremflix_rs::torrent::magnet_chooses_file(&source));
+}
+
+#[test]
 fn stream_parsing_and_targets() {
     let hash = "0123456789abcdef0123456789abcdef01234567";
     let body = format!(

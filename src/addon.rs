@@ -524,7 +524,7 @@ impl Stream {
     pub fn source(&self) -> Option<String> {
         Some(match self.target()? {
             PlayTarget::Http(u) => u.to_string(),
-            PlayTarget::Magnet(m, Some(idx)) => format!("{m}&so={idx}"),
+            PlayTarget::Magnet(m, Some(idx)) => magnet_with_file(&m, idx),
             PlayTarget::Magnet(m, None) => m,
         })
     }
@@ -624,6 +624,12 @@ pub fn parse_magnet_hash(m: &str) -> Option<String> {
     let u = Url::parse(m).ok()?;
     let (_, last) = u.query_pairs().filter(|(k, v)| k == "xt" && v.starts_with("urn:btih:")).last()?;
     Some(if last.len() == "urn:btih:".len() + 32 { data_encoding::BASE32.encode(&id.0) } else { id.as_string() })
+}
+
+/// Add a file selection to the query, before any fragment, preserving tracker and display-name encoding.
+pub fn magnet_with_file(magnet: &str, index: usize) -> String {
+    let (query, fragment) = magnet.split_at(magnet.find('#').unwrap_or(magnet.len()));
+    format!("{query}&so={index}{fragment}")
 }
 
 /// The display name (`dn`) of a magnet link, sanitized; `None` without one.
