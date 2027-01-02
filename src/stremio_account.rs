@@ -525,6 +525,7 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
     let Some(there) = account.as_deref().map_or(Some(HashSet::new()), decode) else { return Ok(()) };
     let before = base.as_deref().and_then(decode);
     let (marks, unmarked) = (db.marks(Mark::Watched)?, db.marks(Mark::Unwatched)?);
+    let mut queued_upload = false;
     db.transaction(|| {
         let mut merged = HashSet::new();
         for v in &ordered {
@@ -559,12 +560,16 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
         if upload != settings::EPISODES_UPLOAD.get_at(db, &k)? {
             if upload.is_some() {
                 settings::HISTORY_TITLE.set_at(db, &k, &Some((series.name.clone(), series.poster.clone())))?;
-                db.touch();
+                queued_upload = true;
             }
             set_or_clear(db, &settings::EPISODES_UPLOAD, &k, upload)?;
         }
         Ok(())
-    })
+    })?;
+    if queued_upload {
+        db.touch();
+    }
+    Ok(())
 }
 
 // ---------- API ----------
