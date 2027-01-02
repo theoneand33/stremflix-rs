@@ -153,9 +153,15 @@ fn saved_titles_round_trip() {
     let saved = db.saved_titles().unwrap();
     assert_eq!(saved, vec![show.clone(), SavedTitle { title: "One (2020)".into(), ..movie.clone() }]);
     // Episode progress counts as the series being watched; an unwatched title stays None.
-    db.save_progress(&Progress { key: "series:tt2:1:1".into(), title: "T".into(), source: "s".into(), position: 1.0, duration: 2.0, poster: None }).unwrap();
+    let progress = |key: &str| Progress { key: key.into(), title: "T".into(), source: "s".into(), position: 1.0, duration: 2.0, poster: None };
+    db.import_progress(&progress("series:tt2:1:1"), "2020-01-01T00:00:00Z").unwrap();
+    db.import_progress(&progress("series:tt20:1:1"), "2021-01-01T00:00:00Z").unwrap();
+    db.import_progress(&progress("series:tt2;other"), "2022-01-01T00:00:00Z").unwrap();
     let saved = db.saved_titles().unwrap();
-    assert!(saved[0].last_watched.is_some() && saved[1].last_watched.is_none());
+    assert_eq!(saved[0].last_watched, Some(1_577_836_800));
+    assert!(saved[1].last_watched.is_none());
+    db.import_progress(&progress("movie:tt1"), "2020-01-01T00:00:01Z").unwrap();
+    assert_eq!(db.saved_titles().unwrap()[1].last_watched, Some(1_577_836_801));
     db.set_saved_facts("series:tt2", Some(2001), Some(9.1)).unwrap();
     assert_eq!((db.saved_titles().unwrap()[0].year, db.saved_titles().unwrap()[0].rating), (Some(2001), Some(9.1)));
     // A malformed key or type is skipped instead of breaking the list.
