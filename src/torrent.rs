@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::addon::{magnet_peers, parse_magnet_hash};
+use crate::addon::{is_magnet, magnet_peers, parse_magnet_hash};
 use crate::i18n::mark;
 use crate::library::media_extension;
 
@@ -20,11 +20,6 @@ mod preview;
 fn normalize_magnet(s: &str) -> String {
     let s = s.trim();
     if is_magnet(s) { format!("magnet:{}", &s[7..]) } else { s.into() }
-}
-
-/// A magnet link in any scheme case, even an invalid one (so it reports "invalid magnet link" and is never read as a file).
-fn is_magnet(s: &str) -> bool {
-    s.trim_start().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
 }
 
 /// How long to wait for peers to send a magnet's metadata.

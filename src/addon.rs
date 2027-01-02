@@ -532,7 +532,11 @@ impl Stream {
     pub fn target(&self) -> Option<PlayTarget> {
         // An unplayable `url` falls back to `infoHash`, then `ytId`.
         if let Some(u) = &self.url {
-            let t = if u.starts_with("magnet:") { parse_magnet_hash(u).map(|_| PlayTarget::Magnet(u.clone(), self.file_idx)) } else { safe_http_url(u).map(PlayTarget::Http) };
+            let t = if is_magnet(u) {
+                parse_magnet_hash(u).map(|_| PlayTarget::Magnet(u.trim().into(), self.file_idx))
+            } else {
+                safe_http_url(u).map(PlayTarget::Http)
+            };
             if t.is_some() {
                 return t;
             }
@@ -614,6 +618,11 @@ pub fn is_youtube(source: &str) -> bool {
 
 pub fn is_info_hash(h: &str) -> bool {
     h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Recognize the scheme even on invalid magnets so they are never opened as file paths.
+pub(crate) fn is_magnet(s: &str) -> bool {
+    s.trim_start().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
 }
 
 /// Info hash of a magnet: 40 hex digits (lowercased) or the 32-character base32 form (uppercase, as librqbit reads it).

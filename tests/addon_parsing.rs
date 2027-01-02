@@ -250,6 +250,20 @@ fn meta_videos_parsing() {
 }
 
 #[test]
+fn addon_magnets_accept_mixed_case_schemes() {
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    let body = format!(r#"{{"streams":[
+        {{"url":" MagNet:?xt=urn:btih:{hash}&dn=Movie ","fileIdx":3}},
+        {{"url":"MAGNET:?xt=bad","infoHash":"{hash}"}},
+        {{"url":"MAGNET:?xt=bad"}}
+    ]}}"#);
+    let streams = parse_streams(body.as_bytes()).unwrap();
+    assert_eq!(streams.len(), 2);
+    assert_eq!(streams[0].source(), Some(format!("MagNet:?xt=urn:btih:{hash}&dn=Movie&so=3")));
+    assert_eq!(streams[1].source(), Some(format!("magnet:?xt=urn:btih:{hash}")));
+}
+
+#[test]
 fn magnet_file_selection_precedes_the_fragment() {
     let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Film%23Name";
     let body = format!(r#"{{"streams":[{{"url":"{magnet}#pack","fileIdx":7}}]}}"#);
