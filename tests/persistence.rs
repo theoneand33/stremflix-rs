@@ -470,6 +470,27 @@ fn failed_backup_import_does_not_publish_earlier_addons() {
 }
 
 #[test]
+fn account_order_only_updates_moved_addons() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let m = parse_manifest(br#"{"id":"a","version":"1","name":"A","resources":["stream"],"types":["movie"]}"#).unwrap();
+    let mut urls = ["a", "b", "c"].map(|n| format!("https://{n}.example/manifest.json"));
+    for url in &urls {
+        db.import_addon(url, &m).unwrap();
+    }
+    db.set_addon_positions(&urls).unwrap();
+    let observer = rusqlite::Connection::open(&path).unwrap();
+    observer.execute_batch("CREATE TRIGGER reject_unchanged BEFORE UPDATE OF position ON addons
+        WHEN OLD.position = NEW.position BEGIN SELECT RAISE(FAIL, 'unchanged position'); END;").unwrap();
+    db.set_addon_positions(&urls).unwrap();
+    urls.swap(0, 2);
+    db.set_addon_positions(&urls).unwrap();
+    assert_eq!(db.addons().unwrap().into_iter().map(|(url, _)| url).collect::<Vec<_>>(), urls);
+    assert!(!db.take_changed());
+}
+
+#[test]
 fn addon_order_persists() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.db");
