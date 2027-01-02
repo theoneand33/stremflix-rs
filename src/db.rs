@@ -944,8 +944,17 @@ impl Db {
 
     /// Settings whose key starts with `prefix`: the rest of the key, and the value.
     pub fn settings_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let mut st = self.conn.prepare("SELECT substr(key, length(?1) + 1), value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
-        Ok(st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(logged).collect())
+        // Matching keys are contiguous in the key index. Stop before reading the next family's values.
+        let mut st = self.conn.prepare_cached("SELECT key, value FROM settings WHERE key >= ?1 ORDER BY key")?;
+        let rows = st.query_map([prefix], |r| {
+            let mut key: String = r.get(0)?;
+            if !key.starts_with(prefix) {
+                return Ok(None);
+            }
+            key.drain(..prefix.len());
+            Ok(Some((key, r.get(1)?)))
+        })?;
+        Ok(rows.filter_map(logged).map_while(|row| row).collect())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
