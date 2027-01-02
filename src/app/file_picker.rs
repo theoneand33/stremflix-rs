@@ -1,6 +1,7 @@
 //! Choosing files of a multi-file torrent (a season pack): one to play, or any number to download.
 
 use std::collections::BTreeSet;
+use stremflix_rs::addon::magnet_with_file;
 
 use crate::*;
 
@@ -45,7 +46,7 @@ impl FilePick {
                     Download { path: PathBuf::new(), kind: key::MAGNET.into(), meta_id: id.clone(), video_id: id, title: sanitize_text(&title, 200) }
                 }
             };
-            (d, format!("{}&so={i}", self.source), name.clone())
+            (d, magnet_with_file(&self.source, *i), name.clone())
         };
         files.map(one).collect()
     }
@@ -142,7 +143,7 @@ impl App {
         match picked.and_then(|p| Some((p, self.file_pick.take()?))) {
             Some((Picked::Play(i), FilePick { source, play: Some(r), .. })) => {
                 let nav = Some(self.begin_nav());
-                self.start_play(ctx, Request { source: format!("{source}&so={i}"), nav, ..r });
+                self.start_play(ctx, Request { source: magnet_with_file(&source, i), nav, ..r });
             }
             Some((_, pick)) => {
                 for (d, source, name) in pick.downloads() {
@@ -209,8 +210,10 @@ mod tests {
         assert_eq!(one.len(), 1);
         assert_eq!((one[0].0.key().as_str(), one[0].0.title.as_str()), ("series:tt1:1:1", "Show S1E1"));
         assert!(one[0].1.ends_with("&so=4"), "the largest starts picked: {}", one[0].1);
+        p.source.push_str("#pack");
         p.picked = [2, 4].into();
         let both = p.downloads();
+        assert!(both[0].1.ends_with("&so=2#pack") && both[1].1.ends_with("&so=4#pack"));
         assert_eq!(both.iter().map(|d| d.0.title.as_str()).collect::<Vec<_>>(), ["Show S01E01", "Show S01E02"]);
         assert_ne!(both[0].0.key(), both[1].0.key(), "own progress each");
         assert_eq!(both[0].2, "Pack/Show S01E01.mp4", "its name gives the extension");
