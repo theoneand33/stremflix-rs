@@ -122,16 +122,27 @@ pub(crate) fn rename_row(titles: &mut HashMap<String, String>, key: String, defa
     }
 }
 
+fn first_positions<'a>(keys: impl ExactSizeIterator<Item = &'a String>) -> HashMap<&'a String, usize> {
+    let mut first = HashMap::with_capacity(keys.len());
+    for (i, key) in keys.enumerate() {
+        first.entry(key).or_insert(i);
+    }
+    first
+}
+
+/// Reorder loaded rows after a Settings edit, keeping equal keys in their current order.
+pub(crate) fn reorder_loaded_rows(rows: &mut [Row], order: &[(String, String)]) {
+    let positions = first_positions(order.iter().map(|(key, _)| key));
+    rows.sort_by_cached_key(|r| positions.get(&row_key(&r.src)).copied());
+}
+
 /// Indices into `keys` with the keys in `order` first (unknown or repeated ones skipped), the rest in their own order.
 pub(crate) fn arrange_rows(keys: &[String], order: &[String]) -> Vec<usize> {
     if order.is_empty() {
         return (0..keys.len()).collect();
     }
     // Only the first row with a given key can be promoted.
-    let mut first = HashMap::with_capacity(keys.len());
-    for (i, key) in keys.iter().enumerate() {
-        first.entry(key).or_insert(i);
-    }
+    let mut first = first_positions(keys.iter());
     let mut out = Vec::with_capacity(keys.len());
     let mut promoted = vec![false; keys.len()];
     for key in order {
@@ -252,6 +263,20 @@ mod tests {
             assert_eq!(shown(&titles), "Addon - Popular");
             assert!(titles.is_empty(), "the default is not stored, so it follows the addon's name");
         }
+    }
+
+    #[test]
+    fn loaded_rows_keep_stable_ties_and_use_the_first_position() {
+        let row = |id: &str, title: &str| Row {
+            title: title.into(),
+            src: ("u".into(), "movie".into(), id.into()),
+            page: Paged::default(),
+            error: None,
+        };
+        let mut rows = [row("a", "A"), row("b", "B1"), row("x", "Unknown"), row("b", "B2")];
+        let order = [1, 0, 3].map(|i| (row_key(&rows[i].src), rows[i].title.clone()));
+        reorder_loaded_rows(&mut rows, &order);
+        assert_eq!(rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Unknown", "B1", "B2", "A"]);
     }
 
     #[test]
