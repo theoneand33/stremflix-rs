@@ -1,0 +1,38 @@
+version: 2
+updates:
+  # The root manifest covers the test-addon workspace member.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    # A dependency joins the first group it matches. Minor bumps of 0.x crates can break, so only patches are batched.
+    groups:
+      # Must move together: winit has to match the version eframe uses.
+      egui:
+        patterns: [eframe, egui, winit]
+      librqbit:
+        patterns: ["librqbit*"]
+      cargo-patch:
+        update-types: [patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: bun
+    directory: /tests/tear
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
