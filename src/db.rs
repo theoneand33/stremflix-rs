@@ -274,8 +274,8 @@ impl Db {
         Ok(())
     }
 
-    /// Only committed local addon edits should trigger account sync.
-    fn change_addons(&self, edit: impl FnOnce() -> Result<()>) -> Result<()> {
+    /// Only committed local edits should trigger account sync.
+    fn synced_edit(&self, edit: impl FnOnce() -> Result<()>) -> Result<()> {
         self.transaction(edit)?;
         self.touch();
         Ok(())
@@ -283,7 +283,7 @@ impl Db {
 
     /// Also lets Stremio imports add it again (see [`Db::remove_addon`]).
     pub fn add_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
-        self.change_addons(|| self.save_addon(transport_url, manifest))
+        self.synced_edit(|| self.save_addon(transport_url, manifest))
     }
 
     fn save_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
@@ -293,7 +293,7 @@ impl Db {
 
     /// Commit an installation, any replaced URL and the resulting priority together.
     pub fn install_addon(&self, url: &str, manifest: &Manifest, replaces: Option<&str>, order: &[String]) -> Result<()> {
-        self.change_addons(|| {
+        self.synced_edit(|| {
             self.save_addon(url, manifest)?;
             if let Some(old) = replaces.filter(|old| *old != url) {
                 self.uninstall_addon(old)?;
@@ -315,7 +315,7 @@ impl Db {
 
     /// Remembered ([`Mark::Unaddon`]), so an import doesn't reinstall it and an account sync removes it there.
     pub fn remove_addon(&self, transport_url: &str) -> Result<()> {
-        self.change_addons(|| self.uninstall_addon(transport_url))
+        self.synced_edit(|| self.uninstall_addon(transport_url))
     }
 
     fn uninstall_addon(&self, transport_url: &str) -> Result<()> {
@@ -331,7 +331,7 @@ impl Db {
 
     /// Store `urls` (installed addon transport URLs) as the addon priority order, first = highest.
     pub fn reorder_addons(&self, urls: &[String]) -> Result<()> {
-        self.change_addons(|| self.save_addon_order(urls))
+        self.synced_edit(|| self.save_addon_order(urls))
     }
 
     fn save_addon_order(&self, urls: &[String]) -> Result<()> {
@@ -483,8 +483,11 @@ impl Db {
     /// Re-adding a saved title keeps its original `saved_at`, so the library order is stable.
     /// It also lets Stremio imports add it again (see [`Db::remove_saved_title`]).
     pub fn add_saved_title(&self, t: &SavedTitle) -> Result<()> {
+        self.synced_edit(|| self.write_saved_title(t))
+    }
+
+    fn write_saved_title(&self, t: &SavedTitle) -> Result<()> {
         self.clear_mark(Mark::Unsaved, &t.key)?;
-        self.touch();
         self.conn.execute(
             "INSERT INTO saved_titles (key, title, kind, poster, year, rating, saved_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch('subsec'))
              ON CONFLICT(key) DO UPDATE SET title = excluded.title, poster = coalesce(excluded.poster, poster),
@@ -520,8 +523,7 @@ impl Db {
 
     /// [`Db::remove_saved_title`] for many keys, in one transaction.
     pub fn remove_saved_titles(&self, keys: &[String]) -> Result<()> {
-        self.touch();
-        self.transaction(|| {
+        self.synced_edit(|| {
             keys.iter().try_for_each(|key| {
                 self.drop_saved_title(key, i64::MAX)?;
                 self.mark(Mark::Unsaved, key)
@@ -576,6 +578,9 @@ impl Db {
         let id = self.conn.last_insert_rowid();
         self.write_members(id, titles, true)?;
         tx.commit()?;
+        if !titles.is_empty() {
+            self.touch();
+        }
         Ok(id)
     }
 
@@ -629,13 +634,18 @@ impl Db {
 
     /// [`Db::set_in_list`] for many titles, in one transaction.
     pub fn set_many_in_list(&self, id: i64, titles: &[SavedTitle], on: bool) -> Result<()> {
-        self.transaction(|| self.write_members(id, titles, on))
+        self.transaction(|| self.write_members(id, titles, on))?;
+        // List membership is local. Adding members also saves titles to the account.
+        if on && !titles.is_empty() {
+            self.touch();
+        }
+        Ok(())
     }
 
     fn write_members(&self, id: i64, titles: &[SavedTitle], on: bool) -> Result<()> {
         for t in titles {
             if on {
-                self.add_saved_title(t)?;
+                self.write_saved_title(t)?;
                 self.conn.execute("INSERT OR IGNORE INTO list_items (list_id, title_key) VALUES (?1, ?2)", params![id, t.key])?;
             } else {
                 self.conn.execute("DELETE FROM list_items WHERE list_id = ?1 AND title_key = ?2", params![id, t.key])?;
