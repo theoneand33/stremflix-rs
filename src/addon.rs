@@ -699,7 +699,9 @@ pub fn parse_deep_link(s: &str) -> Option<DeepLink> {
     // Schemes are case-insensitive.
     let rest = s.get(..10).filter(|p| p.eq_ignore_ascii_case("stremio://")).map(|_| &s[10..])?;
     if let Some(path) = rest.strip_prefix('/') {
-        let seg: Vec<String> = path.split(['?', '#']).next()?.split('/').map(|p| percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned()).collect();
+        let seg = path.split(['?', '#']).next()?.split('/')
+            .map(|p| percent_encoding::percent_decode_str(p).decode_utf8().map(|s| s.into_owned()))
+            .collect::<Result<Vec<_>, _>>().ok()?;
         return match seg.as_slice() {
             [d, kind, id, video @ ..] if d == "detail" && video.len() <= 1 && [kind, id].into_iter().chain(video).all(|p| valid_id(p) && sanitize_text(p, MAX_TEXT) == *p) => {
                 Some(DeepLink::Detail { kind: kind.clone(), id: id.clone(), video: video.first().cloned() })
