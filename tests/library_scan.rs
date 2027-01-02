@@ -26,6 +26,19 @@ fn scans_opus_and_aac_recordings() {
 }
 
 #[test]
+fn mpeg_videos_are_listed_and_keep_their_download_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["movie.M2TS", "clip.mpg", "show.MPEG", "part.vob", "incomplete.mpg.part"] {
+        std::fs::write(dir.path().join(name), []).unwrap();
+    }
+    let items = scan(dir.path()).unwrap().items;
+    assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["clip", "movie", "part", "show"]);
+    let files = [("sample.mkv".into(), 5), ("movie.M2TS".into(), 50)];
+    assert_eq!(stremflix_rs::torrent::media_files(&files), [(1, "movie.M2TS".into(), 50), (0, "sample.mkv".into(), 5)]);
+    assert_eq!(stremflix_rs::download::file_name("Movie", Some("movie.M2TS")), "Movie.m2ts");
+}
+
+#[test]
 fn media_files_go_by_extension_in_any_case() {
     use stremflix_rs::library::is_media;
     assert!(is_media(Path::new("/x/Film.MKV")) && is_media(Path::new("song.flac")));

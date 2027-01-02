@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn an_unlisted_movie_outranks_samples_and_archives() {
-        let files = [("Movie.m2ts", 8000), ("sample.mkv", 50), ("theme.mp3", 10), ("extras.ZIP", 9000)];
+        let files = [("Movie.unlisted", 8000), ("sample.mkv", 50), ("theme.mp3", 10), ("extras.ZIP", 9000)];
         let best = files.iter().max_by_key(|(name, len)| playback_priority(name.as_ref(), *len));
         assert_eq!(best, Some(&files[0]));
     }
