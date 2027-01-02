@@ -9,15 +9,19 @@ pub(crate) enum Action {
 }
 
 impl App {
-    pub(crate) fn remaining(&self, key: &str) -> Option<(usize, usize)> {
+    fn unwatched_episodes(&self, key: &str) -> Option<(impl Iterator<Item = &String>, usize)> {
         let episodes = self.series_keys.get(key).filter(|v| !v.is_empty())?;
-        Some((episodes.iter().filter(|k| !self.watched_keys.contains(*k)).count(), episodes.len()))
+        Some((episodes.iter().filter(|k| !self.watched_keys.contains(*k)), episodes.len()))
+    }
+
+    pub(crate) fn remaining(&self, key: &str) -> Option<(usize, usize)> {
+        self.unwatched_episodes(key).map(|(left, total)| (left.count(), total))
     }
 
     pub(crate) fn unwatched(&self, m: &MetaPreview) -> bool {
         let key = key::item(&m.kind, &m.id);
         // A series-level import can stand for just one episode.
-        self.remaining(&key).map_or_else(|| m.kind == "series" || !self.watched_keys.contains(&key), |(left, _)| left > 0)
+        self.unwatched_episodes(&key).map_or_else(|| m.kind == "series" || !self.watched_keys.contains(&key), |(mut left, _)| left.next().is_some())
     }
 
     /// Right-click menu of a title's card, and with the setting on a button for it.
