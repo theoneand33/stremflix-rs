@@ -26,6 +26,19 @@ fn saving_an_unchanged_setting_skips_the_write() {
 }
 
 #[test]
+fn settings_prefix_is_literal_and_returns_only_suffixes() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    for key in ["a", "é_%:", "é_%:東京", "é_%:a:b", "é_%;", "éxyz:", "É_%:other"] {
+        db.set_setting(key, key).unwrap();
+    }
+    let mut matches = db.settings_under("é_%:").unwrap();
+    matches.sort();
+    assert_eq!(matches, [("".into(), "é_%:".into()), ("a:b".into(), "é_%:a:b".into()), ("東京".into(), "é_%:東京".into())]);
+    assert!(db.settings_under("missing:").unwrap().is_empty());
+    assert_eq!(db.settings_under("").unwrap().len(), 7);
+}
+
+#[test]
 fn repeated_setting_operations_keep_keys_independent() {
     let db = Db::open(":memory:".as_ref()).unwrap();
     db.set_setting("first", "one").unwrap();
