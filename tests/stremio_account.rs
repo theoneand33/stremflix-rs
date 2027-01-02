@@ -529,6 +529,32 @@ fn local_saves_do_not_replace_unreadable_account_items() {
 }
 
 #[test]
+fn unreadable_watched_bits_do_not_confirm_a_movie_unwatch() {
+    use stremflix_rs::{key, stremio_import::encode_bitfield};
+    let (account, server) = serve(json!([]));
+    let device = Device::new(&account);
+    let key = key::item("movie", "tt1");
+    device.db.set_watched(&key, true).unwrap();
+    let videos: Vec<Video> = serde_json::from_value(json!([{"id":"tt1"}])).unwrap();
+    let empty = encode_bitfield(&videos, |_| false).unwrap();
+    let sync = |field: &str| {
+        server.lock().unwrap().library = vec![json!({
+            "_id":"tt1", "type":"movie", "name":"Film", "_mtime":"2999-01-01T00:00:00Z", "state":{"watched":field}
+        })];
+        assert_eq!(device.sync(), (false, 0));
+    };
+    for field in ["bad", "tt1:1:bad!", &empty.replace(":1:", ":0:"), empty.strip_prefix("tt1").unwrap()] {
+        sync(field);
+        assert!(device.watched(&key));
+    }
+    // Even when the local mark is newer, unreadable bits do not establish a difference to upload.
+    let remote = json!([{"_id":"tt1","type":"movie","_mtime":"2020-01-01T00:00:00Z","state":{"watched":"bad"}}]);
+    assert!(library_changes(&Upload::read(&device.db).unwrap(), &remote).is_empty());
+    sync(&empty);
+    assert!(!device.watched(&key));
+}
+
+#[test]
 fn malformed_watch_counts_cannot_clear_a_local_movie_mark() {
     let (account, server) = serve(json!([]));
     let device = Device::new(&account);

@@ -279,6 +279,9 @@ struct ItemState {
 fn decode_bitfield(field: &str) -> Option<(&str, usize, Vec<u8>)> {
     let mut parts = field.rsplitn(3, ':');
     let (b64, len, anchor) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?);
+    if len == 0 || anchor.is_empty() {
+        return None;
+    }
     let z = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
     let mut bits = Vec::new();
     // Cap: the bitfield is one bit per episode, so even huge shows stay tiny.
@@ -293,11 +296,16 @@ fn bit(bits: &[u8], i: usize) -> bool {
 
 /// Number of watched episodes in a stremio-core bitfield string.
 pub fn watched_episodes(field: &str) -> u32 {
-    let Some((_, len, bits)) = decode_bitfield(field) else { return 0 };
+    decoded_episode_count(field).unwrap_or(0)
+}
+
+/// Sync needs to distinguish unreadable history from a valid field with no watched bits.
+pub(crate) fn decoded_episode_count(field: &str) -> Option<u32> {
+    let (_, len, bits) = decode_bitfield(field)?;
     let full = len / 8;
     let count: u32 = bits[..full].iter().map(|byte| byte.count_ones()).sum();
     // Only the low bits of the final partial byte belong to the declared length.
-    count + (full * 8..len).filter(|&i| bit(&bits, i)).count() as u32
+    Some(count + (full * 8..len).filter(|&i| bit(&bits, i)).count() as u32)
 }
 
 /// Marks the episodes of series `kind`/`id` that were imported as watched from Stremio, now that its `videos` are known.
@@ -349,9 +357,6 @@ pub fn watched_videos(field: &str, videos: &[Video]) -> Vec<String> {
 /// Sync must distinguish an explicit empty selection from a field it cannot map.
 pub(crate) fn decode_ordered(field: &str, ids: &[&Video]) -> Option<Vec<String>> {
     let (anchor, len, bits) = decode_bitfield(field)?;
-    if len == 0 {
-        return None;
-    }
     let at = ids.iter().position(|v| v.id == anchor)?;
     // Bit `i + offset` of the stored field is video `i` now (episodes may have been added since).
     let offset = len as isize - at as isize - 1;
