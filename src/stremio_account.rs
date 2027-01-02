@@ -41,6 +41,16 @@ fn last_watched(it: &Value) -> Option<i64> {
     it["state"]["lastWatched"].as_str().and_then(unix_ms)
 }
 
+/// Import dates a resume point without lastWatched by the item's modification time.
+/// An unplayed library item has no position to protect.
+fn progress_time(it: &Value) -> Option<i64> {
+    if it["state"]["lastWatched"].is_null() && it["state"]["timeOffset"].as_f64().unwrap_or(0.0) > 0.0 {
+        it["_mtime"].as_str().and_then(unix_ms)
+    } else {
+        last_watched(it)
+    }
+}
+
 /// Match the importer's title-level resume point when no video ID was supplied.
 fn progress_video(it: &Value) -> Option<&str> {
     let video = &it["state"]["video_id"];
@@ -252,7 +262,12 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
         let Some((title, at)) = up.title_of(k, |t| items.contains_key(t)).zip(*at) else { continue };
         let it = items.get_mut(&title).expect("title_of only returns known items");
         let video = it["type"].as_str().and_then(|kind| key::id_of(k, kind));
-        if video.is_some() && progress_video(it) == video && it["state"]["timeOffset"].as_f64().unwrap_or(0.0) > 0.0 && last_watched(it).is_none_or(|l| at > l) {
+        let played = progress_time(it);
+        if video.is_some() && progress_video(it) == video && it["state"]["timeOffset"].as_f64().unwrap_or(0.0) > 0.0 && played.is_none_or(|l| at > l) {
+            // Keep the resume point's original date when clearing the offset changes _mtime.
+            if it["state"]["lastWatched"].is_null() && let Some(time) = played {
+                it["state"]["lastWatched"] = iso(time).into();
+            }
             it["state"]["timeOffset"] = 0.into();
             change(title, at);
         }
@@ -268,7 +283,7 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
         }) else { continue };
         let Some(it) = item_or_new(&mut items, up, &title) else { continue };
         let Some(video) = it["type"].as_str().and_then(|kind| key::id_of(&p.key, kind)) else { continue };
-        if last_watched(it).is_some_and(|l| l >= *at) {
+        if progress_time(it).is_some_and(|l| l >= *at) {
             continue;
         }
         let s = &mut it["state"];

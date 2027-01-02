@@ -381,6 +381,25 @@ fn resume_points_and_watched_movies_follow_the_newer_change() {
 }
 
 #[test]
+fn undated_resume_points_use_the_import_time_for_conflicts() {
+    let key = stremflix_rs::key::item("movie", "tt1");
+    let date = "2025-01-01T00:00:00.000Z";
+    let mut remote = json!([{"_id":"tt1","type":"movie","name":"Film","_mtime":date,"state":{"timeOffset":12000}}]);
+    let play = |at| Upload { progress: vec![(progress(&key, "", 5.0), at)], ..Default::default() };
+    let remove = |at| Upload { unprogress: [(key.clone(), Some(at))].into(), ..Default::default() };
+    for at in [ms(date) - 1, ms(date)] {
+        assert!(library_changes(&play(at), &remote).is_empty());
+        assert!(library_changes(&remove(at), &remote).is_empty());
+    }
+    assert_eq!(library_changes(&play(ms(date) + 1), &remote)[0]["state"]["timeOffset"], 5000);
+    let cleared = library_changes(&remove(ms(date) + 1), &remote);
+    assert_eq!(cleared[0]["state"]["timeOffset"], 0);
+    assert_eq!(cleared[0]["state"]["lastWatched"], date);
+    remote[0]["state"]["timeOffset"] = 0.into();
+    assert_eq!(library_changes(&play(ms(date) - 1), &remote).len(), 1);
+}
+
+#[test]
 fn resume_removal_syncs_without_a_video_id() {
     let (account, server) = serve(json!([]));
     let (a, b) = (Device::new(&account), Device::new(&account));
