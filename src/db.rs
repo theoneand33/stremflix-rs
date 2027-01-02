@@ -1032,8 +1032,10 @@ impl Db {
     pub fn import_progress(&self, p: &Progress, at: &str) -> Result<()> {
         // Removed or finished here at or after `at`: stays gone.
         // shortcut: compares this machine's clock with the account's `_mtime`, so clock skew can revive or hide a copy; upgrade if the API ever gives a server time.
-        let gone: Option<f64> = self.conn.query_row("SELECT CAST(value AS REAL) FROM settings WHERE key = 'unprogress:' || ?1", [&p.key], |r| r.get(0)).optional()?;
-        let when: f64 = self.conn.query_row("SELECT coalesce(unixepoch(?1, 'subsec'), 0)", [at], |r| r.get(0))?;
+        let mut times = self.conn.prepare_cached(
+            "SELECT coalesce(unixepoch(?1, 'subsec'), 0), (SELECT CAST(value AS REAL) FROM settings WHERE key = ?2)",
+        )?;
+        let (when, gone): (f64, Option<f64>) = times.query_row(params![at, Mark::Unprogress.key(&p.key)], |r| Ok((r.get(0)?, r.get(1)?)))?;
         if gone.is_some_and(|g| when <= g) {
             return Ok(());
         }
@@ -1041,7 +1043,7 @@ impl Db {
     }
 
     fn merge_progress(&self, p: &Progress, when: f64) -> Result<()> {
-        self.conn.execute(
+        let mut merge = self.conn.prepare_cached(
             "INSERT INTO progress (key, title, source, position, duration, poster, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              -- Without a stream it comes from the account, which knows neither the stream nor the episode's title: keep ours.
@@ -1049,8 +1051,8 @@ impl Db {
                  source = CASE excluded.source WHEN '' THEN source ELSE excluded.source END, position = excluded.position,
                  duration = excluded.duration, poster = coalesce(excluded.poster, poster), updated_at = excluded.updated_at
              WHERE excluded.updated_at > progress.updated_at",
-            params![p.key, p.title, p.source, p.position, p.duration, p.poster, when],
         )?;
+        merge.execute(params![p.key, p.title, p.source, p.position, p.duration, p.poster, when])?;
         Ok(())
     }
 
