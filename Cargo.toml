@@ -64,7 +64,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 # The system's double-click time; already in the tree through eframe.
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 # macOS delivers stremio:// links as Apple events: the app runs winit's loop itself to hook them.
 [target.'cfg(target_os = "macos")'.dependencies]
