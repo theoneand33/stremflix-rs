@@ -264,8 +264,8 @@ impl App {
             ordered.swap(p, p + 1);
             let kind = self.addon_order_kind.clone();
             let saved = if kind.is_empty() {
-                self.addons.sort_by_key(|(u, _)| ordered.iter().position(|o| o == u));
-                self.db.reorder_addons(&ordered)
+                // The global view follows self.addons directly. Publish the swap only after it commits.
+                self.db.reorder_addons(&ordered).map(|()| self.addons.swap(p, p + 1))
             } else {
                 let r = settings::ADDON_ORDER.set_at(&self.db, &kind, &ordered);
                 if r.is_ok() {
@@ -273,10 +273,10 @@ impl App {
                 }
                 r
             };
-            if let Err(e) = saved {
-                report(&mut self.error, format!("saving addon order: {e:#}"));
+            match saved {
+                Ok(()) => self.build_rows(&ctx),
+                Err(e) => report(&mut self.error, format!("saving addon order: {e:#}")),
             }
-            self.build_rows(&ctx);
         }
         if let Some(u) = remove {
             self.remove_addon(&ctx, &u);
