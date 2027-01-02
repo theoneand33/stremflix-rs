@@ -1058,10 +1058,13 @@ impl Db {
 
     /// `at` is when it was last watched (ISO 8601), used for ordering.
     pub fn save_watched(&self, w: &Watched, at: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO watched (key, title, poster, episodes, watched_at) VALUES (?1, ?2, ?3, ?4, coalesce(unixepoch(?5), 0))",
-            params![w.key, w.title, w.poster, w.episodes, at],
+        let mut save = self.conn.prepare_cached(
+            "INSERT INTO watched (key, title, poster, episodes, watched_at) VALUES (?1, ?2, ?3, ?4, coalesce(unixepoch(?5), 0))
+             ON CONFLICT(key) DO UPDATE SET title = excluded.title, poster = excluded.poster,
+                 episodes = excluded.episodes, watched_at = excluded.watched_at
+             WHERE (title, poster, episodes, watched_at) IS NOT (excluded.title, excluded.poster, excluded.episodes, excluded.watched_at)",
         )?;
+        save.execute(params![w.key, w.title, w.poster, w.episodes, at])?;
         Ok(())
     }
 
