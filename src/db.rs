@@ -551,9 +551,12 @@ impl Db {
     /// Saved titles, newest first; rows with a malformed key or type are skipped.
     pub fn saved_titles(&self) -> Result<Vec<SavedTitle>> {
         // rowid, not key, breaks same-second ties so the order matches insertion order.
+        // In SQLite's binary ordering, ';' immediately follows ':'. This range matches the
+        // exact episode prefix while letting SQLite use the progress key index.
         let mut st = self.conn.prepare(
             "SELECT key, title, kind, poster, year, rating,
-                 max(coalesce((SELECT CAST(max(updated_at) AS INTEGER) FROM progress WHERE key = s.key OR substr(key, 1, length(s.key) + 1) = s.key || ':'), 0),
+                 max(coalesce((SELECT CAST(max(updated_at) AS INTEGER) FROM progress
+                               WHERE key = s.key OR (key >= s.key || ':' AND key < s.key || ';')), 0),
                      coalesce((SELECT max(watched_at) FROM watched WHERE key = s.key), 0))
              FROM saved_titles s ORDER BY saved_at DESC, rowid DESC",
         )?;
