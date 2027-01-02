@@ -59,8 +59,8 @@ impl FilePick {
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<Picked> {
         let mut out = None;
         // Scrolls: a season pack's file list would run past the window and take the buttons with it.
-        egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 200.0).max(80.0)).show(ui, |ui| {
-            for (i, name, len) in &self.files {
+        egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 200.0).max(80.0)).show_rows(ui, CHECK_ROW, self.files.len(), |ui, rows| {
+            for (i, name, len) in &self.files[rows] {
                 let mut on = self.picked.contains(i);
                 // What tells files apart comes first, since a long name is cut off: not the folder they share.
                 let file = name.rsplit(['/', '\\']).next().unwrap_or(name);

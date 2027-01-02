@@ -6,6 +6,7 @@ use stremflix_rs::db::Db;
 #[test]
 fn cinemeta_installs_offline_and_is_not_an_account_change() {
     let db = Db::open(":memory:".as_ref()).unwrap();
+    assert!(!std::path::Path::new(":memory:").exists(), "SQLite's name for a database without a file");
     install(&db, ADDONS).unwrap();
     let addons = db.addons().unwrap();
     assert_eq!(addons.len(), 1);

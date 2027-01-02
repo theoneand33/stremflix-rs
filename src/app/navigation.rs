@@ -152,6 +152,8 @@ impl App {
                 r.subs.extend(subs.await);
             }
             if let Some(l) = lookup {
+                // The torrent stream is the app's own, on this computer. Anything else is the addon's link.
+                let client = if torrent { client.for_own_urls() } else { client };
                 r.subs = hashed_subs(client, l, &url, r.subs).await;
             }
             Ok(Msg::Play(r, url, id))

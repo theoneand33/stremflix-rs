@@ -18,6 +18,10 @@ pub(crate) struct Store {
 
 const PAGE_SIZE: usize = 48;
 
+/// Directories loaded per addon, and in all: every reply stays in memory while the Store is open.
+const PROVIDER_CATALOGS: usize = 10;
+const MAX_CATALOGS: usize = 40;
+
 const CATEGORIES: &[(&str, &str)] = &[
     ("", mark("All")), ("catalog", mark("Catalogs")), ("stream", mark("Streams")), ("subtitles", mark("Subtitles")),
     ("meta", mark("Metadata")), ("addon_catalog", mark("Directories")),
@@ -36,8 +40,8 @@ impl Store {
     fn sync(&mut self, addons: &[(String, Manifest)], refresh: bool) {
         let mut seen = HashSet::new();
         let sources: Vec<_> = addons.iter().flat_map(|(url, m)| {
-            m.addon_catalogs.iter().map(move |c| (url.clone(), c.kind.clone(), c.id.clone()))
-        }).filter(|s| seen.insert(s.clone())).collect();
+            m.addon_catalogs.iter().take(PROVIDER_CATALOGS).map(move |c| (url.clone(), c.kind.clone(), c.id.clone()))
+        }).filter(|s| seen.insert(s.clone())).take(MAX_CATALOGS).collect();
         if refresh || sources != self.sources {
             self.generation += 1;
             self.started = 0;

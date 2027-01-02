@@ -13,7 +13,7 @@ impl App {
         let old = self.posters.remove(&key);
         let (tex, bytes, arrived) = old.map_or((None, 0, None), |p| (p.tex, p.bytes, p.arrived));
         self.posters.insert(key.clone(), Poster { tex, failed: false, bytes, loading: true, asked: ppp, used: Cell::new(self.poster_frame), arrived });
-        let (client, slots, disk) = (self.client.clone(), self.poster_slots.clone(), self.images.clone());
+        let (client, slots, downloads, disk) = (self.client.clone(), self.poster_slots.clone(), self.poster_downloads.clone(), self.images.clone());
         let px = |side: f32| (side * GROW * ppp).ceil() as u32;
         let target = key.starts_with(CARD_KEY).then(|| [px(MAX_CARD_WIDTH), px(MAX_CARD_WIDTH * CARD.y / CARD.x)]);
         self.spawn(ctx, async move {
@@ -27,6 +27,8 @@ impl App {
                 if let Some(image) = stored {
                     return Ok(image);
                 }
+                // Held until the image is decoded: that bounds the files waiting in memory too.
+                let _download = downloads.acquire().await?;
                 let body = client.poster(&url).await?;
                 let _slot = slots.acquire().await?;
                 tokio::task::spawn_blocking(move || {

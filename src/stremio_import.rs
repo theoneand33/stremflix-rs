@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use walkdir::WalkDir;
 
-use crate::addon::{Manifest, Stream, Video, addon_base, parse_manifest, safe_http_url, sanitize_text, valid_id};
+use crate::addon::{Manifest, Stream, Video, addon_base, local_addon_host, parse_manifest, safe_http_url, sanitize_text, valid_id};
 use crate::db::{Db, Mark, Progress, SavedTitle, Watched};
 
 #[derive(Debug, Default)]
@@ -367,7 +367,9 @@ pub fn parse(kv: &HashMap<String, String>) -> Result<Import> {
     let mut imp = Import::default();
     for a in profile["addons"].as_array().into_iter().flatten() {
         let (Some(url), Ok(m)) = (a["transportUrl"].as_str(), parse_manifest(a["manifest"].to_string().as_bytes())) else { continue };
-        if addon_base(url).is_ok() {
+        // An address on this computer names whatever listens there now, which may not be the addon, or not this user's.
+        // Stremio lists its own local server this way. Such an addon can be added by hand.
+        if addon_base(url).is_ok_and(|u| !local_addon_host(&u)) {
             imp.addons.push((url.to_string(), m));
         }
     }

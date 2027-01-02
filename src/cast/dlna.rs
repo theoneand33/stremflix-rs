@@ -11,8 +11,9 @@ use url::Url;
 
 /// Seeking by byte range, no transcoding, streaming transfer.
 pub const FEATURES: &str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
-/// Descriptions and SOAP replies are a few KB.
-const MAX_BODY: usize = 1024 * 1024;
+/// Descriptions and SOAP replies are a few KB. Parsing takes memory and time that grow with the square of the size.
+const MAX_BODY: usize = 64 * 1024;
+const MAX_NODES: u32 = 10_000;
 /// How long a device may take to start playing before the item counts as unplayable.
 const START: Duration = Duration::from_secs(30);
 /// Seconds before the end from which a stop counts as having finished: durations and positions are rough.
@@ -56,9 +57,13 @@ fn child<'a>(n: roxmltree::Node<'a, 'a>, name: &str) -> Option<&'a str> {
     n.children().find(|c| c.tag_name().name() == name)?.text().map(str::trim)
 }
 
+fn parse_xml(xml: &str) -> Option<roxmltree::Document<'_>> {
+    roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() }).ok()
+}
+
 /// Id, name and services in a renderer's description, read from `location`; `None` if it is not a renderer.
 pub fn parse_description(xml: &str, location: &Url) -> Option<(String, String, Services)> {
-    let doc = roxmltree::Document::parse(xml).ok()?;
+    let doc = parse_xml(xml)?;
     let base = doc.descendants().find(|n| n.tag_name().name() == "URLBase").and_then(|n| Url::parse(n.text()?.trim()).ok()).unwrap_or_else(|| location.clone());
     let service = |name: &str| {
         doc.descendants().filter(|n| n.tag_name().name() == "service").find_map(|n| {
@@ -112,7 +117,7 @@ fn metadata(m: &Media) -> String {
 
 /// The text of element `name` in a SOAP reply.
 fn field(xml: &str, name: &str) -> Option<String> {
-    let doc = roxmltree::Document::parse(xml).ok()?;
+    let doc = parse_xml(xml)?;
     doc.descendants().find(|n| n.tag_name().name() == name)?.text().map(String::from)
 }
 

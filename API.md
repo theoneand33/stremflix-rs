@@ -4,7 +4,7 @@ Stremflix-rs serves a small HTTP API so other apps on this machine can show Cont
 
 - Address: `http://127.0.0.1:11471/api/`. Set `STREMFLIX_RS_API` to another `host:port` (`127.0.0.1:0` picks a free port) or to `off`. The log names the bound address (`local API on http://…`).
 - No authentication. Any program that can reach the address can read the watch history and start playback. A web page in a browser can also start playback, because it can send a POST without reading the reply. Binding a non-loopback address exposes the API to the network.
-- The `Host` header, when sent, must be an IP address or `localhost`. Other names get 400, so a web page can't read replies through DNS rebinding.
+- The `Host` header, when sent, must be an IP address or `localhost`. Other names get 400, so a web page can't read replies through DNS rebinding. Request line and headers together are limited to 16 KiB and must arrive within 5 seconds; longer or unfinished ones get 400 too. At most 32 connections are answered at once.
 - Requests go to the running window and use its active profile: the same addons, Continue Watching, and child-safe limits as the window.
 - Responses are JSON with `Content-Type: application/json`. Errors return `{"error": "<message>"}` with status 400 (bad or missing parameter), 404 (unknown path or title), 405 (wrong method), or 503 (the app did not answer within 20 s).
 - Thumbnails are the addon's image URLs (`poster`, `background`). Fetch them directly. They can be `null`. Local files and raw torrents have no poster.

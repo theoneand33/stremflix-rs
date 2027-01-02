@@ -112,7 +112,7 @@ fn reserve(dir: &Path, name: &str) -> Result<PathBuf> {
 
 /// None when the next available copy would exceed the filename budget.
 fn reserve_fitting(dir: &Path, name: &str) -> Result<Option<PathBuf>> {
-    std::fs::create_dir_all(dir)?;
+    crate::private::create_dir(dir)?;
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "mkv"));
     for n in 1..1000 {
         let candidate = if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") };
@@ -134,6 +134,15 @@ fn reserve_fitting(dir: &Path, name: &str) -> Result<Option<PathBuf>> {
 
 /// At most this many downloads transfer at once; the rest wait queued.
 const MAX_ACTIVE: usize = 2;
+/// Disk space that downloads leave free.
+const RESERVE: u64 = 512 * 1024 * 1024;
+/// Bytes written between two looks at the free space.
+const SPACE_CHECK: u64 = 64 * 1024 * 1024;
+/// Largest automatic download; the biggest single episodes are a few tens of GB.
+const MAX_AUTO: u64 = 50 * 1024 * 1024 * 1024;
+/// A server must send this much in every [`SLOW_WINDOW`] (10 KB/s), or it would hold one of the few slots for days.
+const SLOW_BYTES: u64 = 3 * 1024 * 1024;
+const SLOW_WINDOW: Duration = Duration::from_secs(300);
 /// An automatic download that failed this often waits for the user.
 const MAX_FAILURES: u32 = 3;
 
@@ -230,6 +239,7 @@ pub struct Transfer {
     source: String,
     headers: Vec<(String, String)>,
     prev: (String, u64),
+    limits: Limits,
     cancel: tokio::sync::oneshot::Receiver<()>,
 }
 
@@ -504,7 +514,7 @@ impl Queue {
             let (cancel, cancelled) = tokio::sync::oneshot::channel();
             let j = &mut self.jobs[i];
             (j.run, j.cancel, j.err, j.last, j.running) = (self.runs, Some(cancel), None, (Instant::now(), j.got), true);
-            step.start.push(Transfer { path: j.d.path.clone(), run: j.run, source: j.source.clone(), headers: j.headers.clone(), prev: (j.validator.clone(), j.total), cancel: cancelled });
+            step.start.push(Transfer { path: j.d.path.clone(), run: j.run, source: j.source.clone(), headers: j.headers.clone(), prev: (j.validator.clone(), j.total), limits: if j.is_auto() { Limits::AUTO } else { Limits::ASKED }, cancel: cancelled });
         }
         step
     }
@@ -513,7 +523,7 @@ impl Queue {
 /// Run a transfer to its end, reporting through `report`. `engine` is awaited only for a magnet, whose torrent is
 /// pinned meanwhile so playing or stopping another title doesn't pause it mid-download.
 pub async fn run(t: Transfer, engine: impl Future<Output = Result<std::sync::Arc<TorrentEngine>>>, report: impl Fn(Event)) {
-    let Transfer { path, run, source, headers, prev, mut cancel } = t;
+    let Transfer { path, run, source, headers, prev, limits, mut cancel } = t;
     let res = async {
         let (url, headers, pin) = if is_torrent(&source) {
             let engine = engine.await?;
@@ -524,7 +534,7 @@ pub async fn run(t: Transfer, engine: impl Future<Output = Result<std::sync::Arc
         };
         let progress = |got, total, validator: &str| report(Event::Progress { path: path.clone(), run, got, total, validator: validator.to_string() });
         // Pausing or dropping the job sends or drops the sender; fetch flushes its file before returning.
-        let res = fetch(&url, &headers, &path, (&prev.0, prev.1), &mut cancel, progress).await;
+        let res = fetch_within(limits, &url, &headers, &path, (&prev.0, prev.1), &mut cancel, progress).await;
         // shortcut: a paused torrent is unpinned but keeps its cache copy until the next playback releases it; resume re-adds it.
         if let Some((engine, url)) = pin {
             engine.unpin(&url).await;
@@ -557,12 +567,46 @@ pub fn resume_start(have: u64, status: u16, content_range: Option<&str>, total: 
     }
 }
 
+/// What a transfer may write.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Largest file.
+    max: u64,
+    /// Disk space to leave free.
+    reserve: u64,
+    /// Nobody chose this file.
+    auto: bool,
+}
+
+impl Limits {
+    const ASKED: Self = Self { max: u64::MAX, reserve: RESERVE, auto: false };
+    const AUTO: Self = Self { max: MAX_AUTO, reserve: RESERVE, auto: true };
+    /// For the app itself.
+    const NONE: Self = Self { max: u64::MAX, reserve: 0, auto: false };
+
+    /// Fails like a full disk when writing `bytes` more would leave less than the reserve. Unknown free space is no reason to fail.
+    fn check_space(self, file: &Path, bytes: u64) -> Result<()> {
+        let Some(Ok(free)) = file.parent().map(fs2::available_space) else { return Ok(()) };
+        // A full disk stops all automatic downloads, which one file that is too large for this disk must not.
+        ensure!(!self.auto || free < self.reserve || free - self.reserve >= bytes, "the file is larger than the free disk space");
+        if free < bytes.saturating_add(self.reserve) {
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull)).context("not enough free disk space");
+        }
+        Ok(())
+    }
+}
+
+/// [`fetch_within`] no limits.
+pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (&str, u64), cancel: &mut tokio::sync::oneshot::Receiver<()>, progress: impl FnMut(u64, u64, &str)) -> Result<()> {
+    fetch_within(Limits::NONE, url, headers, dest, prev, cancel, progress).await
+}
+
 /// Download `url` (with the addon's request `headers`) into `part(dest)`, then move it to `dest`.
 /// Continues a `.part` left by a pause only if the file is unchanged: `prev` is the validator (ETag or
 /// Last-Modified, sent as `If-Range`) and total size stored when it started; without them it restarts.
 /// `progress(got, total, validator)` runs about 4 times a second. When `cancel` fires (or its sender
 /// drops) the written bytes are flushed first, so the `.part` length is the resume offset.
-pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (&str, u64), cancel: &mut tokio::sync::oneshot::Receiver<()>, mut progress: impl FnMut(u64, u64, &str)) -> Result<()> {
+async fn fetch_within(limits: Limits, url: &str, headers: &[(String, String)], dest: &Path, prev: (&str, u64), cancel: &mut tokio::sync::oneshot::Receiver<()>, mut progress: impl FnMut(u64, u64, &str)) -> Result<()> {
     // No total timeout: a movie can take hours. A stalled connection still fails.
     let client = crate::addon::with_proxy(reqwest::Client::builder().user_agent(crate::addon::user_agent()).connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(120)))?.build()?;
     let tmp = part(dest);
@@ -581,13 +625,13 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
                 req = req.header(reqwest::header::IF_RANGE, prev.0);
             }
         }
-        let resp = tokio::select! { r = req.send() => r.context("download")?, _ = &mut *cancel => anyhow::bail!("stopped") };
+        let resp = tokio::select! { r = req.send() => r.map_err(reqwest::Error::without_url).context("download")?, _ = &mut *cancel => anyhow::bail!("stopped") };
         // 416: the `.part` is not a prefix of the file (or is all of it); start over.
         if have > 0 && resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             have = 0;
             continue;
         }
-        let resp = resp.error_for_status()?;
+        let resp = resp.error_for_status().map_err(reqwest::Error::without_url)?;
         // reqwest can return a redirect without a usable Location. Its body is not the file.
         ensure!(resp.status().is_success(), "unexpected download response: {}", resp.status());
         let cr = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
@@ -619,7 +663,9 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
     // A live or endless stream has no length; refusing it keeps a download from filling the disk.
     let Some(body) = resp.content_length() else { anyhow::bail!("the server gave no file size (likely a live stream), so it can't be downloaded") };
     ensure!(body > 0 || start > 0, "the server sent an empty file");
-    let len = start + body;
+    let len = start.saturating_add(body);
+    ensure!(len <= limits.max, "the file is too large for an automatic download");
+    limits.check_space(&tmp, body)?;
     let h = |n| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     // A matching If-Range response may omit the validator. Keep it for the next interruption.
     let fallback = if start > 0 || prev.0 == IMMUTABLE { prev.0 } else { "" };
@@ -627,10 +673,12 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
     let mut f = tokio::fs::OpenOptions::new().write(true).create(true).append(start > 0).truncate(start == 0).open(&tmp).await?;
     let mut got = start;
     let mut last = Instant::now();
+    // A torrent waits for its peers, not for a server.
+    let (mut window, mut space_at) = ((Instant::now(), got), got);
     progress(got, len, &validator);
     loop {
         let chunk = tokio::select! {
-            c = resp.chunk() => c?,
+            c = resp.chunk() => c.map_err(reqwest::Error::without_url)?,
             _ = &mut *cancel => {
                 // Await the last buffered write so the `.part` length is exactly what was received.
                 f.flush().await?;
@@ -641,6 +689,18 @@ pub async fn fetch(url: &str, headers: &[(String, String)], dest: &Path, prev: (
         let Some(chunk) = chunk else { break };
         f.write_all(&chunk).await?;
         got += chunk.len() as u64;
+        if got - space_at >= SPACE_CHECK {
+            space_at = got;
+            limits.check_space(&tmp, 0)?;
+        }
+        if prev.0 != IMMUTABLE && window.0.elapsed() >= SLOW_WINDOW {
+            if got - window.1 < SLOW_BYTES {
+                f.flush().await?;
+                f.sync_all().await?;
+                anyhow::bail!("the server sends too slowly");
+            }
+            window = (Instant::now(), got);
+        }
         if last.elapsed() >= Duration::from_millis(250) {
             last = Instant::now();
             progress(got, len, &validator);
@@ -672,6 +732,16 @@ fn finish(part: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_full_disk_counts_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.part");
+        let full = |l: Limits, bytes| l.check_space(&file, bytes).map_err(|e| Failure::from(e).disk_full);
+        let huge = Limits { reserve: u64::MAX, ..Limits::AUTO };
+        assert_eq!((full(Limits::NONE, 1), full(Limits::ASKED, u64::MAX)), (Ok(()), Err(true)));
+        assert_eq!((full(Limits { reserve: 0, ..Limits::AUTO }, u64::MAX), full(huge, 0)), (Err(false), Err(true)), "one file that doesn't fit, and no room at all");
+    }
 
     #[tokio::test]
     async fn long_video_stems_keep_each_copy_that_fits() {

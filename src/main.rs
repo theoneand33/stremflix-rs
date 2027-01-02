@@ -511,6 +511,8 @@ struct App {
     trim_at: Option<Instant>,
     /// Limits concurrent poster decodes; a screenful arrives at once.
     poster_slots: Arc<tokio::sync::Semaphore>,
+    /// Images being fetched, or fetched and waiting for one of `poster_slots`.
+    poster_downloads: Arc<tokio::sync::Semaphore>,
     folder: String,
     /// Preferred audio / subtitle languages (mpv `alang` / `slang`), as edited; saved to the settings table only when valid.
     langs: [String; 2],
@@ -714,16 +716,17 @@ struct App {
 /// X11 takes the icon as raw pixels: at 512 px that is 1 MB, here and in the X server.
 const WINDOW_ICON: &[u8] = if cfg!(target_os = "linux") { include_bytes!("../assets/icon-128.png") } else { include_bytes!("../assets/icon.png") };
 
-fn data_dir() -> PathBuf {
+/// `None` when nothing names a folder of this user. The shared temporary folder is no substitute: the database holds account
+/// keys and the command of the external player, and anyone could have put one there.
+fn data_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("STREMFLIX_RS_DATA") {
-        return d.into();
+        return Some(d.into());
     }
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| cfg!(windows).then(|| std::env::var_os("APPDATA").map(PathBuf::from)).flatten())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("stremflix-rs")
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("stremflix-rs"))
 }
 
 /// Password field for a child-safe PIN and its button; true when pressed (or Enter) with a PIN typed.
@@ -740,10 +743,13 @@ fn wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
-/// Show `e` in the UI and on stderr (headless runs, CI).
+/// Episodes named in a new-episode notice; more are counted.
+const NEW_EPISODES_SHOWN: usize = 8;
+
+/// Show `e` in the UI and on stderr (headless runs, CI). Links are cut to their host, as in the log: a screenshot is shared as easily.
 fn report(slot: &mut Option<String>, e: impl std::fmt::Display) {
     stremflix_rs::elog!("error: {e:#}");
-    *slot = Some(format!("{e:#}"));
+    *slot = Some(stremflix_rs::diag::redact(&format!("{e:#}")));
 }
 
 /// A deep-linked title only knows its id until its meta arrives: take the name and artwork from `d`.
@@ -1034,6 +1040,7 @@ impl App {
             images,
             trim_at: None,
             poster_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            poster_downloads: Arc::new(tokio::sync::Semaphore::new(16)),
             player: None,
             cast: Casting::default(),
             pill: None,
@@ -1103,6 +1110,12 @@ impl App {
             let Ok(unrated) = self.db.unrated_addons() else { return self.addons.clear() };
             self.addons.retain(|(u, m)| !m.behavior_hints.adult && !unrated.contains(u));
         }
+        self.limit_links();
+    }
+
+    /// After the addons changed: what they may link to depends on where they are.
+    fn limit_links(&self) {
+        self.client.limit_links(self.addons.iter().map(|(u, _)| u.as_str()));
     }
 
     fn handle(&mut self, ctx: &egui::Context, msg: Msg) {
@@ -1179,6 +1192,7 @@ impl App {
                     self.addon_url.clear();
                 }
                 self.addons.insert(slot, (url, m));
+                self.limit_links();
                 self.build_rows(ctx);
                 self.fetch_recent_posters(ctx);
             }
@@ -1341,7 +1355,10 @@ impl App {
                 let mut videos = std::mem::take(&mut m.videos);
                 // A Continue Watching entry only knows the episode title.
                 let meta = MetaPreview { name: m.name.clone(), poster: meta.poster.or(m.poster.clone()), ..meta };
-                self.backfill_saved_facts(&m);
+                // Some addons answer with another id. Its facts are not about the title that was asked for.
+                if (&m.kind, &m.id) == (&meta.kind, &meta.id) {
+                    self.backfill_saved_facts(&m);
+                }
                 self.remember_title_before(&meta);
                 self.set_details(m);
                 sort_episodes(&mut videos);
@@ -1427,7 +1444,12 @@ impl App {
                                 .map(|v| format!("S{}E{}", v.season.unwrap_or(0), v.episode.unwrap_or(0)))
                                 .collect();
                             if !labels.is_empty() {
-                                let body = trf!("New: {episodes}", episodes = labels.join(", "));
+                                let more = labels.len().saturating_sub(NEW_EPISODES_SHOWN);
+                                let mut episodes = labels[..labels.len() - more].join(", ");
+                                if more > 0 {
+                                    episodes.push_str(&format!(" +{more}"));
+                                }
+                                let body = trf!("New: {episodes}", episodes);
                                 self.notice = Some(format!("{}: {}", meta.name, body));
                                 os_notify(meta.name.clone(), body);
                             }
@@ -1678,7 +1700,8 @@ impl App {
                 let delays = settings::DELAYS.get_at(&self.db, &key).unwrap_or_default();
                 let choices = PlaybackChoices::load(&self.db, self.switches.remember_series, origin.as_ref());
                 let launch = player::Launch { title: &title, start, subtitles: &subs, langs: [&alang, &slang], subs_off: choices.subs_off(subs_off), smart_subs, headers: &headers, demuxer, hwdec: self.hwdec, speed: choices.speed(self.default_speed), volume: self.volume, sub_style: self.sub_style, sub_font: &self.sub_font, delays, tuning: &self.tuning };
-                match Player::launch(&url, &launch, gl_proc, wake) {
+                let remote = player::RemoteSubs::new(self.client.clone(), self.rt.handle().clone(), self.waker.callback(ctx).into());
+                match Player::launch(&url, &launch, remote, gl_proc, wake) {
                     Ok(player) => {
                         // It goes to the TV once it is open: no sound from here until then.
                         if self.cast.session.is_some()
@@ -1884,7 +1907,8 @@ impl App {
                 let key = key::item(&kind, &id);
                 let title = self.recent.iter().find(|p| p.key == key).map(|p| p.title.clone());
                 // Torrents and files only resume: a path or magnet from the API alone is never opened.
-                if title.is_none() && key::is_local(&kind) {
+                // By the joined key: a type like `file:C` makes one of a file too.
+                if title.is_none() && key::addon_item(&key).is_none() {
                     Err((404, "not in Continue Watching".into()))
                 } else {
                     self.attendance.reset();
@@ -2148,12 +2172,16 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
-    let dir = data_dir();
+    let Some(dir) = data_dir() else {
+        eprintln!("error: no folder for the app's data: set HOME or STREMFLIX_RS_DATA");
+        std::process::exit(2);
+    };
     if instance::forward(&dir, arg.as_deref().unwrap_or("")) {
         return Ok(());
     }
     stremflix_rs::diag::init(&dir);
     let mut app = App::open(dir.clone(), sys_locale::get_locales().collect(), bundled::ADDONS).expect("failed to initialise app data");
+    player::trust::init(&dir);
     let (desktop, events) = channel();
     app.desktop = events;
     let services = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("desktop services");
@@ -3725,6 +3753,8 @@ mod tests {
         let ctx = egui::Context::default();
         let base = test_addon::spawn(test_addon::Config { media_dir: Some(dir.path().into()), torrent: None }).unwrap();
         let url = format!("{base}/media/{}", test_addon::POSTER_FILE);
+        // As with the test addon installed: a remote one can't link to this computer.
+        app.client.limit_links([base.as_str()].into_iter());
         let icon = include_bytes!("../assets/icon-128.png");
         // The header still reports valid dimensions even though the pixel data is incomplete.
         let truncated = &icon[..icon.len() / 2];

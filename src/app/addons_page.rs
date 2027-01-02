@@ -289,6 +289,7 @@ impl App {
             return;
         }
         self.addons.retain(|(x, _)| x != url);
+        self.limit_links();
         self.build_rows(ctx);
     }
 

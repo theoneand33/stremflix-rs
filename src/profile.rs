@@ -37,7 +37,7 @@ pub fn list(root: &Path) -> Vec<String> {
 pub fn prepare(root: &Path, name: &str) -> Result<()> {
     if !name.is_empty() {
         let name = valid_name(name).filter(|n| *n == name).context(NAME_ERROR)?;
-        std::fs::create_dir_all(dir(root, name))?;
+        crate::private::create_dir(&dir(root, name))?;
     }
     Ok(())
 }

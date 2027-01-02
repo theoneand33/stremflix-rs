@@ -56,11 +56,7 @@ impl ImageCache {
         // Renamed into place: a reader, or a crash, never sees half a file.
         let tmp = path.with_extension(format!("{:?}.part", std::thread::current().id()));
         let write = || {
-            let mut dir = std::fs::DirBuilder::new();
-            // Owner-only, like the database: it shows what was browsed.
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-            dir.recursive(true).create(&self.dir)?;
+            crate::private::create_dir(&self.dir)?;
             {
                 let mut file = std::fs::File::create(&tmp)?;
                 writeln!(file, "{url}")?;

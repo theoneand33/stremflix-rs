@@ -17,9 +17,16 @@ pub(crate) struct Casting {
 }
 
 impl Casting {
+    /// The row's text, with the address when another device has the same name.
+    pub(crate) fn label(&self, d: &cast::Device) -> String {
+        let twin = self.devices.iter().any(|x| x.label() == d.label() && x.addr.ip() != d.addr.ip());
+        if twin { format!("{} ({})", d.label(), d.addr.ip()) } else { d.label() }
+    }
+
     /// Later finds go last, so rows don't move under the pointer. A device can answer more than once.
     pub(crate) fn found(&mut self, d: cast::Device) {
-        match self.devices.iter_mut().find(|x| x.id == d.id) {
+        // Devices make up their own ids, so one at another address is another row: a device posing as a TV must not replace it.
+        match self.devices.iter_mut().find(|x| x.id == d.id && x.addr.ip() == d.addr.ip()) {
             Some(x) => *x = d,
             None => self.devices.push(d),
         }
@@ -298,5 +305,10 @@ mod tests {
             c.found(x);
         }
         assert_eq!(c.devices, [d("b", "Kitchen", 2), d("a", "bedroom", 1)]);
+        assert_eq!(c.label(&c.devices[0]), "Kitchen · Chromecast");
+        let fake = cast::Device { addr: ([10, 0, 0, 66], 2).into(), ..d("b", "Kitchen", 2) };
+        c.found(fake.clone());
+        assert_eq!(c.devices[0], d("b", "Kitchen", 2), "a device with the id of another doesn't replace it");
+        assert_eq!((c.label(&c.devices[0]), c.label(&fake)), ("Kitchen · Chromecast (10.0.0.1)".into(), "Kitchen · Chromecast (10.0.0.66)".into()));
     }
 }

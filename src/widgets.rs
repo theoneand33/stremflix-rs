@@ -682,6 +682,9 @@ pub fn slider_node(ui: &egui::Ui, r: &egui::Response, label: &str, value: f64, m
     })
 }
 
+/// Height of a [`check_row`].
+pub const CHECK_ROW: f32 = 36.0;
+
 /// Label on the left, `− value +` on the right; returns -1, 0 or 1.
 pub fn stepper(ui: &mut egui::Ui, label: &str, value: &str) -> i32 {
     end_row(ui, label, 36.0, |ui, _| steps(ui, label, value))
@@ -806,7 +809,7 @@ pub fn action_width(ui: &egui::Ui, text: &str) -> f32 {
 
 /// Checkbox in a list to pick from, leaving `reserve` free on its right. `mixed`: only part of what it stands for is on.
 pub fn check_row(ui: &mut egui::Ui, label: &str, on: &mut bool, mixed: bool, reserve: f32) -> egui::Response {
-    let size = vec2(ui.available_width() - reserve, 36.0);
+    let size = vec2(ui.available_width() - reserve, CHECK_ROW);
     ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         ui.spacing_mut().interact_size.y = size.y;
@@ -1000,7 +1003,15 @@ pub fn bare_text_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Respons
 
 /// A [`text_field`] with its text masked; the menu won't copy it.
 pub fn password_field(ui: &mut egui::Ui, edit: egui::TextEdit) -> egui::Response {
-    field_look(ui, egui::Response::has_focus, |ui| field_with_menu(ui, in_field(edit).password(true), false))
+    field_look(ui, egui::Response::has_focus, |ui| {
+        let r = field_with_menu(ui, in_field(edit).password(true), false);
+        // Ctrl+Z in a field the app has emptied would bring the secret back.
+        if let Some(mut s) = egui::text_edit::TextEditState::load(ui.ctx(), r.id) {
+            s.clear_undoer();
+            s.store(ui.ctx(), r.id);
+        }
+        r
+    })
 }
 
 /// Fits [`field_look`]. A field and the button after it share their height.
@@ -1153,6 +1164,8 @@ pub fn retry_row(ui: &mut egui::Ui, message: impl Into<String>) -> bool {
     .inner
 }
 
+const MAX_MESSAGE_ROWS: usize = 8;
+
 /// Message followed by a Dismiss button. Returns the button's response.
 pub fn dismissible(ui: &mut egui::Ui, message: impl Into<egui::WidgetText>) -> egui::Response {
     ui.horizontal(|ui| {
@@ -1161,7 +1174,10 @@ pub fn dismissible(ui: &mut egui::Ui, message: impl Into<egui::WidgetText>) -> e
         // Wrapped short of the edge: a long error would otherwise push Dismiss out of the window.
         ui.scope(|ui| {
             ui.set_max_width((ui.available_width() - 100.0).max(40.0));
-            ui.add(egui::Label::new(message).wrap());
+            // Cut off, with the rest on hover: a message taller than the window would take Dismiss out of it.
+            let mut job = Arc::unwrap_or_clone(message.into().into_layout_job(ui.style(), egui::FontSelection::Default, Align::Center));
+            job.wrap.max_rows = MAX_MESSAGE_ROWS;
+            ui.add(egui::Label::new(job).wrap());
         });
         secondary_button(ui, tr("Dismiss"))
     })

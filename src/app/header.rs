@@ -197,7 +197,7 @@ impl App {
         if let Some(email) = &self.account {
             let note = trf!("Signed in as {email}", email);
             if menu_item(ui, icons::SIGN_OUT, tr("Sign out of Stremio")).on_hover_text(note).clicked() {
-                self.sign_out();
+                self.sign_out(ui.ctx());
             }
         } else if menu_item(ui, icons::SIGN_IN, tr("Sign in to Stremio")).clicked() {
             self.settings_section = super::settings_page::Section::Profile;

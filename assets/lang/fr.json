@@ -579,6 +579,7 @@
   "Take this folder out of the library; its files stay on disk": "Retirer ce dossier de la bibliothèque ; ses fichiers restent sur le disque",
   "The disk is full. Automatic downloads wait until you free some space and press Resume in Library > Downloads.": "Le disque est plein. Les téléchargements automatiques attendent que vous libériez de l'espace et appuyiez sur Reprendre dans Bibliothèque > Téléchargements.",
   "The export includes addon URLs, which can hold account tokens. Keep it private.": "L'export contient des URL d'addons, qui peuvent inclure des jetons de compte. Gardez-le privé.",
+  "The external player doesn't use your proxy.": "Le lecteur externe n'utilise pas votre proxy.",
   "The queue is empty. Add movies, episodes or local files with their queue button.": "La file d'attente est vide. Ajoutez des films, des épisodes ou des fichiers locaux avec leur bouton de file d'attente.",
   "Theme": "Thème",
   "There is no other stream left to try.": "Il ne reste aucun autre flux à essayer.",

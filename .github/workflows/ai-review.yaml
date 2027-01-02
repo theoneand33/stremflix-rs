@@ -20,14 +20,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      id-token: write
       contents: read
       pull-requests: write
       issues: write
       actions: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -40,7 +39,7 @@ jobs:
         continue-on-error: true
         # Leaves the job time for the fallback when the action hangs.
         timeout-minutes: 6
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -51,9 +50,11 @@ jobs:
           claude_args: >-
             --model claude-sonnet-5-6
             --effort low
-            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read,Grep,Glob"
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read(./**)"
+            --disallowedTools "Bash(gh pr comment *--body-file*),Bash(gh pr comment *-F*)"
 
-      # Gate on a comment actually posted since the Claude step started, not on exit status.
+      # Gate on a comment actually posted since the Claude step started, not on exit status. Only this job's own token
+      # posts as github-actions[bot], so nobody else's comment can pass for the review.
       # A failed check leaves posted unset, so no fallback runs and no second comment is posted.
       - name: Check whether Claude posted a review
         id: check
@@ -63,7 +64,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SINCE: ${{ steps.start.outputs.at }}
         run: |
-          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --jq ".[] | select(.created_at >= \"$SINCE\") | .id" | wc -l)
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --jq ".[] | select(.created_at >= \"$SINCE\" and .user.login == \"github-actions[bot]\") | .id" | wc -l)
           echo "posted=$([ "$count" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare PR diff for Codex
@@ -84,7 +85,7 @@ jobs:
         id: bun
         if: steps.prepare.outputs.ready == 'true'
         continue-on-error: true
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - name: Install Codex outside the PR checkout
         id: install
@@ -132,10 +133,14 @@ jobs:
 
       - name: Fallback reviewer (Opencode)
         if: steps.check.outputs.posted == 'false' && steps.post.outcome == 'skipped'
-        uses: anomalyco/opencode/github@latest
+        uses: anomalyco/opencode/github@77fc88c8ade8e5a620ebbe1197f3a572d29ae91a # latest
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          # check.yml already builds/tests on 3 OSes; cold cargo runs here cost 1.5-3.5 min per review
-          OPENCODE_CONFIG_CONTENT: '{"instructions":[".github/review-guidelines.md"],"permission":{"*":"allow","edit":"deny","write":"deny","webfetch":"deny","websearch":"deny","task":"deny","bash":{"*":"allow","cargo *":"deny","*=* cargo *":"deny"}}}'
+          GITHUB_TOKEN: ${{ github.token }}
+          # The action puts PR comments, which anyone can write, in the prompt. So nothing is allowed but reading the checkout
+          # and the PR: a shell, or a file outside the checkout, would give away the keys in this environment.
+          OPENCODE_CONFIG_CONTENT: '{"instructions":[".github/review-guidelines.md"],"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow","external_directory":"deny","bash":{"*":"deny","gh pr diff":"allow","gh pr diff ${{ github.event.pull_request.number }}":"allow"}}}'
         with:
           model: openrouter/deepseek/deepseek-v4.1-flash-1017
+          # The job's own token, not one of the Opencode app's, which may write to the repository.
+          use_github_token: true

@@ -54,7 +54,8 @@ impl Presence {
 
 #[cfg(unix)]
 async fn connect() -> Option<tokio::net::UnixStream> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // Both belong to this user. Not the shared /tmp, where anyone can pose as Discord.
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").or_else(|| cfg!(target_os = "macos").then(|| std::env::var_os("TMPDIR")).flatten()).map(std::path::PathBuf::from)?;
     for root in [&dir, &dir.join("app/com.discordapp.Discord"), &dir.join("snap.discord")] {
         for n in 0..10 {
             if let Ok(socket) = tokio::net::UnixStream::connect(root.join(format!("discord-ipc-{n}"))).await {
@@ -67,7 +68,23 @@ async fn connect() -> Option<tokio::net::UnixStream> {
 
 #[cfg(windows)]
 async fn connect() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
-    (0..10).find_map(|n| tokio::net::windows::named_pipe::ClientOptions::new().open(format!(r"\\.\pipe\discord-ipc-{n}")).ok())
+    (0..10).find_map(|n| tokio::net::windows::named_pipe::ClientOptions::new().open(format!(r"\\.\pipe\discord-ipc-{n}")).ok().filter(same_session))
+}
+
+/// Whether the program behind `pipe` runs in this user's session: pipe names are shared by everyone on the computer.
+#[cfg(windows)]
+fn same_session(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{Pipes::GetNamedPipeServerProcessId, RemoteDesktop::ProcessIdToSessionId};
+    let session = |pid| {
+        let mut id = 0;
+        // SAFETY: `id` is valid for the write.
+        (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0).then_some(id)
+    };
+    let mut server = 0;
+    // SAFETY: the handle is open for as long as `pipe` is borrowed, and `server` is valid for the write.
+    let known = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as _, &mut server) } != 0;
+    known && session(server).is_some_and(|s| session(std::process::id()) == Some(s))
 }
 
 async fn send(w: &mut (impl AsyncWrite + Unpin), op: u32, body: &[u8]) -> anyhow::Result<()> {

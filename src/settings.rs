@@ -80,6 +80,11 @@ const fn text(key: &'static str) -> Setting<String> {
     Setting::new(key, String::new, |s| Some(s.into()), String::clone)
 }
 
+/// mpv refuses to start with a language list it can't read, and an import can hold anything.
+const fn langs(key: &'static str) -> Setting<String> {
+    Setting::new(key, String::new, crate::player::valid_langs, String::clone)
+}
+
 /// Keys hold `|` and URLs, so a list is a JSON array.
 const fn keys(key: &'static str) -> Setting<Vec<String>> {
     Setting::new(key, Vec::new, |s| serde_json::from_str(s).ok(), |v| serde_json::to_string(v).unwrap_or_default())
@@ -120,8 +125,8 @@ pub const SUB_OFF: Setting<Option<bool>> = Setting::new("sub_off", || None, |s| 
 /// Hide subtitles while the audio is in their language.
 pub const SUB_SMART: Setting<bool> = flag("sub_smart", || false);
 /// Preferred audio / subtitle languages (mpv `alang` / `slang`), already validated.
-pub const ALANG: Setting<String> = text("alang");
-pub const SLANG: Setting<String> = text("slang");
+pub const ALANG: Setting<String> = langs("alang");
+pub const SLANG: Setting<String> = langs("slang");
 /// Only explicit choices, keyed by the parent title in this profile's database.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct SeriesPlayback {

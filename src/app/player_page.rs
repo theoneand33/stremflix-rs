@@ -163,7 +163,7 @@ impl App {
             self.stop_player();
             return;
         }
-        if let Err(e) = p.choices.observe_subtitle(&self.db, &p.player.state.tracks) {
+        if let Err(e) = p.choices.observe_subtitle(&self.db, &p.player.state.tracks, |t| p.player.sub_source(t)) {
             report(&mut self.error, format!("saving the subtitle choice: {e:#}"));
         }
         if p.choices.pending() && p.player.ready() {
@@ -587,7 +587,7 @@ impl App {
             if hit(Action::Screenshot) && focused.is_none() && tv.is_none() {
                 let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 let path = screenshot_path(&self.data_dir, &p.title, secs);
-                let _ = path.parent().map(std::fs::create_dir_all);
+                let _ = path.parent().map(stremflix_rs::private::create_dir);
                 shot = Some(path);
             }
             if hit(Action::Stats) && focused.is_none() { p.stats = !p.stats }
@@ -887,9 +887,9 @@ impl App {
                                 ui.scope(|ui| {
                                     ui.set_min_height(3.0 * 38.0);
                                     // The one in use stays listed when a new search misses it.
-                                    for d in on.into_iter().chain(self.cast.devices.iter().filter(|d| on.is_none_or(|on| on.id != d.id))) {
-                                        let selected = on.is_some_and(|on| on.id == d.id);
-                                        if menu_row(ui, &d.label(), selected).clicked() && !selected {
+                                    for d in on.into_iter().chain(self.cast.devices.iter().filter(|d| on.is_none_or(|on| (&on.id, on.addr.ip()) != (&d.id, d.addr.ip())))) {
+                                        let selected = on.is_some_and(|on| (&on.id, on.addr.ip()) == (&d.id, d.addr.ip()));
+                                        if menu_row(ui, &self.cast.label(d), selected).clicked() && !selected {
                                             cast = Some(Some(d.clone()));
                                         }
                                     }
@@ -1206,6 +1206,9 @@ impl App {
                                 switch_row(ui, &stats, &mut p.stats);
                                 ui.add_space(8.0);
                                 external = Button::secondary(tr("Open in external player")).wide().show(ui).on_hover_text(trf!("Pause here and open in: {player}", player = self.external_player)).clicked();
+                                if stremflix_rs::addon::proxy().is_some() {
+                                    caption(ui, tr("The external player doesn't use your proxy."));
+                                }
                             }
                         });
                     });
@@ -1377,7 +1380,7 @@ impl App {
             }
         }
         if external {
-            match open_external(&self.external_player, &p.url) {
+            match open_external(&self.external_player, &p.url, &self.data_dir) {
                 Ok(()) => cmds.push(vec!["set".into(), "pause".into(), "yes".into()]),
                 Err(e) => report(&mut self.error, format!("{e:#}")),
             }

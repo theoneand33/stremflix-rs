@@ -1,8 +1,9 @@
 //! HTTP server on the LAN that hands the item being cast to the device. A TV can't open local files or the
 //! loopback torrent stream, and can't send the headers or use the proxy a stream may need, so it asks here.
-//! Paths start with a random token per item: other machines on the network can't guess them.
+//! Paths start with a random token per item. The TV tells any machine that asks what it plays, so only the TV's own
+//! address is answered too.
 
-use super::{Item, Subtitle, subs};
+use super::{Item, Subtitle, hls, subs};
 use anyhow::{Context, Result, ensure};
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -10,7 +11,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use std::io::ErrorKind;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -50,6 +51,8 @@ struct Hosted {
     token: String,
     item: Item,
     cues: Vec<subs::Cue>,
+    /// Addresses in the item's playlists.
+    links: Mutex<hls::Links>,
     /// Closes when the item is replaced or the relay dropped.
     live: watch::Receiver<()>,
 }
@@ -66,6 +69,33 @@ struct Shared {
     hosted: Mutex<Option<Arc<Hosted>>>,
 }
 
+/// Real playlists are well under 1 MB, also for a whole movie.
+const MAX_PLAYLIST: usize = 4 * 1024 * 1024;
+
+/// Accepts connections from `device` alone.
+struct OnlyFrom {
+    device: IpAddr,
+    listener: tokio::net::TcpListener,
+}
+
+impl axum::serve::Listener for OnlyFrom {
+    type Io = tokio::net::TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let (io, from) = axum::serve::Listener::accept(&mut self.listener).await;
+            if from.ip().to_canonical() == self.device.to_canonical() {
+                return (io, from);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+}
+
 /// Runs until dropped.
 pub struct Relay {
     base: String,
@@ -76,7 +106,8 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub async fn start(ip: IpAddr) -> Result<Self> {
+    /// Listens on `ip` for `device`.
+    pub async fn start(ip: IpAddr, device: IpAddr) -> Result<Self> {
         // No total timeout: a movie can take hours.
         let client = crate::addon::with_proxy(reqwest::Client::builder().connect_timeout(Duration::from_secs(15)))?.build()?;
         let shared = Arc::new(Shared { client, hosted: Mutex::new(None) });
@@ -85,7 +116,7 @@ impl Relay {
         let app = axum::Router::new().route("/{token}/{file}", axum::routing::any(serve)).with_state(shared.clone());
         let mut server = JoinSet::new();
         server.spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(OnlyFrom { device, listener }, app).await;
         });
         Ok(Self { base, shared, live: watch::Sender::new(()), _server: server })
     }
@@ -105,8 +136,7 @@ impl Relay {
         };
         let at = |file: &str| format!("{}/{token}/{file}", self.base);
         let media = Media {
-            // A playlist's segments are relative to its own URL, so the device opens that itself.
-            url: if item.is_playlist() { item.source.clone() } else { at(&format!("video.{}", item.ext)) },
+            url: at(&format!("video.{}", item.ext)),
             mime: item.mime,
             title: item.title.clone(),
             start: item.start,
@@ -114,7 +144,7 @@ impl Relay {
             subs: (item.subtitle.as_ref()).filter(|_| !cues.is_empty()).map(|s| SubUrls { vtt: at("subs.vtt"), srt: at("subs.srt"), lang: s.lang.clone() }),
         };
         let (live, watch) = watch::channel(());
-        *self.shared.hosted.lock().unwrap() = Some(Arc::new(Hosted { token, item, cues, live: watch }));
+        *self.shared.hosted.lock().unwrap() = Some(Arc::new(Hosted { token, item, cues, links: Mutex::default(), live: watch }));
         self.live = live;
         Ok((media, why))
     }
@@ -146,7 +176,7 @@ async fn serve(State(shared): State<Arc<Shared>>, Path((token, file)): Path<(Str
             "subs.vtt" => ([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], subs::to_vtt(&hosted.cues)).into_response(),
             "subs.srt" => ([(header::CONTENT_TYPE, "text/srt; charset=utf-8")], subs::to_srt(&hosted.cues)).into_response(),
             _ => tokio::select! {
-                r = video(&shared.client, &hosted.item, method.clone(), &asked) => r.map(|b| while_live(b, hosted)),
+                r = video(&shared.client, &hosted, &file, method.clone(), &asked) => r.map(|b| while_live(b, hosted.clone())),
                 _ = hosted.ended() => return StatusCode::NOT_FOUND.into_response(),
             },
         },
@@ -188,9 +218,17 @@ fn while_live(body: Body, hosted: Arc<Hosted>) -> Body {
     Body::from_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)))
 }
 
-/// The item's bytes, or the range of them the headers in `asked` name.
-async fn video(client: &reqwest::Client, item: &Item, method: Method, asked: &HeaderMap) -> Response {
-    let Some(url) = crate::addon::safe_http_url(&item.source) else { return local(item, method, asked).await };
+/// The bytes of the item, or of the part of its playlist called `file`; only the range of them the headers in `asked` name.
+async fn video(client: &reqwest::Client, hosted: &Hosted, file: &str, method: Method, asked: &HeaderMap) -> Response {
+    let item = &hosted.item;
+    let part = file.starts_with("hls-");
+    let url = if part { hosted.links.lock().unwrap().url(file) } else { crate::addon::safe_http_url(&item.source) };
+    let url = match url {
+        Some(u) => u,
+        None if part => return StatusCode::NOT_FOUND.into_response(),
+        None => return local(item, method, asked).await,
+    };
+    let whole = item.is_playlist() && (!part || file.ends_with(hls::PLAYLIST));
     let mut up = client.get(url);
     if !item.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
         up = up.header(header::USER_AGENT, crate::addon::user_agent());
@@ -199,23 +237,46 @@ async fn video(client: &reqwest::Client, item: &Item, method: Method, asked: &He
         up = up.header(k, v);
     }
     for k in [header::RANGE, header::IF_RANGE] {
-        if let Some(v) = asked.get(&k) {
+        if let Some(v) = asked.get(&k).filter(|_| !whole) {
             up = up.header(k, v);
         }
     }
     match up.send().await {
         Ok(r) => {
+            let kind = r.headers().get(header::CONTENT_TYPE).cloned();
+            if whole || item.is_playlist() && hls::is_playlist(kind.as_ref().and_then(|k| k.to_str().ok()).unwrap_or(""), r.url()) {
+                return playlist(r, hosted).await;
+            }
             let mut h = HeaderMap::new();
             for k in [header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES, header::ETAG, header::LAST_MODIFIED] {
                 if let Some(v) = r.headers().get(&k) {
                     h.insert(k, v.clone());
                 }
             }
-            h.insert(header::CONTENT_TYPE, HeaderValue::from_static(item.mime));
+            h.insert(header::CONTENT_TYPE, if part { kind.unwrap_or(HeaderValue::from_static("video/mp2t")) } else { HeaderValue::from_static(item.mime) });
             (r.status(), h, Body::from_stream(r.bytes_stream())).into_response()
         }
         Err(e) => {
             crate::elog!("cast: {e}");
+            StatusCode::BAD_GATEWAY.into_response()
+        }
+    }
+}
+
+/// The playlist in `r`, with its addresses leading back here.
+async fn playlist(r: reqwest::Response, hosted: &Hosted) -> Response {
+    let (status, base) = (r.status(), r.url().clone());
+    if !status.is_success() {
+        return status.into_response();
+    }
+    match crate::addon::complete_body(r, MAX_PLAYLIST).await {
+        Ok(body) => {
+            let mut links = hosted.links.lock().unwrap();
+            let text = hls::rewrite(&String::from_utf8_lossy(&body), &base, |u, playlist| links.name(u, playlist));
+            ([(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.apple.mpegurl")), (header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))], text).into_response()
+        }
+        Err(e) => {
+            crate::elog!("cast: {e:#}");
             StatusCode::BAD_GATEWAY.into_response()
         }
     }
@@ -244,6 +305,8 @@ async fn local(item: &Item, method: Method, asked: &HeaderMap) -> Response {
 mod tests {
     use super::*;
 
+    const LOCAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
     #[tokio::test]
     async fn online_subtitles_require_a_complete_response_even_if_a_cue_parses() {
         let app = axum::Router::new().route("/{total}", axum::routing::get(|Path(total): Path<String>| async move {
@@ -254,7 +317,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut relay = Relay::start(std::net::Ipv4Addr::LOCALHOST.into()).await.unwrap();
+        let mut relay = Relay::start(LOCAL, LOCAL).await.unwrap();
         for (path, complete) in [("partial", false), ("complete", true)] {
             let mut item = Item::new("movie.mp4", "mp4", vec![], "Movie").unwrap();
             item.subtitle = Some(Subtitle { source: format!("{base}/{path}"), lang: "en".into(), delay: 0.0 });
@@ -266,9 +329,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hls_goes_through_the_relay_with_its_headers() {
+        let app = axum::Router::new().route("/{*file}", axum::routing::get(|Path(file): Path<String>, h: HeaderMap| async move {
+            if h.get("x-key").is_none_or(|v| v != "k") {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            match file.as_str() {
+                "SECRET/v.m3u8" => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/list\n".into_response(),
+                "SECRET/low/list" => ([("content-type", "text/plain")], "#EXTM3U\n#EXTINF:4,\n1.ts\n").into_response(),
+                "SECRET/low/1.ts" => ([("content-type", "video/mp2t")], "segment").into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = format!("http://{}/SECRET/v.m3u8", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut relay = Relay::start(LOCAL, LOCAL).await.unwrap();
+        let (media, _) = relay.host(Item::new(&source, "hls", vec![("X-Key".into(), "k".into())], "T").unwrap()).await.unwrap();
+        assert!(!media.url.contains("SECRET"));
+        let mut url = url::Url::parse(&media.url).unwrap();
+        for _ in 0..2 {
+            let text = reqwest::get(url.clone()).await.unwrap().text().await.unwrap();
+            let next = text.lines().last().unwrap();
+            assert!(text.starts_with("#EXTM3U") && next.starts_with("hls-"), "{text}");
+            url = url.join(next).unwrap();
+        }
+        assert_eq!(reqwest::get(url.clone()).await.unwrap().text().await.unwrap(), "segment");
+        assert_eq!(reqwest::get(url.join("hls-9.ts").unwrap()).await.unwrap().status(), 404);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn only_the_device_is_answered() {
+        let mut relay = Relay::start(LOCAL, [192, 0, 2, 1].into()).await.unwrap();
+        let (media, _) = relay.host(Item::new("movie.mp4", "mp4", vec![], "Movie").unwrap()).await.unwrap();
+        assert!(reqwest::get(media.url).await.is_err());
+    }
+
+    #[tokio::test]
     async fn non_file_subtitles_leave_the_video_available() {
         let dir = tempfile::tempdir().unwrap();
-        let mut relay = Relay::start(std::net::Ipv4Addr::LOCALHOST.into()).await.unwrap();
+        let mut relay = Relay::start(LOCAL, LOCAL).await.unwrap();
         let mut item = Item::new("movie.mp4", "mp4", vec![], "Movie").unwrap();
         item.subtitle = Some(Subtitle { source: dir.path().to_string_lossy().into_owned(), lang: "en".into(), delay: 0.0 });
         let (media, warning) = relay.host(item).await.unwrap();

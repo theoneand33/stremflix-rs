@@ -1,6 +1,7 @@
 //! The command line and the inputs it, a drop or a paste can open: links, magnets, `.torrent` and media files.
 
 use anyhow::Context;
+use std::time::{Duration, Instant};
 use stremflix_rs::addon::{parse_magnet_hash, sanitize_text};
 use stremflix_rs::player::command_words;
 
@@ -69,22 +70,70 @@ pub(crate) fn parse_cli(args: &[String]) -> Cli {
     }
 }
 
+/// How long an external player has to open its playlist. Some only hand it to a window that is already open, and exit.
+const PLAYLIST_READ: Duration = Duration::from_secs(60);
+
 /// Start `command` (program and its arguments) with `url` as the last argument. No shell is involved.
+/// Other users of a Unix system can read a program's arguments, and a link can hold an account token. So there the argument
+/// is a playlist in `dir` with the link in it.
 /// A command that is an existing file is the program alone, so an unquoted path with spaces works.
-pub(crate) fn open_external(command: &str, url: &str) -> anyhow::Result<()> {
+pub(crate) fn open_external(command: &str, url: &str, dir: &std::path::Path) -> anyhow::Result<()> {
     let command = command.trim();
     let words = if std::path::Path::new(command).is_file() { vec![command.to_string()] } else { command_words(command) };
     let mut words = words.iter();
     let prog = words.next().context("set an external player in Settings")?;
-    let mut child = std::process::Command::new(prog).args(words).arg(url).spawn().with_context(|| format!("start {prog}"))?;
+    let list = if cfg!(unix) && stremflix_rs::addon::safe_http_url(url).is_some() { Some(playlist(dir, url).context("write a playlist")?) } else { None };
+    let arg = list.as_ref().map_or(url.as_ref(), |l| l.as_os_str());
+    let mut child = std::process::Command::new(prog).args(words).arg(arg).spawn().with_context(|| format!("start {prog}"))?;
     // Reap it when it exits, so it never lingers as a zombie.
-    std::thread::spawn(move || child.wait());
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let _ = child.wait();
+        if list.is_some() {
+            std::thread::sleep(PLAYLIST_READ.saturating_sub(started.elapsed()));
+        }
+        drop(list);
+    });
     Ok(())
+}
+
+/// An owner-only playlist of just `url`, deleted when dropped. In the data folder: sandboxed players often can't see the temporary one.
+fn playlist(dir: &std::path::Path, url: &str) -> std::io::Result<tempfile::TempPath> {
+    const PREFIX: &str = "external-";
+    // Left by a run that ended before its player did.
+    for e in std::fs::read_dir(dir)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(PREFIX)) {
+        if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(24 * 3600)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let mut f = tempfile::Builder::new().prefix(PREFIX).suffix(".m3u").tempfile_in(dir)?;
+    std::io::Write::write_all(&mut f, format!("#EXTM3U\n{url}\n").as_bytes())?;
+    Ok(f.into_temp_path())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_external_player_gets_the_link_in_a_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("args");
+        let script = dir.path().join("player.sh");
+        std::fs::write(&script, format!("#!/bin/sh\nprintf %s \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n", out.display())).unwrap();
+        open_external(&format!("sh '{}'", script.display()), "https://a.example/SECRET/v.mkv", dir.path()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !out.exists() {
+            assert!(Instant::now() < until, "the player never ran");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let arg = std::fs::read_to_string(&out).unwrap();
+        assert!(arg.ends_with(".m3u") && !arg.contains("SECRET"), "{arg}");
+        assert_eq!(std::fs::read_to_string(&arg).unwrap(), "#EXTM3U\nhttps://a.example/SECRET/v.mkv\n");
+        assert_eq!(std::fs::metadata(&arg).unwrap().permissions().mode() & 0o777, 0o600);
+    }
 
     #[test]
     fn cli_args() {
