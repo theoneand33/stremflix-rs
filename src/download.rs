@@ -7,7 +7,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::db::{Db, Download};
 use crate::addon::byte_range;
-use crate::library::MEDIA_EXTS;
+use crate::library::media_extension;
 use crate::torrent::TorrentEngine;
 
 /// No path separators, `..` or control characters, so addon text can't escape the downloads folder.
@@ -31,9 +31,7 @@ fn safe_stem(title: &str) -> String {
 /// The extension comes from `hint` (a file name or URL path) if it's a media type.
 pub fn file_name(title: &str, hint: Option<&str>) -> String {
     let stem = safe_stem(title);
-    let ext = (hint.and_then(|h| Path::new(h).extension()?.to_str()).map(str::to_ascii_lowercase))
-        .filter(|e| MEDIA_EXTS.contains(&e.as_str()))
-        .unwrap_or_else(|| "mkv".into());
+    let ext = hint.and_then(|h| Path::new(h).extension()?.to_str()).and_then(media_extension).unwrap_or("mkv");
     format!("{stem}.{ext}")
 }
 
