@@ -142,10 +142,10 @@ fn candidates(roots: &[PathBuf], stremio_only: bool) -> Vec<PathBuf> {
 
 fn is_storage(p: &Path) -> bool {
     let name = p.file_name().unwrap_or_default().to_string_lossy();
-    if p.is_file() {
-        return name == "localstorage.sqlite3" || name.ends_with(".localstorage");
+    if name == "localstorage.sqlite3" || name.ends_with(".localstorage") {
+        return p.is_file();
     }
-    p.is_dir() && name == "leveldb" && p.parent().and_then(|q| q.file_name()).is_some_and(|n| n == "Local Storage")
+    name == "leveldb" && p.parent().and_then(|q| q.file_name()).is_some_and(|n| n == "Local Storage") && p.is_dir()
 }
 
 /// Copy `src` (a file plus its SQLite `-wal`/`-shm`, or a LevelDB folder without its LOCK) into `dir`.
