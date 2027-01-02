@@ -68,13 +68,13 @@ impl Store {
 
     fn matches(&self) -> Vec<&AddonEntry> {
         // One extra match tells us whether to offer another page.
-        let query = self.query.trim().to_lowercase();
+        let matches = title_filter(&self.query);
         let mut seen = HashSet::new();
         self.replies.iter().flatten().filter_map(|r| r.as_ref().ok()).flatten().filter(|a| {
             let m = &a.manifest;
             seen.insert(&a.transport_url) && provides(m, self.category) &&
-                (query.is_empty() || [&m.name, &m.id, m.description.as_deref().unwrap_or(""), &host(&a.transport_url)]
-                    .iter().any(|s| s.to_lowercase().contains(&query)))
+                (matches(&m.name) || matches(&m.id) || m.description.as_deref().is_some_and(&matches)
+                    || matches(&host(&a.transport_url)))
         }).take(self.limit() + 1).collect()
     }
 }
