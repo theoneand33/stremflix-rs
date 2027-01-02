@@ -12,7 +12,7 @@ use base64::Engine;
 use serde::Deserialize;
 use crate::{key, settings};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -43,10 +43,13 @@ impl Import {
 
     /// [`Import::save`] inside the caller's transaction.
     pub(crate) fn save_rows(&self, db: &Db) -> Result<()> {
-        let have: Vec<String> = db.addons()?.into_iter().map(|(u, _)| u).collect();
-        for (u, m) in self.addons.iter().filter(|(u, _)| !have.contains(u)) {
-            if db.setting(&Mark::Unaddon.key(u))?.is_none() {
-                db.import_addon(u, m)?;
+        // Reading installed addons revalidates every manifest, even for a history-only import.
+        if !self.addons.is_empty() {
+            let have: HashSet<String> = db.addons()?.into_iter().map(|(u, _)| u).collect();
+            for (u, m) in self.addons.iter().filter(|(u, _)| !have.contains(u)) {
+                if db.setting(&Mark::Unaddon.key(u))?.is_none() {
+                    db.import_addon(u, m)?;
+                }
             }
         }
         for (p, at) in &self.progress {

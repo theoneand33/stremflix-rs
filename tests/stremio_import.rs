@@ -118,6 +118,36 @@ fn bitfield_maps_to_episode_ids() {
 }
 
 #[test]
+fn imports_keep_installed_addons_and_add_only_missing_urls() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    let mut imp = parse(&storage()).unwrap();
+    let (url, manifest) = imp.addons[0].clone();
+    db.add_addon(&url, &manifest).unwrap();
+    imp.addons[0].1.name = "Replacement".into();
+    let other = "https://other.example/manifest.json".to_string();
+    imp.addons.push((other.clone(), manifest.clone()));
+    imp.save(&db).unwrap();
+    let installed = db.addons().unwrap();
+    assert_eq!(installed.len(), 2);
+    assert_eq!(installed[0].0, url);
+    assert_eq!(installed[0].1.name, manifest.name);
+    assert_eq!(installed[1].0, other);
+}
+
+#[test]
+fn history_import_does_not_require_access_to_addons() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    // Make any accidental addon lookup fail.
+    rusqlite::Connection::open(&path).unwrap().execute_batch("ALTER TABLE addons RENAME TO unavailable").unwrap();
+    let mut imp = parse(&storage()).unwrap();
+    imp.addons.clear();
+    imp.save(&db).unwrap();
+    assert_eq!(db.recent_progress(10).unwrap().len(), 2);
+}
+
+#[test]
 fn import_only_signals_sync_after_commit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.db");
