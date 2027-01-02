@@ -488,11 +488,18 @@ impl Queue {
     /// Start queued jobs, the user's own before automatic ones and then oldest first, while fewer than `MAX_ACTIVE` transfer.
     fn pump(&mut self, db: &Db, mut step: Step) -> Step {
         // A stopped job whose task is still flushing keeps its slot and can't restart yet.
-        let busy = self.jobs.iter().filter(|j| j.running || j.state == State::Active).count();
-        let full = self.jobs.iter().any(|j| j.state == State::DiskFull && j.is_auto());
-        let mut start: Vec<usize> = self.jobs.iter().enumerate().filter(|(_, j)| j.state == State::Queued && !j.running && !(full && j.is_auto())).map(|(i, _)| i).collect();
-        start.sort_by_key(|&i| self.jobs[i].is_auto());
-        start.truncate(MAX_ACTIVE.saturating_sub(busy));
+        let busy = self.jobs.iter().filter(|j| j.running || j.state == State::Active).take(MAX_ACTIVE).count();
+        if busy == MAX_ACTIVE {
+            return step;
+        }
+        let slots = MAX_ACTIVE - busy;
+        let queued = |auto| self.jobs.iter().enumerate().filter_map(move |(i, j)| {
+            (j.state == State::Queued && !j.running && j.is_auto() == auto).then_some(i)
+        });
+        let mut start: Vec<_> = queued(false).take(slots).collect();
+        if start.len() < slots && !self.jobs.iter().any(|j| j.state == State::DiskFull && j.is_auto()) {
+            start.extend(queued(true).take(slots - start.len()));
+        }
         for i in start {
             step = self.set_state(db, i, State::Active, step);
             self.runs += 1;
