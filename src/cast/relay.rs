@@ -228,7 +228,7 @@ async fn video(client: &reqwest::Client, hosted: &Hosted, file: &str, method: Me
         None if part => return StatusCode::NOT_FOUND.into_response(),
         None => return local(item, method, asked).await,
     };
-    let whole = item.is_playlist() && (!part || hls::is_playlist("", &url));
+    let whole = item.is_playlist() && (!part || file.ends_with(hls::PLAYLIST));
     let mut up = client.get(url);
     if !item.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
         up = up.header(header::USER_AGENT, crate::addon::user_agent());
@@ -272,7 +272,7 @@ async fn playlist(r: reqwest::Response, hosted: &Hosted) -> Response {
     match crate::addon::complete_body(r, MAX_PLAYLIST).await {
         Ok(body) => {
             let mut links = hosted.links.lock().unwrap();
-            let text = hls::rewrite(&String::from_utf8_lossy(&body), &base, |u| links.name(u));
+            let text = hls::rewrite(&String::from_utf8_lossy(&body), &base, |u, playlist| links.name(u, playlist));
             ([(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.apple.mpegurl")), (header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))], text).into_response()
         }
         Err(e) => {
@@ -336,7 +336,7 @@ mod tests {
             }
             match file.as_str() {
                 "SECRET/v.m3u8" => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/list\n".into_response(),
-                "SECRET/low/list" => ([("content-type", "application/x-mpegURL")], "#EXTM3U\n#EXTINF:4,\n1.ts\n").into_response(),
+                "SECRET/low/list" => ([("content-type", "text/plain")], "#EXTM3U\n#EXTINF:4,\n1.ts\n").into_response(),
                 "SECRET/low/1.ts" => ([("content-type", "video/mp2t")], "segment").into_response(),
                 _ => StatusCode::NOT_FOUND.into_response(),
             }

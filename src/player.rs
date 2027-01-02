@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 mod remote_subs;
 mod thumb_stream;
@@ -253,6 +254,9 @@ const SUB_OPENED: u64 = 3;
 /// Online subtitles opened with a file, besides the picked one.
 const MAX_SUBS: usize = 100;
 
+/// How long a file that opened waits for online subtitles to be ready. Later ones are still added.
+const SUBS_WAIT: Duration = Duration::from_secs(10);
+
 /// How to add a subtitle that is still being fetched.
 #[derive(Clone, Copy, PartialEq)]
 enum Adding {
@@ -460,6 +464,8 @@ pub struct Player {
     fetching: Vec<(String, String, Adding)>,
     /// A subtitle track, or none, was chosen since the file opened.
     sid_set: Cell<bool>,
+    /// When the file opened.
+    opened: Option<Instant>,
     /// `subs` still being opened, and those that opened.
     subs_opening: usize,
     subs_opened: usize,
@@ -1122,7 +1128,7 @@ impl Player {
         if mpv.is_null() {
             bail!("failed to create mpv instance");
         }
-        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), audio_device: o.tuning.audio_device.clone(), source: source.to_string(), loaded: false, remote, fetching: vec![], sid_set: Cell::new(false), subs_opening: 0, subs_opened: 0, suspended: None, reselect: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
+        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), audio_device: o.tuning.audio_device.clone(), source: source.to_string(), loaded: false, remote, fetching: vec![], opened: None, sid_set: Cell::new(false), subs_opening: 0, subs_opened: 0, suspended: None, reselect: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
         let socket = ipc_socket_path();
         let _ = std::fs::remove_file(&socket);
         let mut opts: Vec<(String, String)> = [
@@ -1251,9 +1257,13 @@ impl Player {
         Ok(())
     }
 
-    /// The file is open and its format and tracks, the added subtitles included, are known.
+    fn waited(&self) -> bool {
+        self.opened.is_some_and(|t| t.elapsed() >= SUBS_WAIT)
+    }
+
+    /// The file is open and its format and tracks, the added subtitles included unless they take long, are known.
     pub fn ready(&self) -> bool {
-        self.loaded && !self.state.format.is_empty() && self.subs_opening == 0 && self.fetching.is_empty() && self.state.tracks.iter().filter(|t| t.kind == "sub" && t.external.is_some()).count() >= self.subs_opened
+        self.loaded && !self.state.format.is_empty() && self.subs_opening == 0 && (self.fetching.is_empty() || self.waited()) && self.state.tracks.iter().filter(|t| t.kind == "sub" && t.external.is_some()).count() >= self.subs_opened
     }
 
     /// Closes the file while something else plays it: a host may allow one connection, and a torrent's bandwidth goes where it is read.
@@ -1413,6 +1423,12 @@ impl Player {
                     self.sid_set.set(false);
                     // All are in `subs`, so they are asked for again here. Of the viewer's pick, the outcome is still awaited.
                     let asked: Vec<String> = std::mem::take(&mut self.fetching).into_iter().filter(|(.., how)| *how == Adding::Asked).map(|(url, ..)| url).collect();
+                    self.opened = Some(Instant::now());
+                    // The one to be shown is asked for first.
+                    if let Some((url, _)) = pick.and_then(|i| self.subs.get(i)).filter(|(u, _)| crate::addon::safe_http_url(u).is_some()) {
+                        let _ = self.remote.get(url);
+                    }
+                    self.remote.wake_in(SUBS_WAIT);
                     for (i, (url, lang)) in self.subs.clone().iter().enumerate().filter(|(i, (url, _))| *i < MAX_SUBS || Some(*i) == pick || asked.contains(url)) {
                         let how = if asked.contains(url) { Adding::Asked } else { Adding::Opened { select: Some(i) == pick && asked.is_empty() } };
                         if let Err(e) = self.open_sub(url, lang, how) {

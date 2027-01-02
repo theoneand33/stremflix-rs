@@ -78,6 +78,15 @@ impl RemoteSubs {
         None
     }
 
+    /// Calls `wake` after `time`.
+    pub fn wake_in(&mut self, time: std::time::Duration) {
+        let wake = self.wake.clone();
+        self.tasks.spawn_on(async move {
+            tokio::time::sleep(time).await;
+            wake();
+        }, &self.rt);
+    }
+
     /// Lets the next [`get`](Self::get) of `url` ask again if it failed.
     pub fn retry(&mut self, url: &str) {
         if matches!(self.files.get(url), Some(Some(Err(_)))) {
