@@ -38,23 +38,23 @@ macro_rules! elog {
 /// Keeps only scheme://host of URLs: userinfo, path (addon configs embed tokens there), query and fragment go.
 /// Magnet links (info hashes, trackers) are replaced whole.
 pub fn redact(s: &str) -> String {
-    s.split_inclusive(char::is_whitespace)
+    // Quoted lists can contain several links with no whitespace between them.
+    let boundary = |c: char| c.is_whitespace() || "\"'<>)".contains(c);
+    s.split_inclusive(boundary)
         .map(|w| {
             let Some(i) = w.find("://") else { return w.to_string() };
-            let start = w[..i].char_indices().rev().find(|(_, c)| !c.is_ascii_alphanumeric() && !"+-.".contains(*c)).map_or(0, |(p, c)| p + c.len_utf8());
             let rest = &w[i + 3..];
-            let end = rest.find(|c: char| c.is_whitespace() || "\"'<>)".contains(c)).unwrap_or(rest.len());
-            let (url, tail) = rest.split_at(end);
+            let (url, tail) = rest.split_at(rest.trim_end_matches(boundary).len());
             let authority = url.split(['/', '?', '#']).next().unwrap_or("");
             let host = authority.rsplit('@').next().unwrap_or("");
-            format!("{}{}://{host}/<redacted>{tail}", &w[..start], &w[start..i])
+            format!("{}://{host}/<redacted>{tail}", &w[..i])
         })
         .collect::<String>()
-        .split_inclusive(char::is_whitespace)
+        .split_inclusive(boundary)
         .map(|w| {
             // URLs went first so a magnet inside a URL path/query is already gone; ASCII lowercase keeps byte offsets.
             let Some(i) = w.to_ascii_lowercase().find("magnet:") else { return w.to_string() };
-            let end = w[i..].find(|c: char| c.is_whitespace() || "\"'<>)".contains(c)).map_or(w.len(), |e| i + e);
+            let end = w.trim_end_matches(boundary).len();
             format!("{}magnet:<redacted>{}", &w[..i], &w[end..])
         })
         .collect()
@@ -91,6 +91,14 @@ mod tests {
         assert_eq!(build_label("0.1.0", Some("nightly"), Some("0123456789abcdef")), "0.1.0 (nightly 0123456)");
         assert_eq!(build_label("0.1.0", Some("v1.2.0"), Some("abc")), "0.1.0 (v1.2.0 abc)");
         assert_eq!(build_label("0.1.0", None, None), "0.1.0 (source build)");
+    }
+
+    #[test]
+    fn redacts_every_link_in_compact_lists() {
+        let urls = r#"["https://a.example/first","https://user:secret@b.example/token"]"#;
+        assert_eq!(redact(urls), r#"["https://a.example/<redacted>","https://b.example/<redacted>"]"#);
+        let magnets = r#"["magnet:?xt=first","MAGNET:?xt=second"]"#;
+        assert_eq!(redact(magnets), r#"["magnet:<redacted>","magnet:<redacted>"]"#);
     }
 
     #[test]
