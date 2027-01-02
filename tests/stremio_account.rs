@@ -57,6 +57,19 @@ fn account_sync_imports_addons_library_and_saved_titles() {
 }
 
 #[test]
+fn upload_reads_only_movie_marks_and_keeps_full_ids() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    let at = ms("2026-01-01T00:00:00.123Z");
+    db.mark_at(Mark::Watched, "movie:provider:1", at).unwrap();
+    db.mark_at(Mark::Unwatched, "movie:provider:2", at + 1).unwrap();
+    db.mark_at(Mark::Watched, "series:tt1:1:1", at).unwrap();
+    db.mark_at(Mark::Unwatched, "movies:other", at).unwrap();
+    let up = Upload::read(&db).unwrap();
+    assert_eq!(up.watched, [("movie:provider:1".into(), Some(at))].into());
+    assert_eq!(up.unwatched, [("movie:provider:2".into(), Some(at + 1))].into());
+}
+
+#[test]
 fn upload_builds_addon_collection_and_library_changes() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("a.db")).unwrap();

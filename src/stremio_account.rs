@@ -139,8 +139,8 @@ pub struct Upload {
 impl Upload {
     pub fn read(db: &Db) -> Result<Self> {
         let (installed, saved) = (db.addon_times()?, db.saved_times()?);
-        let movies = |m: Marks| -> Marks { m.into_iter().filter(|(k, _)| key::id_of(k, "movie").is_some()).collect() };
-        let mut watched = movies(db.marks(Mark::Watched)?);
+        let movie_prefix = key::item("movie", "");
+        let mut watched = db.marks_under(Mark::Watched, &movie_prefix)?;
         for (k, at) in db.watched_times()?.into_iter().filter(|(k, _)| key::id_of(k, "movie").is_some()) {
             let mark = watched.entry(k).or_insert(Some(at));
             *mark = mark.map(|m| m.max(at));
@@ -162,7 +162,7 @@ impl Upload {
             progress: db.progress_times()?.into_iter().filter_map(|(p, t)| Some((p, unix_ms(&t)?))).collect(),
             unprogress: db.marks(Mark::Unprogress)?,
             watched,
-            unwatched: movies(db.marks(Mark::Unwatched)?),
+            unwatched: db.marks_under(Mark::Unwatched, &movie_prefix)?,
             episodes,
             titles: settings::HISTORY_TITLE.all(db)?.into_iter().filter_map(|(k, t)| Some((k, t?))).collect(),
             series_of: settings::EPISODE_SERIES.all(db)?.into_iter().filter_map(|(k, s)| Some((k, s?))).collect(),
