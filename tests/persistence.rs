@@ -442,6 +442,24 @@ fn playback_sync_follows_committed_progress_and_watched_edits() {
 }
 
 #[test]
+fn episode_marks_only_affect_imported_parents_at_id_boundaries() {
+    use stremflix_rs::db::Mark;
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    for key in ["series:kitsu:1", "series:kitsu:12", "series:kitsu:123"] {
+        let show = Watched { key: key.into(), title: "Show".into(), poster: None, episodes: 1 };
+        db.save_watched(&show, "2026-01-01T00:00:00Z").unwrap();
+    }
+    let episode = "series:kitsu:12:1:3";
+    db.set_watched(episode, false).unwrap();
+    let removed = db.marks(Mark::Unwatched).unwrap();
+    assert_eq!(removed.len(), 2);
+    assert!(removed.contains_key(episode) && removed.contains_key("series:kitsu:12"));
+    assert_eq!(db.watched_keys().unwrap(), ["series:kitsu:1".into(), "series:kitsu:123".into()].into());
+    db.set_watched(episode, true).unwrap();
+    assert!(db.marks(Mark::Unwatched).unwrap().is_empty());
+}
+
+#[test]
 fn set_watched_many_marks_all_and_clears_progress() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("m.db")).unwrap();
