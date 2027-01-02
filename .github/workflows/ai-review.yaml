@@ -50,7 +50,7 @@ jobs:
           claude_args: >-
             --model claude-sonnet-5-6
             --effort low
-            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read(./**),Grep,Glob"
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read(./**)"
             --disallowedTools "Bash(gh pr comment *--body-file*),Bash(gh pr comment *-F*)"
 
       # Gate on a comment actually posted since the Claude step started, not on exit status. Only this job's own token

@@ -1257,6 +1257,8 @@ pub struct AddonClient {
     public: LazyClient,
     /// Whether what addons link to must be public, see [`set_public_only`](Self::set_public_only).
     public_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Hosts of installed addons, which get these requests anyway.
+    addon_hosts: std::sync::Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
 }
 
 type LazyClient = std::sync::Arc<std::sync::OnceLock<Result<reqwest::Client, String>>>;
@@ -1306,13 +1308,16 @@ pub(crate) async fn complete_body(mut resp: reqwest::Response, limit: usize) -> 
 
 impl AddonClient {
     pub fn new() -> Self {
-        Self { http: Default::default(), public: Default::default(), public_only: Default::default() }
+        Self { http: Default::default(), public: Default::default(), public_only: Default::default(), addon_hosts: Default::default() }
     }
 
     /// Whether images, subtitles and videos that addons link to may only be on public hosts. An addon on this computer or
-    /// network links to its own or a neighbour's files, so the app turns this off while one is installed.
-    pub fn set_public_only(&self, on: bool) {
-        self.public_only.store(on, std::sync::atomic::Ordering::Relaxed);
+    /// network links to its own or a neighbor's files, so this is off while one of `addons` (their URLs) is. One with a name
+    /// that only resolves to a local address (split DNS, a VPN) can still link to its own host.
+    pub fn limit_links<'a>(&self, addons: impl Iterator<Item = &'a str>) {
+        let urls: Vec<Url> = addons.filter_map(safe_http_url).collect();
+        self.public_only.store(!urls.iter().any(crate::public_net::is_local_url), std::sync::atomic::Ordering::Relaxed);
+        *self.addon_hosts.write().unwrap() = urls.iter().filter_map(|u| u.host_str().map(String::from)).collect();
     }
 
     /// The same client for a URL that is the app's own, such as its local torrent stream.
@@ -1326,7 +1331,7 @@ impl AddonClient {
 
     /// The client for `url`, which an addon chose.
     fn for_link(&self, url: &Url) -> Result<&reqwest::Client> {
-        if !self.public_only.load(std::sync::atomic::Ordering::Relaxed) {
+        if !self.public_only.load(std::sync::atomic::Ordering::Relaxed) || url.host_str().is_some_and(|h| self.addon_hosts.read().unwrap().contains(h)) {
             return self.http();
         }
         ensure!(!crate::public_net::is_local_url(url), "an addon linked to a local address");

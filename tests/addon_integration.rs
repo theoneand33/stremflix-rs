@@ -24,6 +24,25 @@ async fn subtitle_downloads_require_the_whole_file() {
     }
 }
 
+/// What is fetched without a click must not reach this computer or its network for a remote addon.
+#[tokio::test]
+async fn remote_addons_cannot_link_to_local_hosts() {
+    let redirect = axum::response::Redirect::temporary("/sub");
+    let app = axum::Router::new().route("/sub", axum::routing::get(|| async { "hello" })).route("/redirect", axum::routing::get(move || async move { redirect }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let c = AddonClient::new();
+    let (ip, name) = (format!("http://127.0.0.1:{port}/sub"), format!("http://localhost:{port}/redirect"));
+    c.limit_links(["https://a.example/manifest.json"].into_iter());
+    for u in [&ip, &name] {
+        assert!(c.subtitle_file(u).await.is_err() && c.video_hash(u, &[]).await.is_err() && c.poster(u).await.is_err(), "{u}");
+        assert!(c.for_own_urls().subtitle_file(u).await.is_ok(), "the app's own: {u}");
+    }
+    c.limit_links(["https://a.example/manifest.json", "http://192.168.1.2/manifest.json"].into_iter());
+    assert!(c.subtitle_file(&ip).await.is_ok(), "a local addon links to its neighbors");
+}
+
 #[tokio::test]
 async fn video_hash_requires_consistent_ranges() {
     use axum::http::{HeaderMap, StatusCode};

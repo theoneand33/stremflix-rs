@@ -1113,10 +1113,9 @@ impl App {
         self.limit_links();
     }
 
-    /// Addons may only link to public hosts, unless one of them is on this computer or network itself.
+    /// After the addons changed: what they may link to depends on where they are.
     fn limit_links(&self) {
-        let local = |u: &str| stremflix_rs::addon::safe_http_url(u).is_some_and(|u| stremflix_rs::public_net::is_local_url(&u));
-        self.client.set_public_only(!self.addons.iter().any(|(u, _)| local(u)));
+        self.client.limit_links(self.addons.iter().map(|(u, _)| u.as_str()));
     }
 
     fn handle(&mut self, ctx: &egui::Context, msg: Msg) {
@@ -2182,10 +2181,7 @@ fn main() -> eframe::Result {
     }
     stremflix_rs::diag::init(&dir);
     let mut app = App::open(dir.clone(), sys_locale::get_locales().collect(), bundled::ADDONS).expect("failed to initialise app data");
-    std::thread::spawn({
-        let dir = dir.clone();
-        move || player::trust::prepare(&dir)
-    });
+    player::trust::init(&dir);
     let (desktop, events) = channel();
     app.desktop = events;
     let services = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("desktop services");
@@ -3757,6 +3753,8 @@ mod tests {
         let ctx = egui::Context::default();
         let base = test_addon::spawn(test_addon::Config { media_dir: Some(dir.path().into()), torrent: None }).unwrap();
         let url = format!("{base}/media/{}", test_addon::POSTER_FILE);
+        // As with the test addon installed: a remote one can't link to this computer.
+        app.client.limit_links([base.as_str()].into_iter());
         let icon = include_bytes!("../assets/icon-128.png");
         // The header still reports valid dimensions even though the pixel data is incomplete.
         let truncated = &icon[..icon.len() / 2];

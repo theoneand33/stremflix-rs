@@ -1253,7 +1253,7 @@ impl Player {
 
     /// The file is open and its format and tracks, the added subtitles included, are known.
     pub fn ready(&self) -> bool {
-        self.loaded && !self.state.format.is_empty() && self.subs_opening == 0 && self.state.tracks.iter().filter(|t| t.kind == "sub" && t.external.is_some()).count() >= self.subs_opened
+        self.loaded && !self.state.format.is_empty() && self.subs_opening == 0 && self.fetching.is_empty() && self.state.tracks.iter().filter(|t| t.kind == "sub" && t.external.is_some()).count() >= self.subs_opened
     }
 
     /// Closes the file while something else plays it: a host may allow one connection, and a torrent's bandwidth goes where it is read.
@@ -1375,7 +1375,6 @@ impl Player {
 
     /// Drains mpv events into [`State`]. Returns false once mpv has shut down.
     pub fn poll(&mut self) -> bool {
-        self.add_fetched();
         while self.alive {
             let ev = unsafe { &*mpv_wait_event(self.mpv, 0.0) };
             match ev.event_id {
@@ -1410,9 +1409,11 @@ impl Player {
                     };
                     (self.subs_opening, self.subs_opened) = (0, 0);
                     self.sid_set.set(false);
-                    self.fetching.retain(|(.., how)| *how == Adding::Asked);
-                    for (i, (url, lang)) in self.subs.clone().iter().enumerate().filter(|(i, _)| *i < MAX_SUBS || Some(*i) == pick) {
-                        if let Err(e) = self.open_sub(url, lang, Adding::Opened { select: Some(i) == pick }) {
+                    // All are in `subs`, so they are asked for again here. Of the viewer's pick, the outcome is still awaited.
+                    let asked: Vec<String> = std::mem::take(&mut self.fetching).into_iter().filter(|(.., how)| *how == Adding::Asked).map(|(url, ..)| url).collect();
+                    for (i, (url, lang)) in self.subs.clone().iter().enumerate().filter(|(i, (url, _))| *i < MAX_SUBS || Some(*i) == pick || asked.contains(url)) {
+                        let how = if asked.contains(url) { Adding::Asked } else { Adding::Opened { select: Some(i) == pick && asked.is_empty() } };
+                        if let Err(e) = self.open_sub(url, lang, how) {
                             crate::elog!("subtitle {url}: {e:#}");
                         }
                     }
@@ -1437,6 +1438,10 @@ impl Player {
                 EVENT_PROPERTY_CHANGE => self.on_property(ev.reply_userdata as usize, unsafe { &*(ev.data as *const MpvEventProperty) }),
                 _ => {}
             }
+        }
+        // Only into an open file. Until then they wait, and opening it asks for them.
+        if self.loaded {
+            self.add_fetched();
         }
         if self.alive
             && let Err(e) = self.apply_smart_subs()

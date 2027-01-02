@@ -519,6 +519,7 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
         let listed: HashSet<&str> = videos.iter().map(|v| v.id.as_str()).collect();
         let missing = marks.keys().any(|m| m.strip_prefix(&k).and_then(|r| r.strip_prefix(':')).is_some() && key::id_of(m, &series.kind).is_some_and(|id| !listed.contains(id)));
         if missing || !in_id_order(videos) {
+            crate::elog!("watched episodes of {k} not uploaded: the addon's episode list doesn't match them");
             return Ok(());
         }
         let upload = (merged != there).then(|| encode_bitfield(videos, |v| merged.contains(&v.id))).flatten();

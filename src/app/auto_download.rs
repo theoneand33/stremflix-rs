@@ -162,7 +162,7 @@ impl App {
     fn room(&self, series: &str) -> usize {
         let (Some(s), Some(videos)) = (self.auto.series.get(series), self.auto.episodes.get(series)) else { return 0 };
         let files = self.downloads.iter().filter(|d| self.auto.files.contains_key(&d.path));
-        let kept = files.chain(self.queue.jobs().iter().filter(|j| j.is_auto()).map(|j| &j.d));
+        let kept = files.chain(self.queue.jobs().iter().filter(|j| j.is_auto() && j.state != State::Failed).map(|j| &j.d));
         let gone = kept.filter(|d| series_key(d) == series && !self.watched_keys.contains(&d.key()) && !videos.iter().any(|v| v.id == d.video_id)).count();
         s.keep.saturating_sub(gone)
     }

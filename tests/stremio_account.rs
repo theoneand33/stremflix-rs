@@ -556,6 +556,13 @@ fn watched_episodes_merge_both_ways() {
     a.sync();
     assert_eq!((server.lock().unwrap().item("tt2"), seen(&a)), (&before, vec![2, 9]));
 
+    // Nor does one without an episode that is marked here.
+    a.db.set_watched(&ep(3), true).unwrap();
+    merge_episodes(&a.db, &show, &videos[3..]).unwrap();
+    a.sync();
+    assert_eq!((server.lock().unwrap().item("tt2"), a.watched(&ep(3))), (&before, true));
+    a.db.set_watched(&ep(3), false).unwrap();
+
     // Its progress belongs to the same item, and shows the series' name elsewhere.
     a.db.save_progress(&progress(&ep(3), "https://s.example/3", 60.0)).unwrap();
     sync(&a);

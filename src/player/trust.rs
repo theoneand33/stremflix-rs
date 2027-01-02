@@ -8,13 +8,15 @@ use std::sync::OnceLock;
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-/// Writes the file to `dir`. Takes a moment, so run it on a thread before the first video.
-pub fn prepare(dir: &Path) {
+/// Writes the file to `dir`, on a thread: reading the certificates takes a moment.
+pub fn init(dir: &Path) {
     let _ = DIR.set(dir.into());
-    file();
+    std::thread::spawn(file);
 }
 
+/// Waits for [`init`]'s thread if it is not done.
 fn file() -> Option<&'static Path> {
+    DIR.get()?;
     FILE.get_or_init(|| {
         let path = DIR.get()?.join("ca-certificates.pem");
         write(&path).inspect_err(|e| crate::elog!("certificates for the player: {e}")).ok()?.then_some(path)
@@ -38,9 +40,9 @@ fn write(path: &Path) -> std::io::Result<bool> {
     Ok(!certs.is_empty())
 }
 
-/// mpv's options for opening `source`. Hosts on this computer or network often have certificates of their own making.
+/// mpv's options for opening `source`; plain http can redirect to https. Hosts on this computer or network often have certificates of their own making.
 pub fn options(source: &str) -> Vec<(String, String)> {
-    if !url::Url::parse(source).is_ok_and(|u| u.scheme() == "https" && !crate::public_net::is_local_url(&u)) {
+    if !url::Url::parse(source).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::public_net::is_local_url(&u)) {
         return vec![];
     }
     let mut o = vec![("tls-verify".to_string(), "yes".to_string())];
@@ -54,8 +56,10 @@ mod tests {
 
     #[test]
     fn public_https_is_checked() {
-        assert_eq!(options("https://a.example/v.mkv")[0], ("tls-verify".into(), "yes".into()));
-        for s in ["http://a.example/v.mkv", "https://192.168.1.2/v.mkv", "/v/a.mkv"] {
+        for s in ["https://a.example/v.mkv", "http://a.example/v.mkv"] {
+            assert_eq!(options(s)[0], ("tls-verify".into(), "yes".into()), "{s}");
+        }
+        for s in ["https://192.168.1.2/v.mkv", "/v/a.mkv"] {
             assert!(options(s).is_empty(), "{s}");
         }
     }
