@@ -210,7 +210,6 @@ impl App {
         if let Some((url, new)) = update
             && self.addons.iter().any(|(u, m)| *u == url && same_addon(m, &new))
         {
-            self.addon_updates.retain(|(u, _)| *u != url);
             self.handle(&ctx, Msg::Installed(url, new, None));
         }
         if let Some((old, new)) = replace {

@@ -276,9 +276,27 @@ impl Db {
 
     /// Also lets Stremio imports add it again (see [`Db::remove_addon`]).
     pub fn add_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
-        self.clear_mark(Mark::Unaddon, transport_url)?;
+        self.save_addon(transport_url, manifest)?;
         self.touch();
+        Ok(())
+    }
+
+    fn save_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
+        self.clear_mark(Mark::Unaddon, transport_url)?;
         self.import_addon(transport_url, manifest)
+    }
+
+    /// Commit an installation, any replaced URL and the resulting priority together.
+    pub fn install_addon(&self, url: &str, manifest: &Manifest, replaces: Option<&str>, order: &[String]) -> Result<()> {
+        self.transaction(|| {
+            self.save_addon(url, manifest)?;
+            if let Some(old) = replaces.filter(|old| *old != url) {
+                self.uninstall_addon(old)?;
+            }
+            self.save_addon_order(order)
+        })?;
+        self.touch();
+        Ok(())
     }
 
     /// An addon from an import: not a change made here.
@@ -295,10 +313,12 @@ impl Db {
     /// Remembered ([`Mark::Unaddon`]), so an import doesn't reinstall it and an account sync removes it there.
     pub fn remove_addon(&self, transport_url: &str) -> Result<()> {
         self.touch();
-        self.transaction(|| {
-            self.drop_addon(transport_url)?;
-            self.mark(Mark::Unaddon, transport_url)
-        })
+        self.transaction(|| self.uninstall_addon(transport_url))
+    }
+
+    fn uninstall_addon(&self, transport_url: &str) -> Result<()> {
+        self.drop_addon(transport_url)?;
+        self.mark(Mark::Unaddon, transport_url)
     }
 
     /// Uninstall without remembering it, for an addon removed on the account.
@@ -310,10 +330,12 @@ impl Db {
     /// Store `urls` (installed addon transport URLs) as the addon priority order, first = highest.
     pub fn reorder_addons(&self, urls: &[String]) -> Result<()> {
         self.touch();
-        self.transaction(|| {
-            self.set_addon_positions(urls)?;
-            crate::settings::ADDONS_REORDERED.set(self, &self.now_ms()?)
-        })
+        self.transaction(|| self.save_addon_order(urls))
+    }
+
+    fn save_addon_order(&self, urls: &[String]) -> Result<()> {
+        self.set_addon_positions(urls)?;
+        crate::settings::ADDONS_REORDERED.set(self, &self.now_ms()?)
     }
 
     /// [`Db::reorder_addons`] for an order that comes from the account: not a change made here.
