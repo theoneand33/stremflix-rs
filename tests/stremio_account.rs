@@ -622,6 +622,26 @@ fn unreadable_episode_fields_do_not_clear_watched_history() {
 }
 
 #[test]
+fn episode_merge_keeps_local_marks_for_mixed_video_ids() {
+    use stremflix_rs::{key, settings, stremio_import::{encode_bitfield, watched_videos}};
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    let show = MetaPreview { id: "tt2".into(), kind: "series".into(), ..Default::default() };
+    let videos: Vec<Video> = serde_json::from_value(json!([
+        {"id":"tt2:1:1","season":1,"episode":1},
+        {"id":"opaque-a","season":1,"episode":2},
+        {"id":"opaque-b","season":1,"episode":3}
+    ])).unwrap();
+    let series = key::item(&show.kind, &show.id);
+    db.set_watched(&key::item(&show.kind, "opaque-a"), true).unwrap();
+    db.set_watched(&key::item(&show.kind, "opaque-b"), false).unwrap();
+    let remote = encode_bitfield(&videos, |v| v.id != "opaque-a");
+    settings::ACCOUNT_EPISODES.set_at(&db, &series, &remote).unwrap();
+    merge_episodes(&db, &show, &videos).unwrap();
+    let upload = settings::EPISODES_UPLOAD.get_at(&db, &series).unwrap().unwrap();
+    assert_eq!(watched_videos(&upload, &videos), ["tt2:1:1", "opaque-a"]);
+}
+
+#[test]
 fn episode_merge_only_signals_a_committed_new_upload() {
     use stremflix_rs::{key, settings};
     let dir = tempfile::tempdir().unwrap();
