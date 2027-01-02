@@ -17,8 +17,7 @@ pub trait ByteSource: Send + Sync {
     fn fetch(&self, pos: u64, keep: &dyn Fn() -> bool) -> bool;
 }
 
-/// How long a read waits for its missing bytes before the placeholder shows. mpv reads on past a frame it is about to
-/// show, so one at the edge of what is there arrives within this time.
+/// Minimum time for mpv to finish a frame when it reads ahead into a missing part.
 const GRACE: Duration = Duration::from_millis(50);
 
 /// How long the pointer rests on a missing part before it is fetched, so a sweep over the bar fetches nothing.
@@ -145,9 +144,10 @@ impl Gate {
             match (src.read(pos, buf), id) {
                 (Ok(Some(n)), _) => return Ok(n),
                 (Ok(None), Some(id)) => {
-                    self.pause(id, GRACE);
+                    // Give an available frame the entire rest period to arrive before reporting a miss.
+                    let rest = REST.saturating_sub(self.waited(id).unwrap_or_default());
+                    self.pause(id, GRACE.max(rest));
                     placeholder(id);
-                    self.pause(id, REST.saturating_sub(self.waited(id).unwrap_or_default()));
                     if !self.may_fetch(id) || !src.fetch(pos, &|| self.may_fetch(id)) {
                         return give_up();
                     }
@@ -310,8 +310,14 @@ pub(super) mod tests {
     fn missing_bytes_show_the_placeholder_then_arrive() {
         let src = Holey::new(vec![7; 100], 50..60);
         let began = Instant::now();
-        assert_eq!(read(&resting_on(1, true), &src, 50), (Ok(4), 1, 1));
-        assert!(began.elapsed() >= REST, "only fetched once the pointer rested");
+        let gate = resting_on(1, true);
+        let shown = AtomicUsize::new(0);
+        let result = gate.read(&src, 50, &mut [0; 4], &|| {
+            assert!(began.elapsed() >= REST, "read-ahead must not show a placeholder while the frame can still arrive");
+            assert_eq!(src.fetches.load(Ordering::Relaxed), 0);
+            shown.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!((result, shown.into_inner(), src.fetches.load(Ordering::Relaxed)), (Ok(4), 1, 1));
     }
 
     #[test]
