@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::addon::{magnet_peers, parse_magnet_hash};
 use crate::i18n::mark;
-use crate::library::MEDIA_EXTS;
+use crate::library::media_extension;
 
 mod nat_pmp;
 mod preview;
@@ -157,7 +157,7 @@ pub fn media_files(files: &[(String, u64)]) -> Vec<(usize, String, u64)> {
     let mut v: Vec<_> = files
         .iter()
         .enumerate()
-        .filter(|(_, (n, _))| n.rsplit_once('.').is_some_and(|(_, e)| MEDIA_EXTS.contains(&e.to_ascii_lowercase().as_str())))
+        .filter(|(_, (n, _))| n.rsplit_once('.').and_then(|(_, e)| media_extension(e)).is_some())
         .map(|(i, (n, l))| (i, n.clone(), *l))
         .collect();
     v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));

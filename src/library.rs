@@ -10,9 +10,14 @@ pub struct LibraryItem {
     pub title: String,
 }
 
+/// The canonical extension for a supported media type.
+pub(crate) fn media_extension(ext: &str) -> Option<&'static str> {
+    MEDIA_EXTS.iter().copied().find(|e| e.eq_ignore_ascii_case(ext))
+}
+
 /// Whether `path` has one of [`MEDIA_EXTS`], in any case.
 pub fn is_media(path: &Path) -> bool {
-    path.extension().and_then(|x| x.to_str()).is_some_and(|x| MEDIA_EXTS.contains(&x.to_ascii_lowercase().as_str()))
+    path.extension().and_then(|x| x.to_str()).and_then(media_extension).is_some()
 }
 
 #[derive(Debug, Default)]
