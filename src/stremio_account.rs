@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::addon::{AddonClient, Manifest, MetaPreview, Video, sanitize_text, valid_id};
 use crate::db::{Db, Mark, Marks, Progress, SavedTitle};
-use crate::stremio_import::{Import, decode_ordered, encode_ordered, ordered_videos, parse, watched_episodes};
+use crate::stremio_import::{Import, decode_ordered, decoded_episode_count, encode_ordered, ordered_videos, parse};
 use crate::{key, settings};
 
 pub const API_URL: &str = "https://api.strem.io/api/";
@@ -81,9 +81,11 @@ fn episodes(it: &Value) -> Option<&str> {
     it["state"]["watched"].as_str().filter(|f| !f.is_empty())
 }
 
-fn is_watched(it: &Value) -> bool {
-    WATCH_COUNTERS.into_iter().any(|k| it["state"][k].as_u64().is_some_and(|n| n > 0))
-        || episodes(it).is_some_and(|f| watched_episodes(f) > 0)
+fn watched_status(it: &Value) -> Option<bool> {
+    if WATCH_COUNTERS.into_iter().any(|k| it["state"][k].as_u64().is_some_and(|n| n > 0)) {
+        return Some(true);
+    }
+    episodes(it).map_or(Some(false), |f| decoded_episode_count(f).map(|n| n > 0))
 }
 
 /// A new history-only `libraryItem` in stremio-core's full shape, which its clients need to read it.
@@ -327,7 +329,7 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
     }
     for (k, at) in &up.watched {
         let Some(it) = item_or_new(&mut items, up, k) else { continue };
-        if is_watched(it) || at.is_some_and(|at| !newer(k, at)) {
+        if watched_status(it) != Some(false) || at.is_some_and(|at| !newer(k, at)) {
             continue;
         }
         (it["state"]["flaggedWatched"], it["state"]["timesWatched"]) = (1.into(), 1.into());
@@ -338,7 +340,7 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
     }
     for (k, at) in &up.unwatched {
         if let (Some(it), Some(at)) = (items.get_mut(k), at)
-            && is_watched(it)
+            && watched_status(it) == Some(true)
             && newer(k, *at)
         {
             (it["state"]["flaggedWatched"], it["state"]["timesWatched"]) = (0.into(), 0.into());
@@ -475,13 +477,12 @@ impl Synced {
             } else if !in_library(it) && (!history_only(it) || account_saved.contains(&k)) {
                 db.drop_saved_title(&k, changed)?;
             }
-            if !is_watched(it) {
-                db.drop_watched(&k, changed)?;
-            } else if older(&unwatched) {
-                db.clear_mark(Mark::Unwatched, &k)?;
-            } else if watched.get(&k) == Some(&None) {
+            match watched_status(it) {
+                Some(false) => db.drop_watched(&k, changed)?,
+                Some(true) if older(&unwatched) => db.clear_mark(Mark::Unwatched, &k)?,
                 // Now on both sides, so it can be dated: a later unwatch on the account applies here.
-                db.mark_at(Mark::Watched, &k, changed)?;
+                Some(true) if watched.get(&k) == Some(&None) => db.mark_at(Mark::Watched, &k, changed)?,
+                _ => {}
             }
             let kind = it["type"].as_str().unwrap_or_default();
             if it["state"]["timeOffset"].as_f64() == Some(0.0)
