@@ -384,8 +384,16 @@ impl Db {
 
     /// All marks of one kind.
     pub fn marks(&self, mark: Mark) -> Result<Marks> {
+        self.marks_under(mark, "")
+    }
+
+    /// Restrict the lookup to a key prefix while keeping the full item keys in the result.
+    pub(crate) fn marks_under(&self, mark: Mark, prefix: &str) -> Result<Marks> {
         let at = |v: String| v.parse::<f64>().ok().filter(|at| *at > 1.0).map(ms);
-        Ok(self.settings_under(&mark.key(""))?.into_iter().map(|(k, v)| (k, at(v))).collect())
+        Ok(self.settings_under(&mark.key(prefix))?.into_iter().map(|(mut k, v)| {
+            k.insert_str(0, prefix);
+            (k, at(v))
+        }).collect())
     }
 
     /// Mark `key` now.
