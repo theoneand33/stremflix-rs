@@ -337,6 +337,57 @@ fn watched_round_trip() {
 }
 
 #[test]
+fn empty_playback_edits_leave_sync_idle() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    let missing = stremflix_rs::key::item("movie", "missing");
+    let gone = db.remove_progress(&missing).unwrap();
+    assert!(gone.is_empty());
+    db.restore_progress(&gone).unwrap();
+    db.set_watched_many(&[], true).unwrap();
+    assert!(!db.take_changed());
+}
+
+#[test]
+fn playback_sync_follows_committed_progress_and_watched_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let episode = |n| Progress {
+        key: stremflix_rs::key::item("series", &format!("tt1:1:{n}")), title: "Episode".into(),
+        source: "s".into(), position: 10.0, duration: 90.0, poster: None,
+    };
+    let (first, next) = (episode(1), episode(2));
+    db.save_progress(&first).unwrap();
+    assert!(db.take_changed());
+    conn.execute_batch("CREATE TRIGGER reject_save BEFORE INSERT ON progress BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+    assert!(db.save_progress(&next).is_err());
+    assert!(db.finish_episode(&first.key, &next, "tt1").is_err());
+    assert!(!db.take_changed());
+    assert_eq!(db.progress(&first.key).unwrap(), Some(first.clone()));
+    assert!(db.watched_keys().unwrap().is_empty());
+
+    conn.execute_batch("CREATE TRIGGER reject_remove BEFORE DELETE ON progress BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+    assert!(db.set_watched_many(&[next.key.clone(), first.key.clone()], true).is_err());
+    assert!(db.remove_progress(&first.key).is_err());
+    assert!(db.watched_keys().unwrap().is_empty());
+    assert!(!db.take_changed());
+    conn.execute_batch("DROP TRIGGER reject_remove").unwrap();
+    let gone = db.remove_progress(&first.key).unwrap();
+    assert!(db.take_changed());
+    assert!(db.restore_progress(&gone).is_err());
+    assert!(!db.take_changed());
+    conn.execute_batch("DROP TRIGGER reject_save").unwrap();
+    db.restore_progress(&gone).unwrap();
+    assert!(db.take_changed());
+    db.restore_progress(&gone).unwrap();
+    assert!(!db.take_changed(), "the resume point already exists");
+    db.finish_episode(&first.key, &next, "tt1").unwrap();
+    assert!(db.take_changed());
+    assert!(db.watched_keys().unwrap().contains(&first.key));
+}
+
+#[test]
 fn set_watched_many_marks_all_and_clears_progress() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("m.db")).unwrap();
