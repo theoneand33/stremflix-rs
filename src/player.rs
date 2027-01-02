@@ -708,14 +708,23 @@ fn pick_sub(subs: &[(String, String)], slang: &str) -> Option<usize> {
     }
     slang.split(',').find_map(|want| {
         let variant = lang::variant(want);
-        subs.iter().enumerate().filter_map(|(i, (_, tag))| {
-            let code = primary(tag).eq_ignore_ascii_case(primary(want));
+        let wanted_code = primary(want);
+        let mut best = None;
+        for (i, (_, tag)) in subs.iter().enumerate() {
+            let code = primary(tag).eq_ignore_ascii_case(wanted_code);
             if !code && !lang::same(want, tag) {
-                return None;
+                continue;
             }
-            let exact = variant.is_some() && lang::variant(tag) == variant;
-            Some((!exact, !code, i))
-        }).min().map(|(_, _, i)| i)
+            let exact = variant.is_none() || lang::variant(tag) == variant;
+            if exact && code {
+                return Some(i);
+            }
+            let rank = (!exact, !code, i);
+            if best.is_none_or(|b| rank < b) {
+                best = Some(rank);
+            }
+        }
+        best.map(|(_, _, i)| i)
     })
 }
 
