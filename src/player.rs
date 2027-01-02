@@ -678,27 +678,27 @@ fn language_code(s: &str) -> bool {
     (2..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
+fn valid_language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    language_code(parts.next().unwrap_or_default()) && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Validates a language preference for mpv's `alang`/`slang`: up to 8 comma-separated
 /// tokens like `en`, `eng`, `pt-BR`. Returns the normalized list (empty clears the preference).
 pub fn valid_langs(s: &str) -> Option<String> {
     let tokens: Vec<&str> = s.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
-    let ok = |t: &str| {
-        let mut parts = t.split('-');
-        let head = parts.next().unwrap_or("");
-        language_code(head) && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
-    };
-    (tokens.len() <= 8 && tokens.iter().all(|t| ok(t))).then(|| tokens.join(","))
+    (tokens.len() <= 8 && tokens.iter().all(|t| valid_language_tag(t))).then(|| tokens.join(","))
 }
 
 /// `slang` with `lang` moved to the front (case-insensitive dedupe, max 8); None if the result isn't a valid preference.
 pub fn prefer_lang(slang: &str, lang: &str) -> Option<String> {
-    let lang = lang.trim();
-    if lang.is_empty() {
+    let lang = lang.trim().replace('_', "-");
+    if !valid_language_tag(&lang) {
         return None;
     }
     let rest = valid_langs(slang).unwrap_or_default();
-    let list: Vec<&str> = std::iter::once(lang).chain(rest.split(',').filter(|x| !x.is_empty() && !x.eq_ignore_ascii_case(lang))).take(8).collect();
-    valid_langs(&list.join(","))
+    let list: Vec<&str> = std::iter::once(lang.as_str()).chain(rest.split(',').filter(|x| !x.is_empty() && !x.eq_ignore_ascii_case(&lang))).take(8).collect();
+    Some(list.join(","))
 }
 
 /// Within each preference, favor the requested variant, then the original language code over aliases.
@@ -1682,6 +1682,9 @@ mod tests {
 
     #[test]
     fn prefer_lang_moves_choice_first() {
+        assert_eq!(prefer_lang("fr,pt-BR,en", "pt_BR").as_deref(), Some("pt-BR,fr,en"));
+        assert_eq!(prefer_lang("fr", " es_419 ").as_deref(), Some("es-419,fr"));
+        assert_eq!(prefer_lang("fr", "en,de"), None);
         assert_eq!(prefer_lang("fr,EN,de", "en").as_deref(), Some("en,fr,de"));
         assert_eq!(prefer_lang("", "pt-BR").as_deref(), Some("pt-BR"));
         assert_eq!(prefer_lang("bad!", "en").as_deref(), Some("en"));
