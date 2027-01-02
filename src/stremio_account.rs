@@ -66,10 +66,14 @@ fn in_library(it: &Value) -> bool {
     !history_only(it) && it["removed"] != true
 }
 
-/// A missing or null watched field means no marks. A malformed state cannot tell us that.
+const WATCH_COUNTERS: [&str; 2] = ["flaggedWatched", "timesWatched"];
+
+/// As in the importer, absent counters default to zero. Malformed counters cannot confirm an unwatch.
 fn readable_state(it: &Value) -> bool {
     let state = &it["state"];
-    state.is_object() && (state["watched"].is_null() || state["watched"].is_string())
+    state.is_object()
+        && (state["watched"].is_null() || state["watched"].is_string())
+        && WATCH_COUNTERS.into_iter().all(|k| state.get(k).is_none_or(Value::is_u64))
 }
 
 /// The watched-episodes bitfield of a series.
@@ -78,8 +82,8 @@ fn episodes(it: &Value) -> Option<&str> {
 }
 
 fn is_watched(it: &Value) -> bool {
-    let n = |k: &str| it["state"][k].as_u64().unwrap_or(0);
-    n("flaggedWatched") > 0 || n("timesWatched") > 0 || episodes(it).is_some_and(|f| watched_episodes(f) > 0)
+    WATCH_COUNTERS.into_iter().any(|k| it["state"][k].as_u64().is_some_and(|n| n > 0))
+        || episodes(it).is_some_and(|f| watched_episodes(f) > 0)
 }
 
 /// A new history-only `libraryItem` in stremio-core's full shape, which its clients need to read it.

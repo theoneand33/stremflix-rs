@@ -487,14 +487,35 @@ fn addons_are_added_removed_and_ordered_on_every_device() {
 #[test]
 fn local_saves_do_not_replace_unreadable_account_items() {
     let at = ms("2026-01-01T00:00:00Z");
-    let up = Upload { saved: vec![(title("tt1"), at), (title("tt2"), at), (title("tt3"), at)], ..Default::default() };
+    let up = Upload { saved: ["tt1", "tt2", "tt3", "tt4"].map(|id| (title(id), at)).into(), ..Default::default() };
     let remote = json!([
         {"_id":"tt1","type":"movie","state":null},
-        {"_id":"tt2","type":"movie","state":{"watched":false},"_mtime":"2025-01-01T00:00:00Z"}
+        {"_id":"tt2","type":"movie","state":{"watched":false},"_mtime":"2025-01-01T00:00:00Z"},
+        {"_id":"tt4","type":"movie","temp":true,"state":{"timesWatched":"1"},"_mtime":"2025-01-01T00:00:00Z"}
     ]);
     let changes = library_changes(&up, &remote);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["_id"], "tt3");
+}
+
+#[test]
+fn malformed_watch_counts_cannot_clear_a_local_movie_mark() {
+    let (account, server) = serve(json!([]));
+    let device = Device::new(&account);
+    let key = stremflix_rs::key::item("movie", "tt1");
+    device.db.set_watched(&key, true).unwrap();
+    let sync = |state: Value| {
+        server.lock().unwrap().library = vec![json!({
+            "_id":"tt1", "type":"movie", "name":"Film", "_mtime":"2999-01-01T00:00:00Z", "state":state
+        })];
+        assert_eq!(device.sync(), (false, 0));
+    };
+    for state in [json!({"timesWatched":"1"}), json!({"flaggedWatched":"1"}), json!({"timesWatched":-1}), json!({"flaggedWatched":null})] {
+        sync(state);
+        assert!(device.watched(&key));
+    }
+    sync(json!({"timesWatched":0}));
+    assert!(!device.watched(&key));
 }
 
 #[test]
