@@ -1166,8 +1166,9 @@ impl Db {
 
     /// Keys marked watched here or imported from Stremio (a movie imported as watched counts).
     pub fn watched_keys(&self) -> Result<std::collections::HashSet<String>> {
+        // The HashSet already deduplicates titles marked both locally and on Stremio.
         let mut st = self.conn.prepare(
-            "SELECT substr(key, 9) FROM settings WHERE key LIKE 'watched:%' UNION SELECT key FROM watched",
+            "SELECT substr(key, 9) FROM settings WHERE key LIKE 'watched:%' UNION ALL SELECT key FROM watched",
         )?;
         Ok(st.query_map([], |r| r.get::<_, String>(0))?.filter_map(logged).collect())
     }

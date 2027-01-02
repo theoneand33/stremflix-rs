@@ -381,6 +381,13 @@ fn watched_round_trip() {
     assert!(db.watched_keys().unwrap().contains("movie:tt9"));
     db.set_watched("movie:tt9", false).unwrap();
     assert!(db.watched_keys().unwrap().is_empty());
+
+    // A local mark and an imported record for the same movie count once.
+    db.save_watched(&w, "2024-01-01T00:00:00Z").unwrap();
+    db.set_watched(&w.key, true).unwrap();
+    assert_eq!(db.watched_keys().unwrap(), [w.key.clone()].into());
+    db.set_watched("movie:tt9", false).unwrap();
+    assert!(db.watched_keys().unwrap().is_empty());
 }
 
 #[test]
