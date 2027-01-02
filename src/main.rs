@@ -1157,20 +1157,21 @@ impl App {
             }
             Msg::Installed(url, m, replaces) => {
                 let feedback = self.adding.remove(&url).flatten();
-                let saved = self.db.add_addon(&url, &m);
-                if let Err(e) = &saved {
-                    report(&mut self.error, format!("saving addon: {e:#}"));
-                } else if let Some(feedback) = feedback {
-                    feedback.start(ctx);
-                }
                 // Keep the addon's priority: an update stays in place, a reconfigured one takes the old URL's place, a new one goes last.
                 let is_slot = |u: &String| *u == url || replaces.as_ref() == Some(u);
                 let slot = self.addons.iter().position(|(u, _)| is_slot(u)).unwrap_or(self.addons.len());
+                let mut urls: Vec<_> = self.addons.iter().filter(|(u, _)| !is_slot(u)).map(|(u, _)| u.clone()).collect();
+                urls.insert(slot, url.clone());
+                if let Err(e) = self.db.install_addon(&url, &m, replaces.as_deref(), &urls) {
+                    report(&mut self.error, format!("saving addon: {e:#}"));
+                    return;
+                }
+                if let Some(feedback) = feedback {
+                    feedback.start(ctx);
+                }
+                self.addon_updates.retain(|(u, _)| !is_slot(u));
                 self.addons.retain(|(u, _)| !is_slot(u));
-                if let Some(old) = replaces {
-                    if old != url && saved.is_ok() {
-                        let _ = self.db.remove_addon(&old);
-                    }
+                if replaces.is_some() {
                     self.configuring = None;
                 }
                 // An install from Store keeps whatever is typed in the URL box.
@@ -1178,12 +1179,6 @@ impl App {
                     self.addon_url.clear();
                 }
                 self.addons.insert(slot, (url, m));
-                if saved.is_ok() {
-                    let urls: Vec<String> = self.addons.iter().map(|(u, _)| u.clone()).collect();
-                    if let Err(e) = self.db.reorder_addons(&urls) {
-                        report(&mut self.error, format!("saving addon order: {e:#}"));
-                    }
-                }
                 self.build_rows(ctx);
                 self.fetch_recent_posters(ctx);
             }
@@ -5040,6 +5035,60 @@ mod tests {
         click_on(&mut app, &ctx, App::ui_addons, "Move First down");
         assert_eq!(app.addons[0].1.name, "Second");
         assert_eq!(app.db.addons().unwrap()[0].1.name, "Second");
+    }
+
+    #[test]
+    fn failed_installs_keep_the_typed_url_or_pending_update() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let url = "https://a.example/manifest.json".to_string();
+        let mut m = stremflix_rs::addon::parse_manifest(br#"{"id":"a","version":"1","name":"A","resources":["stream"],"types":["movie"]}"#).unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("stremflix-rs.db")).unwrap();
+        app.addon_url = url.clone();
+        for version in ["1", "2"] {
+            m.version = version.into();
+            if !app.addons.is_empty() {
+                app.addon_updates.push((url.clone(), Ok(m.clone())));
+            }
+            let install = || Msg::Installed(url.clone(), m.clone(), None);
+            let before = app.addons.clone();
+            let pending = app.addon_updates.clone();
+            let typed = app.addon_url.clone();
+            db.execute_batch("CREATE TRIGGER reject_install BEFORE INSERT ON addons BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+            app.handle(&ctx, install());
+            assert!(app.error.take().is_some());
+            assert_eq!(app.addons, before);
+            assert_eq!(app.addon_updates, pending);
+            assert_eq!(app.addon_url, typed);
+            db.execute_batch("DROP TRIGGER reject_install").unwrap();
+            app.handle(&ctx, install());
+            assert_eq!(app.addons, [(url.clone(), m.clone())]);
+            assert!(app.addon_updates.is_empty() && app.addon_url.is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_reconfiguration_preserves_the_old_addon_and_retry() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        let m = stremflix_rs::addon::parse_manifest(br#"{"id":"a","version":"1","name":"A","resources":["stream"],"types":["movie"]}"#).unwrap();
+        let old = "https://old.example/manifest.json".to_string();
+        let new = "https://new.example/manifest.json".to_string();
+        app.handle(&ctx, Msg::Installed(old.clone(), m.clone(), None));
+        app.configuring = Some((old.clone(), new.clone()));
+        let replace = || Msg::Installed(new.clone(), m.clone(), Some(old.clone()));
+        let db = rusqlite::Connection::open(dir.path().join("stremflix-rs.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER reject_order BEFORE UPDATE OF position ON addons BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+        app.handle(&ctx, replace());
+        assert!(app.error.is_some());
+        assert_eq!(app.configuring, Some((old.clone(), new.clone())));
+        assert_eq!(app.addons, [(old.clone(), m.clone())]);
+        assert_eq!(app.db.addons().unwrap(), app.addons);
+        db.execute_batch("DROP TRIGGER reject_order").unwrap();
+        app.handle(&ctx, replace());
+        assert!(app.configuring.is_none());
+        assert_eq!(app.addons, [(new, m)]);
+        assert_eq!(app.db.addons().unwrap(), app.addons);
     }
 
     #[test]
