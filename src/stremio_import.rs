@@ -334,16 +334,29 @@ pub fn encode_bitfield(videos: &[Video], watched: impl Fn(&Video) -> bool) -> Op
 
 /// Ids of `videos` marked watched in a stremio-core bitfield, re-aligned on its anchor; an unknown anchor marks nothing.
 pub fn watched_videos(field: &str, videos: &[Video]) -> Vec<String> {
-    let Some((anchor, len, bits)) = decode_bitfield(field) else { return Vec::new() };
+    decoded_watched_videos(field, videos).unwrap_or_default()
+}
+
+/// Sync must distinguish an explicit empty selection from a field it cannot map.
+pub(crate) fn decoded_watched_videos(field: &str, videos: &[Video]) -> Option<Vec<String>> {
+    let (anchor, len, bits) = decode_bitfield(field)?;
+    if len == 0 {
+        return None;
+    }
     let ids = ordered_videos(videos);
-    let Some(at) = ids.iter().position(|v| v.id == anchor) else { return Vec::new() };
+    let at = ids.iter().position(|v| v.id == anchor)?;
     // Bit `i + offset` of the stored field is video `i` now (episodes may have been added since).
     let offset = len as isize - at as isize - 1;
-    ids.iter()
+    let watched: Vec<_> = ids.iter()
         .enumerate()
         .filter(|&(i, _)| usize::try_from(i as isize + offset).is_ok_and(|j| j < len && bit(&bits, j)))
         .map(|(_, v)| v.id.clone())
-        .collect()
+        .collect();
+    // All marked bits may have shifted outside this addon's episode list.
+    if watched.is_empty() && (0..len).any(|i| bit(&bits, i)) {
+        return None;
+    }
+    Some(watched)
 }
 
 /// Build an import from Stremio's localStorage values. Addon and stream data came from addons,

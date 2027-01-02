@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::addon::{AddonClient, Manifest, MetaPreview, Video, sanitize_text, valid_id};
 use crate::db::{Db, Mark, Marks, Progress, SavedTitle};
-use crate::stremio_import::{Import, encode_bitfield, ordered_videos, parse, watched_episodes, watched_videos};
+use crate::stremio_import::{Import, decoded_watched_videos, encode_bitfield, ordered_videos, parse, watched_episodes};
 use crate::{key, settings};
 
 pub const API_URL: &str = "https://api.strem.io/api/";
@@ -478,11 +478,7 @@ fn set_or_clear(db: &Db, setting: &settings::Setting<Option<String>>, key: &str,
 pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result<()> {
     let k = key::item(&series.kind, &series.id);
     let (account, base) = (settings::ACCOUNT_EPISODES.get_at(db, &k)?, settings::EPISODES_BASE.get_at(db, &k)?);
-    // `None` when the field's anchor isn't one of `videos` (another addon's list), so it says nothing about them.
-    let decode = |f: &str| -> Option<HashSet<String>> {
-        let ids = watched_videos(f, videos);
-        (!ids.is_empty() || watched_episodes(f) == 0).then(|| ids.into_iter().collect())
-    };
+    let decode = |f: &str| decoded_watched_videos(f, videos).map(|ids| ids.into_iter().collect::<HashSet<_>>());
     let Some(there) = account.as_deref().map_or(Some(HashSet::new()), decode) else { return Ok(()) };
     let before = base.as_deref().and_then(decode);
     let (marks, unmarked) = (db.marks(Mark::Watched)?, db.marks(Mark::Unwatched)?);

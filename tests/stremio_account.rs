@@ -485,6 +485,33 @@ fn addons_are_added_removed_and_ordered_on_every_device() {
 }
 
 #[test]
+fn unreadable_episode_fields_do_not_clear_watched_history() {
+    use stremflix_rs::{key, settings, stremio_import::encode_bitfield};
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    let show = MetaPreview { id: "tt2".into(), kind: "series".into(), ..Default::default() };
+    let videos: Vec<Video> = serde_json::from_value(json!([{"id":"tt2:1:1"}])).unwrap();
+    let series = key::item(&show.kind, &show.id);
+    let episode = key::item(&show.kind, &videos[0].id);
+    let merge = |field: String| {
+        settings::ACCOUNT_EPISODES.set_at(&db, &series, &Some(field)).unwrap();
+        merge_episodes(&db, &show, &videos).unwrap();
+    };
+    let full = encode_bitfield(&videos, |_| true).unwrap();
+    let empty = encode_bitfield(&videos, |_| false).unwrap();
+    merge(full.clone());
+    let payload = empty.rsplit_once(':').unwrap().1;
+    // The anchor maps to the second bit, but only the first (missing) episode is marked.
+    let shifted = format!("tt2:1:1:2:{}", full.rsplit_once(':').unwrap().1);
+    for bad in ["bad".into(), format!("unknown:1:{payload}"), format!("tt2:1:1:0:{payload}"), shifted] {
+        merge(bad);
+        assert!(db.watched_keys().unwrap().contains(&episode));
+        assert_eq!(settings::EPISODES_BASE.get_at(&db, &series).unwrap().as_ref(), Some(&full));
+    }
+    merge(empty);
+    assert!(!db.watched_keys().unwrap().contains(&episode));
+}
+
+#[test]
 fn watched_episodes_merge_both_ways() {
     let (account, server) = serve(json!([]));
     let (a, b) = (Device::new(&account), Device::new(&account));
