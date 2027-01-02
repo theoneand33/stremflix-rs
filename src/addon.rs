@@ -635,10 +635,20 @@ pub fn parse_magnet_hash(m: &str) -> Option<String> {
     Some(if last.len() == "urn:btih:".len() + 32 { data_encoding::BASE32.encode(&id.0) } else { id.as_string() })
 }
 
-/// Add a file selection to the query, before any fragment, preserving tracker and display-name encoding.
+/// Replace all file selections without re-encoding trackers or the display name.
 pub fn magnet_with_file(magnet: &str, index: usize) -> String {
-    let (query, fragment) = magnet.split_at(magnet.find('#').unwrap_or(magnet.len()));
-    format!("{query}&so={index}{fragment}")
+    let (head, fragment) = magnet.split_at(magnet.find('#').unwrap_or(magnet.len()));
+    let (prefix, query) = head.split_at(head.find('?').map_or(head.len(), |i| i + 1));
+    let mut out = String::from(prefix);
+    for pair in query.split('&') {
+        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+        if !percent_encoding::percent_decode_str(key).eq(*b"so") {
+            out.push_str(pair);
+            out.push('&');
+        }
+    }
+    out.push_str(&format!("so={index}{fragment}"));
+    out
 }
 
 /// The display name (`dn`) of a magnet link, sanitized; `None` without one.
