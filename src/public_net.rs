@@ -46,12 +46,36 @@ pub fn redirects() -> reqwest::redirect::Policy {
 }
 
 /// Resolves names as the system does, without their local addresses.
-pub struct PublicDns;
+pub struct PublicDns {
+    /// Hosts of the proxies set in the environment, which reqwest uses by itself and looks up here too. They are often local.
+    proxies: Vec<String>,
+}
+
+impl PublicDns {
+    pub fn new() -> Self {
+        let set = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].into_iter().flat_map(|k| [k.to_string(), k.to_ascii_lowercase()]).filter_map(|k| std::env::var(k).ok());
+        Self { proxies: set.filter_map(|v| proxy_host(&v)).collect() }
+    }
+}
+
+impl Default for PublicDns {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The host in a proxy variable, which may lack the scheme.
+fn proxy_host(v: &str) -> Option<String> {
+    let v = v.trim();
+    let url = if v.contains("://") { Url::parse(v) } else { Url::parse(&format!("http://{v}")) };
+    Some(url.ok()?.host_str()?.to_ascii_lowercase())
+}
 
 impl reqwest::dns::Resolve for PublicDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let proxy = self.proxies.iter().any(|p| p.eq_ignore_ascii_case(name.as_str()));
         Box::pin(async move {
-            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|a| !is_local_ip(a.ip())).collect();
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|a| proxy || !is_local_ip(a.ip())).collect();
             if found.is_empty() {
                 return Err("the host has no public address".into());
             }
@@ -77,6 +101,16 @@ mod tests {
     #[tokio::test]
     async fn names_of_this_computer_do_not_resolve() {
         use reqwest::dns::Resolve;
-        assert!(PublicDns.resolve("localhost".parse().unwrap()).await.is_err());
+        let resolve = |proxies: Vec<String>| async move { PublicDns { proxies }.resolve("localhost".parse().unwrap()).await.is_ok() };
+        assert!(!resolve(vec![]).await);
+        assert!(resolve(proxy_host("localhost:3128").into_iter().collect()).await, "the proxy's own host");
+    }
+
+    #[test]
+    fn proxy_variables_with_and_without_a_scheme() {
+        for v in ["http://user:pw@Proxy.corp.lan:3128", "proxy.corp.lan:3128", " socks5h://proxy.corp.lan "] {
+            assert_eq!(proxy_host(v).as_deref(), Some("proxy.corp.lan"), "{v}");
+        }
+        assert_eq!(proxy_host(""), None);
     }
 }

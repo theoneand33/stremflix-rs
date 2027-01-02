@@ -1336,7 +1336,7 @@ impl AddonClient {
         }
         ensure!(!crate::public_net::is_local_url(url), "an addon linked to a local address");
         // A proxy looks names up itself, and this would only keep the proxy's own host from resolving.
-        Self::built(&self.public, |b| if proxy().is_some() { b } else { b.dns_resolver(crate::public_net::PublicDns) })
+        Self::built(&self.public, |b| if proxy().is_some() { b } else { b.dns_resolver(crate::public_net::PublicDns::new()) })
     }
 
     fn built(client: &LazyClient, with: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder) -> Result<&reqwest::Client> {
