@@ -460,7 +460,7 @@ pub struct Player {
     fetching: Vec<(String, String, Adding)>,
     /// A subtitle track, or none, was chosen since the file opened.
     sid_set: Cell<bool>,
-    /// `subs` still being fetched or opened, and those that opened.
+    /// `subs` still being opened, and those that opened.
     subs_opening: usize,
     subs_opened: usize,
     /// The state [`suspend`](Self::suspend) left off at.
@@ -1302,16 +1302,11 @@ impl Player {
         if crate::addon::safe_http_url(url).is_none() {
             return self.sub_add(url, "", lang, how);
         }
-        match self.remote.get(url) {
-            Some(Ok(path)) => self.sub_add(&path.to_string_lossy(), &remote_subs::title(url), lang, how),
-            Some(Err(e)) => bail!("subtitle: {e}"),
-            None => {
-                // Counted as opening: `ready` waits for it.
-                self.subs_opening += usize::from(how != Adding::Asked);
-                self.fetching.push((url.into(), lang.into(), how));
-                Ok(())
-            }
-        }
+        // Starts the request. `add_fetched` takes it from there, also when the file is here already: that keeps the order.
+        let _ = self.remote.get(url);
+        // `ready` waits for it.
+        self.fetching.push((url.into(), lang.into(), how));
+        Ok(())
     }
 
     fn sub_add(&mut self, path: &str, title: &str, lang: &str, how: Adding) -> Result<()> {
@@ -1324,29 +1319,35 @@ impl Player {
         Ok(())
     }
 
-    /// Hand mpv the subtitles that were fetched since the last call.
+    /// Hand mpv the subtitles that were fetched, in the addons' order: a series' remembered choice is the first that fits, and
+    /// must not depend on which came first. Only what is to be shown doesn't wait for those before it.
     fn add_fetched(&mut self) {
-        for (url, res) in self.remote.arrived() {
-            let (waiting, rest) = std::mem::take(&mut self.fetching).into_iter().partition(|(u, ..)| *u == url);
-            self.fetching = rest;
-            for (_, lang, how) in waiting {
-                let how = match how {
-                    Adding::Opened { select } => {
-                        self.subs_opening = self.subs_opening.saturating_sub(1);
-                        // The viewer chose another track, or none, while it was on its way.
-                        Adding::Opened { select: select && !self.sid_set.get() }
-                    }
-                    Adding::Asked => how,
-                };
-                let added = match &res {
-                    Ok(path) => self.sub_add(&path.to_string_lossy(), &remote_subs::title(&url), &lang, how),
-                    Err(e) => Err(anyhow::anyhow!("{e}")),
-                };
-                match added {
-                    Ok(()) => {}
-                    Err(e) if how == Adding::Asked => self.done.push((Asked::Subtitle, Err(format!("{e:#}")))),
-                    Err(e) => crate::elog!("subtitle {url}: {e:#}"),
+        self.remote.receive();
+        let mut held = false;
+        for (url, lang, how) in std::mem::take(&mut self.fetching) {
+            let shown = !matches!(how, Adding::Opened { select: false });
+            let res = match self.remote.get(&url) {
+                // One at a time: mpv opens several at once, and lists them as they get done.
+                Some(res) if shown || !held && self.subs_opening == 0 => res,
+                _ => {
+                    held = true;
+                    self.fetching.push((url, lang, how));
+                    continue;
                 }
+            };
+            let how = match how {
+                // The viewer chose another track, or none, while it was on its way.
+                Adding::Opened { select } => Adding::Opened { select: select && !self.sid_set.get() },
+                Adding::Asked => how,
+            };
+            let added = match res {
+                Ok(path) => self.sub_add(&path.to_string_lossy(), &remote_subs::title(&url), &lang, how),
+                Err(e) => Err(anyhow::anyhow!("{e}")),
+            };
+            match added {
+                Ok(()) => {}
+                Err(e) if how == Adding::Asked => self.done.push((Asked::Subtitle, Err(format!("{e:#}")))),
+                Err(e) => crate::elog!("subtitle {url}: {e:#}"),
             }
         }
     }

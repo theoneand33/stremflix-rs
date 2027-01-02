@@ -38,7 +38,7 @@ pub struct RemoteSubs {
 }
 
 impl RemoteSubs {
-    /// `wake` runs when [`arrived`](Self::arrived) has news.
+    /// `wake` runs when [`receive`](Self::receive) has news.
     pub fn new(client: AddonClient, rt: tokio::runtime::Handle, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = channel();
         Self { client, rt, wake, dir: None, files: HashMap::new(), tx, rx: Mutex::new(rx), slots: Arc::new(Semaphore::new(PARALLEL)), total: Arc::default(), asked: 0, tasks: JoinSet::new() }
@@ -85,13 +85,11 @@ impl RemoteSubs {
         }
     }
 
-    /// Subtitles that came, or failed, since the last call.
-    pub fn arrived(&mut self) -> Vec<(String, Fetched)> {
-        let new: Vec<_> = self.rx.get_mut().unwrap_or_else(|e| e.into_inner()).try_iter().collect();
-        for (url, res) in &new {
-            self.files.insert(url.clone(), Some(res.clone()));
+    /// Takes in what came, or failed, since the last call, for [`get`](Self::get) to return.
+    pub fn receive(&mut self) {
+        for (url, res) in self.rx.get_mut().unwrap_or_else(|e| e.into_inner()).try_iter() {
+            self.files.insert(url, Some(res));
         }
-        new
     }
 
     /// The URL that `path` was fetched from.
@@ -141,13 +139,13 @@ mod tests {
         let mut subs = RemoteSubs::new(AddonClient::new(), tokio::runtime::Handle::current(), Arc::new(|| {}));
         let (good, bad) = (format!("{base}/a.vtt"), format!("{base}/b.srt"));
         assert!(subs.get(&good).is_none() && subs.get(&good).is_none() && subs.get(&bad).is_none());
-        let mut came = vec![];
+        let pause = || tokio::time::sleep(std::time::Duration::from_millis(25));
         for _ in 0..400 {
-            came.extend(subs.arrived());
-            if came.len() == 2 {
+            subs.receive();
+            if subs.get(&good).is_some() && subs.get(&bad).is_some() {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            pause().await;
         }
         let path = subs.get(&good).unwrap().unwrap();
         assert_eq!((std::fs::read(&path).unwrap(), subs.url_of(path.to_str().unwrap())), (b"WEBVTT".to_vec(), Some(good.as_str())));
@@ -157,6 +155,13 @@ mod tests {
         subs.retry(&bad);
         assert!(subs.get(&good).is_some() && subs.get(&bad).is_none(), "only the failed one is asked for again");
         drop(subs);
-        assert!(!path.exists());
+        // A request still running holds the folder until it is cancelled.
+        for _ in 0..400 {
+            if !path.exists() {
+                return;
+            }
+            pause().await;
+        }
+        panic!("the files stay behind");
     }
 }
