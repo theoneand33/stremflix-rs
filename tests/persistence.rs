@@ -312,7 +312,9 @@ fn continue_watching_shows_each_series_once() {
         db.import_progress(&prog(k), &format!("2026-01-01T00:00:0{i}Z")).unwrap();
     }
     assert_eq!(keys(10), ["series:tt1:1:2", "series:ep-b", "series:tt2:1:1", "movie:tt9"]);
-    assert_eq!(keys(3).len(), 3, "older episodes don't use up the limit");
+    assert!(keys(0).is_empty());
+    assert_eq!(keys(3), ["series:tt1:1:2", "series:ep-b", "series:tt2:1:1"]);
+    assert_eq!(keys(4), ["series:tt1:1:2", "series:ep-b", "series:tt2:1:1", "movie:tt9"], "older episodes don't use up the limit");
     assert!(db.progress("series:tt1:1:1").unwrap().is_some(), "an older episode still resumes from its page");
 
     // The next episode takes the finished one's place, also when its old position is behind another episode's.
@@ -322,6 +324,10 @@ fn continue_watching_shows_each_series_once() {
     db.finish_episode("series:tt1:1:2", &Progress { position: 0.0, ..prog("series:tt1:1:3") }, "tt1").unwrap();
     assert_eq!(keys(1), ["series:tt1:1:3"]);
     assert_eq!(saved("series:tt1:1:3"), before, "its position isn't newer than one on the account");
+
+    let removed = db.remove_progress("series:ep-b").unwrap();
+    assert_eq!(removed.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["series:ep-b", "series:ep-a"]);
+    assert_eq!(keys(10), ["series:tt1:1:3", "series:tt2:1:1", "movie:tt9"]);
 }
 
 #[test]
