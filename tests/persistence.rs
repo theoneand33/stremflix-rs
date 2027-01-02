@@ -26,6 +26,19 @@ fn saving_an_unchanged_setting_skips_the_write() {
 }
 
 #[test]
+fn repeated_setting_operations_keep_keys_independent() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    db.set_setting("first", "one").unwrap();
+    db.set_setting("second", "two").unwrap();
+    assert_eq!(db.setting("first").unwrap().as_deref(), Some("one"));
+    db.remove_setting("first").unwrap();
+    assert_eq!(db.setting("first").unwrap(), None);
+    assert_eq!(db.setting("second").unwrap().as_deref(), Some("two"));
+    db.remove_setting("second").unwrap();
+    assert_eq!(db.setting("second").unwrap(), None);
+}
+
+#[test]
 fn data_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested/app.db");
