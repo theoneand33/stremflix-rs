@@ -299,6 +299,59 @@ fn set_watched_many_marks_all_and_clears_progress() {
 }
 
 #[test]
+fn failed_addon_edits_preserve_sync_state() {
+    use stremflix_rs::db::Mark;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let url = "https://a.example/manifest.json";
+    let m = parse_manifest(br#"{"id":"a","version":"1","name":"A","resources":["stream"],"types":["movie"]}"#).unwrap();
+    db.add_addon(url, &m).unwrap();
+    assert!(db.take_changed());
+    conn.execute_batch("
+        CREATE TRIGGER reject_move BEFORE UPDATE OF position ON addons BEGIN SELECT RAISE(FAIL, 'full'); END;
+        CREATE TRIGGER reject_remove BEFORE DELETE ON addons BEGIN SELECT RAISE(FAIL, 'full'); END;
+        CREATE TRIGGER reject_add BEFORE INSERT ON addons BEGIN SELECT RAISE(FAIL, 'full'); END;
+    ").unwrap();
+    assert!(db.reorder_addons(&[url.into()]).is_err());
+    assert!(db.remove_addon(url).is_err());
+    assert!(!db.take_changed());
+    conn.execute_batch("DROP TRIGGER reject_remove").unwrap();
+    db.remove_addon(url).unwrap();
+    assert!(db.take_changed());
+    assert!(db.add_addon(url, &m).is_err());
+    assert!(db.marks(Mark::Unaddon).unwrap().contains_key(url));
+    assert!(!db.take_changed());
+    conn.execute_batch("DROP TRIGGER reject_add").unwrap();
+    db.add_addon(url, &m).unwrap();
+    assert!(!db.marks(Mark::Unaddon).unwrap().contains_key(url));
+    assert!(db.take_changed());
+}
+
+#[test]
+fn failed_backup_import_does_not_publish_earlier_addons() {
+    let source = Db::open(":memory:".as_ref()).unwrap();
+    let m = parse_manifest(br#"{"id":"a","version":"1","name":"A","resources":["stream"],"types":["movie"]}"#).unwrap();
+    source.add_addon("https://a.example/manifest.json", &m).unwrap();
+    source.add_addon("https://b.example/manifest.json", &m).unwrap();
+    let backup = source.export_json().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_second BEFORE INSERT ON addons
+        WHEN EXISTS (SELECT 1 FROM addons) BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+    assert!(db.import_json(&backup).is_err());
+    assert!(db.addons().unwrap().is_empty());
+    assert!(!db.take_changed());
+    conn.execute_batch("DROP TRIGGER reject_second").unwrap();
+    db.import_json(&backup).unwrap();
+    assert_eq!(db.addons().unwrap().len(), 2);
+    assert!(db.take_changed());
+}
+
+#[test]
 fn addon_order_persists() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.db");
