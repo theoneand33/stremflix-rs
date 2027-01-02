@@ -205,21 +205,30 @@ pub fn addon_collection(up: &Upload, remote: &Value) -> Result<Vec<Value>> {
     let synced = |u: &str| up.account_addons.contains(u);
     let removed_here = |u: &str| matches!(up.removed_addons.get(u), Some(Some(at)) if synced(u) || *at > changed);
     let kept: Vec<&Value> = account.iter().filter(|a| a["flags"]["protected"] == true || !a["transportUrl"].as_str().is_some_and(removed_here)).collect();
-    let find = |u: &str| kept.iter().copied().find(|a| a["transportUrl"] == u);
+    let local_first = up.addons_ordered > changed;
+    let mut by_url = HashMap::new();
+    for &addon in &kept {
+        if let Some(url) = addon["transportUrl"].as_str() {
+            // Preserve the first account entry when a URL appears more than once.
+            by_url.entry(url).or_insert(addon);
+        }
+    }
     let mut local = Vec::new();
     for (url, m, installed) in &up.addons {
-        match find(url) {
-            Some(a) => local.push(a.clone()),
+        match by_url.get(url.as_str()).copied() {
+            Some(a) if local_first => local.push(a.clone()),
+            Some(_) => {} // Already in account order.
             // Removed on the account since the last sync, and not installed again here after that.
             None if synced(url) && *installed <= changed => {}
             None => local.push(json!({"transportUrl": url, "transportName": "", "manifest": m, "flags": {"official": false, "protected": false}})),
         }
     }
-    let kept: Vec<Value> = kept.into_iter().cloned().collect();
-    let (mut out, rest) = if up.addons_ordered > changed { (local, kept) } else { (kept, local) };
-    let have: HashSet<String> = urls(&out).into_iter().map(String::from).collect();
-    out.extend(rest.into_iter().filter(|a| !a["transportUrl"].as_str().is_some_and(|u| have.contains(u))));
-    Ok(out)
+    if !local_first {
+        return Ok(kept.into_iter().cloned().chain(local).collect());
+    }
+    let have: HashSet<_> = up.addons.iter().map(|(url, _, _)| url.as_str()).collect();
+    local.extend(kept.into_iter().filter(|a| !a["transportUrl"].as_str().is_some_and(|u| have.contains(u))).cloned());
+    Ok(local)
 }
 
 /// `changes` for `datastorePut` on `libraryItem`: only items where something newer happened here than on the account's

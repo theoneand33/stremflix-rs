@@ -133,6 +133,23 @@ fn api_errors_are_reported() {
     assert!(api_result(b"<html>").is_err());
 }
 
+#[test]
+fn duplicate_addon_urls_keep_the_winning_order_and_account_metadata() {
+    let url = "https://both.example/manifest.json";
+    let manifest = stremflix_rs::addon::parse_manifest(br#"{"id":"a","version":"1","name":"A","resources":["stream"],"types":["movie"]}"#).unwrap();
+    let remote = json!({"lastModified":"2026-01-01T00:00:00Z","addons":[
+        {"transportUrl":url,"transportName":"first"},
+        {"transportUrl":"https://remote.example/manifest.json"},
+        {"transportUrl":url,"transportName":"second"}
+    ]});
+    let mut up = Upload { addons: vec![(url.into(), manifest, 0)], ..Default::default() };
+    let account_order = addon_collection(&up, &remote).unwrap();
+    assert_eq!(json!(account_order), remote["addons"]);
+    up.addons_ordered = i64::MAX;
+    let local_order = addon_collection(&up, &remote).unwrap();
+    assert_eq!(local_order, [remote["addons"][0].clone(), remote["addons"][1].clone()]);
+}
+
 /// On a first sync nothing tells a removal from a missing title, so nothing is deleted; older progress and saves lose.
 #[test]
 fn account_push_never_deletes_or_regresses() {
