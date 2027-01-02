@@ -274,11 +274,16 @@ impl Db {
         Ok(())
     }
 
-    /// Also lets Stremio imports add it again (see [`Db::remove_addon`]).
-    pub fn add_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
-        self.save_addon(transport_url, manifest)?;
+    /// Only committed local addon edits should trigger account sync.
+    fn change_addons(&self, edit: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.transaction(edit)?;
         self.touch();
         Ok(())
+    }
+
+    /// Also lets Stremio imports add it again (see [`Db::remove_addon`]).
+    pub fn add_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
+        self.change_addons(|| self.save_addon(transport_url, manifest))
     }
 
     fn save_addon(&self, transport_url: &str, manifest: &Manifest) -> Result<()> {
@@ -288,15 +293,13 @@ impl Db {
 
     /// Commit an installation, any replaced URL and the resulting priority together.
     pub fn install_addon(&self, url: &str, manifest: &Manifest, replaces: Option<&str>, order: &[String]) -> Result<()> {
-        self.transaction(|| {
+        self.change_addons(|| {
             self.save_addon(url, manifest)?;
             if let Some(old) = replaces.filter(|old| *old != url) {
                 self.uninstall_addon(old)?;
             }
             self.save_addon_order(order)
-        })?;
-        self.touch();
-        Ok(())
+        })
     }
 
     /// An addon from an import: not a change made here.
@@ -312,8 +315,7 @@ impl Db {
 
     /// Remembered ([`Mark::Unaddon`]), so an import doesn't reinstall it and an account sync removes it there.
     pub fn remove_addon(&self, transport_url: &str) -> Result<()> {
-        self.touch();
-        self.transaction(|| self.uninstall_addon(transport_url))
+        self.change_addons(|| self.uninstall_addon(transport_url))
     }
 
     fn uninstall_addon(&self, transport_url: &str) -> Result<()> {
@@ -329,8 +331,7 @@ impl Db {
 
     /// Store `urls` (installed addon transport URLs) as the addon priority order, first = highest.
     pub fn reorder_addons(&self, urls: &[String]) -> Result<()> {
-        self.touch();
-        self.transaction(|| self.save_addon_order(urls))
+        self.change_addons(|| self.save_addon_order(urls))
     }
 
     fn save_addon_order(&self, urls: &[String]) -> Result<()> {
@@ -813,7 +814,7 @@ impl Db {
             for a in list("addons") {
                 let (Some(url), Ok(m)) = (text(a, "url"), parse_manifest(&serde_json::to_vec(&a["manifest"])?)) else { continue };
                 if addon_base(&url).is_ok() {
-                    self.add_addon(&url, &m)?;
+                    self.save_addon(&url, &m)?;
                     addons += 1;
                 }
             }
