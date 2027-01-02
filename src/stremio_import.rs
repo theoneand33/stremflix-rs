@@ -38,8 +38,7 @@ pub struct Import {
 impl Import {
     /// Save into the app DB. Already installed addons are kept as they are.
     pub fn save(&self, db: &Db) -> Result<()> {
-        db.touch();
-        db.transaction(|| self.save_rows(db))
+        db.synced_edit(|| self.save_rows(db))
     }
 
     /// [`Import::save`] inside the caller's transaction.

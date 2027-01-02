@@ -280,7 +280,7 @@ impl Db {
     }
 
     /// Only committed local edits should trigger account sync.
-    fn synced_edit(&self, edit: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(crate) fn synced_edit(&self, edit: impl FnOnce() -> Result<()>) -> Result<()> {
         self.transaction(edit)?;
         self.touch();
         Ok(())

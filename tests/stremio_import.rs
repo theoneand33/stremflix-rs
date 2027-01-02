@@ -118,6 +118,26 @@ fn bitfield_maps_to_episode_ids() {
 }
 
 #[test]
+fn import_only_signals_sync_after_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let imp = parse(&storage()).unwrap();
+    // Fail after the addon has been inserted.
+    conn.execute_batch("CREATE TRIGGER reject_progress BEFORE INSERT ON progress
+        BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+    assert!(imp.save(&db).is_err());
+    assert!(db.addons().unwrap().is_empty());
+    assert!(!db.take_changed());
+
+    conn.execute_batch("DROP TRIGGER reject_progress").unwrap();
+    imp.save(&db).unwrap();
+    assert_eq!(db.addons().unwrap().len(), 1);
+    assert!(db.take_changed());
+}
+
+#[test]
 fn parses_and_saves_without_clobbering_newer_progress() {
     let mut imp = parse(&storage()).unwrap();
     assert_eq!(imp.addons.len(), 1, "file: transport URL is rejected");
