@@ -22,6 +22,11 @@ pub fn split(key: &str) -> Option<(&str, &str)> {
     key.split_once(':')
 }
 
+/// A series ID can itself contain colons, so every separator is a possible boundary.
+pub(crate) fn parent_keys(key: &str) -> impl Iterator<Item = &str> {
+    key.match_indices(':').map(|(i, _)| &key[..i])
+}
+
 /// Type and id of an addon item; `None` for local files, raw magnets and keys without a type.
 pub fn addon_item(key: &str) -> Option<(&str, &str)> {
     split(key).filter(|(k, _)| !is_local(k))

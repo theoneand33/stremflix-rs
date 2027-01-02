@@ -1123,16 +1123,20 @@ impl Db {
             self.mark(Mark::Watched, key)?;
             self.conn.execute("DELETE FROM progress WHERE key = ?1", [key])?;
             self.mark(Mark::Unprogress, key)?;
-            self.clear_mark(Mark::Unwatched, key)?;
-            // The series' tombstone, `unwatched:<series key>` (10-char prefix).
-            self.conn.execute("DELETE FROM settings WHERE key LIKE 'unwatched:%' AND substr(?1, 1, length(key) - 9) = substr(key, 11) || ':'", [key])?;
+            for candidate in std::iter::once(key).chain(key::parent_keys(key)) {
+                self.clear_mark(Mark::Unwatched, candidate)?;
+            }
         } else {
             self.clear_mark(Mark::Watched, key)?;
             self.mark(Mark::Unwatched, key)?;
-            // Also clears a title imported from Stremio, or the series an episode belongs to.
-            let parent = "(key = ?1 OR substr(?1, 1, length(key) + 1) = key || ':')";
-            self.conn.execute(&format!("INSERT OR REPLACE INTO settings (key, value) SELECT 'unwatched:' || key, CAST(unixepoch('subsec') AS TEXT) FROM watched WHERE {parent}"), [key])?;
-            self.conn.execute(&format!("DELETE FROM watched WHERE {parent}"), [key])?;
+            let mut remove = self.conn.prepare_cached("DELETE FROM watched WHERE key = ?1")?;
+            remove.execute([key])?;
+            for parent in key::parent_keys(key) {
+                // Only suppress a series on re-import if it was in Watch It Again.
+                if remove.execute([parent])? > 0 {
+                    self.mark(Mark::Unwatched, parent)?;
+                }
+            }
         }
         Ok(())
     }
