@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::addon::{AddonClient, Manifest, MetaPreview, Video, sanitize_text, valid_id};
 use crate::db::{Db, Mark, Marks, Progress, SavedTitle};
-use crate::stremio_import::{Import, decoded_watched_videos, encode_bitfield, ordered_videos, parse, watched_episodes};
+use crate::stremio_import::{Import, decode_ordered, encode_ordered, ordered_videos, parse, watched_episodes};
 use crate::{key, settings};
 
 pub const API_URL: &str = "https://api.strem.io/api/";
@@ -505,14 +505,14 @@ fn set_or_clear(db: &Db, setting: &settings::Setting<Option<String>>, key: &str,
 }
 
 /// Whether the regular episodes of `videos` are in the order of the season and episode in their ids (`<series>:<season>:<episode>`), where they have them.
-fn in_id_order(videos: &[Video]) -> bool {
+fn in_id_order(videos: &[&Video]) -> bool {
     let of = |v: &&Video| -> Option<(u32, u32)> {
         let mut parts = v.id.rsplitn(3, ':');
         let (e, s) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
         parts.next()?;
         Some((s, e)).filter(|(s, _)| *s > 0)
     };
-    ordered_videos(videos).iter().filter_map(of).is_sorted()
+    videos.iter().filter_map(of).is_sorted()
 }
 
 /// Merge the account's watched episodes of `series` with the marks here, now that its `videos` are known: an episode
@@ -520,13 +520,14 @@ fn in_id_order(videos: &[Video]) -> bool {
 pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result<()> {
     let k = key::item(&series.kind, &series.id);
     let (account, base) = (settings::ACCOUNT_EPISODES.get_at(db, &k)?, settings::EPISODES_BASE.get_at(db, &k)?);
-    let decode = |f: &str| decoded_watched_videos(f, videos).map(|ids| ids.into_iter().collect::<HashSet<_>>());
+    let ordered = ordered_videos(videos);
+    let decode = |f: &str| decode_ordered(f, &ordered).map(|ids| ids.into_iter().collect::<HashSet<_>>());
     let Some(there) = account.as_deref().map_or(Some(HashSet::new()), decode) else { return Ok(()) };
     let before = base.as_deref().and_then(decode);
     let (marks, unmarked) = (db.marks(Mark::Watched)?, db.marks(Mark::Unwatched)?);
     db.transaction(|| {
         let mut merged = HashSet::new();
-        for v in ordered_videos(videos) {
+        for v in &ordered {
             let ek = key::item(&series.kind, &v.id);
             let (here, there) = (marks.contains_key(&ek), there.contains(&v.id));
             let on = match &before {
@@ -549,12 +550,12 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
         // episodes by other devices.
         let listed: HashSet<&str> = videos.iter().map(|v| v.id.as_str()).collect();
         let missing = marks.keys().any(|m| m.strip_prefix(&k).and_then(|r| r.strip_prefix(':')).is_some() && key::id_of(m, &series.kind).is_some_and(|id| !listed.contains(id)));
-        if missing || !in_id_order(videos) {
+        if missing || !in_id_order(&ordered) {
             crate::elog!("watched episodes of {k} not uploaded: the addon's episode list doesn't match them");
             // One still waiting is from before the changes here since. The marks stay, and the next list that fits makes a new one.
             return settings::EPISODES_UPLOAD.clear_at(db, &k);
         }
-        let upload = (merged != there).then(|| encode_bitfield(videos, |v| merged.contains(&v.id))).flatten();
+        let upload = (merged != there).then(|| encode_ordered(&ordered, |v| merged.contains(&v.id))).flatten();
         if upload != settings::EPISODES_UPLOAD.get_at(db, &k)? {
             if upload.is_some() {
                 settings::HISTORY_TITLE.set_at(db, &k, &Some((series.name.clone(), series.poster.clone())))?;

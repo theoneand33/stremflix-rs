@@ -322,8 +322,11 @@ pub(crate) fn ordered_videos(videos: &[Video]) -> Vec<&Video> {
 
 /// The stremio-core bitfield string of the `videos` that are `watched`, anchored on the last of them; `None` without videos.
 pub fn encode_bitfield(videos: &[Video], watched: impl Fn(&Video) -> bool) -> Option<String> {
+    encode_ordered(&ordered_videos(videos), watched)
+}
+
+pub(crate) fn encode_ordered(ids: &[&Video], watched: impl Fn(&Video) -> bool) -> Option<String> {
     use std::io::Write;
-    let ids = ordered_videos(videos);
     let mut bits = vec![0u8; ids.len().div_ceil(8)];
     let mut last = 0;
     for (i, _) in ids.iter().enumerate().filter(|(_, v)| watched(v)) {
@@ -338,16 +341,15 @@ pub fn encode_bitfield(videos: &[Video], watched: impl Fn(&Video) -> bool) -> Op
 
 /// Ids of `videos` marked watched in a stremio-core bitfield, re-aligned on its anchor; an unknown anchor marks nothing.
 pub fn watched_videos(field: &str, videos: &[Video]) -> Vec<String> {
-    decoded_watched_videos(field, videos).unwrap_or_default()
+    decode_ordered(field, &ordered_videos(videos)).unwrap_or_default()
 }
 
 /// Sync must distinguish an explicit empty selection from a field it cannot map.
-pub(crate) fn decoded_watched_videos(field: &str, videos: &[Video]) -> Option<Vec<String>> {
+pub(crate) fn decode_ordered(field: &str, ids: &[&Video]) -> Option<Vec<String>> {
     let (anchor, len, bits) = decode_bitfield(field)?;
     if len == 0 {
         return None;
     }
-    let ids = ordered_videos(videos);
     let at = ids.iter().position(|v| v.id == anchor)?;
     // Bit `i + offset` of the stored field is video `i` now (episodes may have been added since).
     let offset = len as isize - at as isize - 1;
