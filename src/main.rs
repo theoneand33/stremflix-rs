@@ -5139,6 +5139,15 @@ mod tests {
         // A movie not in progress opens its streams to autoplay the top one.
         assert!(call(&mut app, api::Call::Play { kind: "movie".into(), id: "tt9".into(), name: Some("Nine".into()) }).is_ok());
         assert_eq!(app.loading(), Some("Nine"));
+        // Files downloaded together from a torrent have separate hash/index IDs.
+        let hash = "a".repeat(40);
+        let play = || api::route("POST", &format!("/api/play?type=btih&id={hash}%2F2")).unwrap();
+        assert_eq!(call(&mut app, play()).unwrap_err().0, 404);
+        app.db.save_progress(&Progress { key: key::magnet(&format!("{hash}/2")), title: "Episode".into(), source: "/v/episode.mkv".into(), position: 5.0, duration: 60.0, poster: None }).unwrap();
+        app.reload_history();
+        let list = call(&mut app, api::Call::Continue).unwrap();
+        assert_eq!(list[0]["id"], format!("{hash}/2"));
+        assert!(call(&mut app, play()).is_ok());
         // A file in Continue Watching resumes.
         app.db.save_progress(&Progress { key: "file:/v/a.mkv".into(), title: "a".into(), source: "/v/a.mkv".into(), position: 0.0, duration: 0.0, poster: None }).unwrap();
         app.reload_history();

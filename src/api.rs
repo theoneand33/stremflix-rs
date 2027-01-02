@@ -100,8 +100,8 @@ pub fn route(method: &str, target: &str) -> Result<Call, (u16, String)> {
             None => bad("missing q"),
         },
         ("POST", "/api/play") => match (q("type"), q("id")) {
-            // A local file's id is its path, so it may contain `/`.
-            (Some(kind), Some(id)) if valid_id(&kind) && (valid_id(&id) || kind == crate::key::FILE && !id.is_empty() && id.len() <= MAX_PATH && !id.chars().any(char::is_control)) => {
+            // Resume-only IDs can contain slashes: file paths and hash/index pairs from torrent packs.
+            (Some(kind), Some(id)) if valid_id(&kind) && (valid_id(&id) || crate::key::is_local(&kind) && !id.is_empty() && id.len() <= MAX_PATH && !id.chars().any(char::is_control)) => {
                 Ok(Call::Play { kind, id, name: q("name").map(|s| sanitize_text(&s, MAX_NAME)).filter(|s| !s.is_empty()) })
             }
             _ => bad("missing or invalid type or id"),
@@ -124,6 +124,7 @@ mod tests {
         assert_eq!(route("POST", "/api/play?type=movie&id=tt1&name=A%20B"), Ok(Call::Play { kind: "movie".into(), id: "tt1".into(), name: Some("A B".into()) }));
         assert_eq!(route("POST", "/api/play?type=movie&id=a%2Fb").unwrap_err().0, 400);
         assert_eq!(route("POST", "/api/play?type=file&id=%2Fv%2Fa.mkv"), Ok(Call::Play { kind: "file".into(), id: "/v/a.mkv".into(), name: None }));
+        assert_eq!(route("POST", "/api/play?type=btih&id=a%2F%0A").unwrap_err().0, 400);
         assert_eq!(route("POST", "/api/play?type=file&id=").unwrap_err().0, 400);
         assert_eq!(route("POST", "/api/play?type=file&id=%2Fv%0A").unwrap_err().0, 400);
         assert_eq!(route("POST", "/api/play?type=movie").unwrap_err().0, 400);
