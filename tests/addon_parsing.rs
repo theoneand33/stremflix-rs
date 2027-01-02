@@ -273,6 +273,16 @@ fn magnet_file_selection_precedes_the_fragment() {
 }
 
 #[test]
+fn explicit_file_index_replaces_magnet_selections() {
+    let params = "xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=https%3A%2F%2Ftracker.example";
+    let magnet = format!("magnet:?so=2-4&{params}&s%6F=5#pack");
+    let body = format!(r#"{{"streams":[{{"url":"{magnet}","fileIdx":7}},{{"url":"{magnet}"}}]}}"#);
+    let streams = parse_streams(body.as_bytes()).unwrap();
+    assert_eq!(streams[0].source().unwrap(), format!("magnet:?{params}&so=7#pack"));
+    assert_eq!(streams[1].source().unwrap(), magnet);
+}
+
+#[test]
 fn stream_parsing_and_targets() {
     let hash = "0123456789abcdef0123456789abcdef01234567";
     let body = format!(
