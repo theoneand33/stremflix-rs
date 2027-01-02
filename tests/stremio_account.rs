@@ -599,29 +599,31 @@ fn watched_episodes_merge_both_ways() {
     let videos: Vec<Video> = (1..=9).map(|e| Video { id: format!("tt2:1:{e}"), title: None, season: Some(1), episode: Some(e), released: None, thumbnail: None }).collect();
     let ep = |e: u32| format!("series:tt2:1:{e}");
     let seen = |d: &Device| (1..=9).filter(|e| d.watched(&ep(*e))).collect::<Vec<u32>>();
+    // The second device's addon lists the same episodes newest first.
+    let reversed: Vec<_> = videos.iter().rev().cloned().collect();
     // Like the app: merged when the episode list is known and after each change or sync.
-    let sync = |d: &Device| {
-        merge_episodes(&d.db, &show, &videos).unwrap();
+    let sync = |d: &Device, list: &[Video]| {
+        merge_episodes(&d.db, &show, list).unwrap();
         d.sync();
-        merge_episodes(&d.db, &show, &videos).unwrap();
+        merge_episodes(&d.db, &show, list).unwrap();
     };
     a.db.set_watched_many(&[ep(1), ep(2)], true).unwrap();
-    sync(&a);
+    sync(&a, &videos);
     assert_eq!(server.lock().unwrap().item("tt2")["name"], "Show", "a series not in the library is added as history");
-    sync(&b);
+    sync(&b, &reversed);
     assert_eq!(seen(&b), [1, 2]);
     assert!(b.saved().is_empty());
 
     // Changed on both before either syncs: every change is kept. The second to sync merges first, then uploads.
     a.db.set_watched(&ep(1), false).unwrap();
     b.db.set_watched(&ep(9), true).unwrap();
-    for d in [&a, &b, &b, &a] {
-        sync(d);
+    for (d, list) in [(&a, &videos), (&b, &reversed), (&b, &reversed), (&a, &videos)] {
+        sync(d, list);
     }
     assert_eq!((seen(&a), seen(&b)), (vec![2, 9], vec![2, 9]));
     let uploads = server.lock().unwrap().uploads;
-    sync(&a);
-    sync(&b);
+    sync(&a, &videos);
+    sync(&b, &reversed);
     assert_eq!(server.lock().unwrap().uploads, uploads, "in sync: nothing goes up");
 
     // An episode list that doesn't have the account's anchor changes nothing.
@@ -647,8 +649,8 @@ fn watched_episodes_merge_both_ways() {
 
     // Its progress belongs to the same item, and shows the series' name elsewhere.
     a.db.save_progress(&progress(&ep(3), "https://s.example/3", 60.0)).unwrap();
-    sync(&a);
-    sync(&b);
+    sync(&a, &videos);
+    sync(&b, &reversed);
     assert_eq!(b.db.progress(&ep(3)).unwrap().unwrap().title, "Show S1E3");
     assert_eq!(server.lock().unwrap().library.len(), 1);
 }
