@@ -140,7 +140,10 @@ pub(crate) fn download_request(s: &Stream) -> Option<(String, Vec<(String, Strin
         PlayTarget::Http(u) => Some(u),
         PlayTarget::Magnet(..) => None,
     };
-    let hint = s.hints.filename.clone().or_else(|| url.as_ref().map(|u| u.path().to_string()));
+    let hint = s.hints.filename.as_deref()
+        .filter(|name| stremflix_rs::library::is_media(name.as_ref()))
+        .or_else(|| url.as_ref().map(|u| u.path()))
+        .map(str::to_owned);
     let headers = if url.is_some() { s.hints.request_headers.clone() } else { vec![] };
     Some((source, headers, hint))
 }
@@ -336,6 +339,16 @@ mod tests {
         let lookup = SubLookup { addons, kind: "movie".into(), id: test_addon::META_ID.into(), hints, headers: vec![] };
         assert_eq!(file_subs(client.clone(), lookup.addons.clone(), lookup.kind.clone(), lookup.id.clone()).await, expected);
         assert_eq!(hashed_subs(client, lookup, "/local/file.mkv", vec![]).await, expected);
+    }
+
+    #[test]
+    fn downloads_use_the_url_extension_when_the_filename_has_no_media_type() {
+        let mut stream = Stream { url: Some("https://x.example/movie.MP4?token=a.wav".into()), ..Default::default() };
+        for (filename, expected) in [("Title", "Movie.mp4"), ("file.bin", "Movie.mp4"), ("film.WEBM", "Movie.webm")] {
+            stream.hints.filename = Some(filename.into());
+            let (_, _, hint) = download_request(&stream).unwrap();
+            assert_eq!(stremflix_rs::download::file_name("Movie", hint.as_deref()), expected);
+        }
     }
 
     #[test]
