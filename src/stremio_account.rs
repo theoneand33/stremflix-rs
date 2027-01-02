@@ -314,6 +314,10 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
             && newer(k, *at)
         {
             (it["state"]["flaggedWatched"], it["state"]["timesWatched"]) = (0.into(), 0.into());
+            // Import also counts watched bits on movies. Episode history belongs to series.
+            if it["type"] == "movie" && episodes(it).is_some() {
+                it["state"]["watched"] = Value::Null;
+            }
             change(k.clone(), *at);
         }
     }

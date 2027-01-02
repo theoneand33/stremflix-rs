@@ -381,6 +381,27 @@ fn resume_points_and_watched_movies_follow_the_newer_change() {
 }
 
 #[test]
+fn unwatching_a_movie_clears_its_watched_bits_on_other_devices() {
+    let (account, server) = serve(json!([]));
+    let (a, b) = (Device::new(&account), Device::new(&account));
+    let video: Video = serde_json::from_value(json!({"id":"tt1"})).unwrap();
+    let field = stremflix_rs::stremio_import::encode_bitfield(&[video], |_| true).unwrap();
+    server.lock().unwrap().library = vec![json!({
+        "_id":"tt1", "type":"movie", "name":"Film", "_mtime":"2025-01-01T00:00:00Z",
+        "state":{"watched":field,"lastWatched":"2025-01-01T00:00:00Z"}
+    })];
+    let key = stremflix_rs::key::item("movie", "tt1");
+    a.sync();
+    b.sync();
+    assert!(a.watched(&key) && b.watched(&key));
+    a.db.set_watched(&key, false).unwrap();
+    a.sync();
+    b.sync();
+    assert!(!a.watched(&key) && !b.watched(&key));
+    assert_eq!(a.sync(), (false, 0));
+}
+
+#[test]
 fn undated_resume_points_use_the_import_time_for_conflicts() {
     let key = stremflix_rs::key::item("movie", "tt1");
     let date = "2025-01-01T00:00:00.000Z";
