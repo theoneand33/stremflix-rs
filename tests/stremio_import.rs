@@ -39,6 +39,29 @@ fn storage() -> HashMap<String, String> {
         .collect()
 }
 
+#[test]
+fn duplicate_library_items_use_the_latest_instant() {
+    let snapshot = |name: &str, at: &str| serde_json::json!({"items": {
+        "tt1": {"_id": "tt1", "name": name, "type": "movie", "_mtime": at, "state": {}}
+    }}).to_string();
+    let base = "2026-01-01T00:00:00Z";
+    for (original, recent, expected) in [
+        (base, "2026-01-01T00:00:00.100Z", "Recent"),
+        (base, "2026-01-01T01:00:00+02:00", "Original"),
+        (base, "2025-12-31T19:00:00-05:00", "Recent"),
+        (base, "invalid", "Original"),
+        ("", base, "Recent"),
+        ("", "", "Recent"),
+    ] {
+        let kv = HashMap::from([
+            ("profile".into(), "{}".into()),
+            ("library".into(), snapshot("Original", original)),
+            ("library_recent".into(), snapshot("Recent", recent)),
+        ]);
+        assert_eq!(parse(&kv).unwrap().saved[0].0.title, expected, "{original} vs {recent}");
+    }
+}
+
 fn utf16(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }

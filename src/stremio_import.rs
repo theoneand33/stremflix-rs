@@ -367,7 +367,9 @@ pub fn parse(kv: &HashMap<String, String>) -> Result<Import> {
             streams.insert((meta.to_string(), video.to_string()), src);
         }
     }
-    // `library_recent` is the newer copy of recently changed items, so it wins.
+    // Compare instants across offsets and fractional precision. A valid date beats an
+    // unknown one, and library_recent wins ties.
+    let modified = |item: &Item| item.mtime.parse::<jiff::Timestamp>().ok();
     let mut items: HashMap<String, Item> = HashMap::new();
     for k in ["library", "library_recent"] {
         for v in json(k).as_ref().and_then(|l| l["items"].as_object()).into_iter().flat_map(|o| o.values()) {
@@ -376,7 +378,7 @@ pub fn parse(kv: &HashMap<String, String>) -> Result<Import> {
                 && valid_id(&it.kind)
                 // Like stremio-core's library and Continue Watching: `other` items are skipped.
                 && it.kind != "other"
-                && items.get(&it.id).is_none_or(|old| old.mtime <= it.mtime)
+                && items.get(&it.id).is_none_or(|old| modified(old) <= modified(&it))
             {
                 items.insert(it.id.clone(), it);
             }
