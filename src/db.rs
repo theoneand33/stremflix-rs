@@ -941,7 +941,12 @@ impl Db {
     }
 
     pub fn save_progress(&self, p: &Progress) -> Result<()> {
+        self.write_progress(p)?;
         self.touch();
+        Ok(())
+    }
+
+    fn write_progress(&self, p: &Progress) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO progress (key, title, source, position, duration, poster, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch('subsec'))",
@@ -960,10 +965,12 @@ impl Db {
     /// removes it from Continue Watching. Returns them, latest first, for [`Db::restore_progress`].
     /// Remembered ([`Mark::Unprogress`]), so an account sync doesn't bring back a resume point that is not newer.
     pub fn remove_progress(&self, key: &str) -> Result<Vec<Progress>> {
-        self.touch();
         let title = self.title_key(key)?;
         let gone: Vec<Progress> = self.progress_by_title()?.into_iter().filter(|(t, _)| *t == title).map(|(_, p)| p).collect();
-        self.transaction(|| {
+        if gone.is_empty() {
+            return Ok(gone);
+        }
+        self.synced_edit(|| {
             for p in &gone {
                 self.conn.execute("DELETE FROM progress WHERE key = ?1", [&p.key])?;
                 self.mark(Mark::Unprogress, &p.key)?;
@@ -976,18 +983,22 @@ impl Db {
     /// Put back what [`Db::remove_progress`] returned, except what was played again since. Saved as of now, so it is newer
     /// than its removal, which may already be on the Stremio account; a millisecond apart, to keep the order.
     pub fn restore_progress(&self, gone: &[Progress]) -> Result<()> {
-        self.touch();
         let now = self.now_ms()?;
+        let mut restored = 0;
         self.transaction(|| {
             for (p, at) in gone.iter().zip((0..=now).rev()) {
-                self.conn.execute(
+                restored += self.conn.execute(
                     "INSERT OR IGNORE INTO progress (key, title, source, position, duration, poster, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7 / 1000.0)",
                     params![p.key, p.title, p.source, p.position, p.duration, p.poster, at],
                 )?;
             }
             Ok(())
-        })
+        })?;
+        if restored > 0 {
+            self.touch();
+        }
+        Ok(())
     }
 
     /// [`crate::key::title`] of a progress key, with the series remembered for it.
@@ -1052,11 +1063,11 @@ impl Db {
     /// Replace finished playback with the next episode without resetting an existing resume point,
     /// and bring it to the front of Continue Watching.
     pub fn finish_episode(&self, key: &str, next: &Progress, series: &str) -> Result<()> {
-        self.transaction(|| {
+        self.synced_edit(|| {
             self.set_watched_one(key, true)?;
             crate::settings::EPISODE_SERIES.set_at(self, &next.key, &Some(series.to_owned()))?;
             if self.progress(&next.key)?.is_none() {
-                return self.save_progress(next);
+                return self.write_progress(next);
             }
             self.conn.execute("UPDATE progress SET shown_at = unixepoch('subsec') WHERE key = ?1", [&next.key])?;
             Ok(())
@@ -1074,29 +1085,29 @@ impl Db {
 
     /// [`Db::set_watched`] for many keys (a season or series of episodes), in one transaction.
     pub fn set_watched_many(&self, keys: &[String], on: bool) -> Result<()> {
-        self.transaction(|| keys.iter().try_for_each(|k| self.set_watched_one(k, on)))
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.synced_edit(|| keys.iter().try_for_each(|k| self.set_watched_one(k, on)))
     }
 
     fn set_watched_one(&self, key: &str, on: bool) -> Result<()> {
-        self.touch();
-        {
-            if on {
-                self.mark(Mark::Watched, key)?;
-                self.conn.execute("DELETE FROM progress WHERE key = ?1", [key])?;
-                self.mark(Mark::Unprogress, key)?;
-                self.clear_mark(Mark::Unwatched, key)?;
-                // The series' tombstone, `unwatched:<series key>` (10-char prefix).
-                self.conn.execute("DELETE FROM settings WHERE key LIKE 'unwatched:%' AND substr(?1, 1, length(key) - 9) = substr(key, 11) || ':'", [key])?;
-            } else {
-                self.clear_mark(Mark::Watched, key)?;
-                self.mark(Mark::Unwatched, key)?;
-                // Also clears a title imported from Stremio, or the series an episode belongs to.
-                let parent = "(key = ?1 OR substr(?1, 1, length(key) + 1) = key || ':')";
-                self.conn.execute(&format!("INSERT OR REPLACE INTO settings (key, value) SELECT 'unwatched:' || key, CAST(unixepoch('subsec') AS TEXT) FROM watched WHERE {parent}"), [key])?;
-                self.conn.execute(&format!("DELETE FROM watched WHERE {parent}"), [key])?;
-            }
-            Ok(())
+        if on {
+            self.mark(Mark::Watched, key)?;
+            self.conn.execute("DELETE FROM progress WHERE key = ?1", [key])?;
+            self.mark(Mark::Unprogress, key)?;
+            self.clear_mark(Mark::Unwatched, key)?;
+            // The series' tombstone, `unwatched:<series key>` (10-char prefix).
+            self.conn.execute("DELETE FROM settings WHERE key LIKE 'unwatched:%' AND substr(?1, 1, length(key) - 9) = substr(key, 11) || ':'", [key])?;
+        } else {
+            self.clear_mark(Mark::Watched, key)?;
+            self.mark(Mark::Unwatched, key)?;
+            // Also clears a title imported from Stremio, or the series an episode belongs to.
+            let parent = "(key = ?1 OR substr(?1, 1, length(key) + 1) = key || ':')";
+            self.conn.execute(&format!("INSERT OR REPLACE INTO settings (key, value) SELECT 'unwatched:' || key, CAST(unixepoch('subsec') AS TEXT) FROM watched WHERE {parent}"), [key])?;
+            self.conn.execute(&format!("DELETE FROM watched WHERE {parent}"), [key])?;
         }
+        Ok(())
     }
 
     /// Forget that a title was watched at or before unix ms `until`, for one unwatched on the account.
