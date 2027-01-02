@@ -152,8 +152,13 @@ pub fn fmt_rate(bytes: u64) -> String {
     if u == 0 { format!("{bytes} B/s") } else { format!("{v:.1} {}/s", ["B", "KB", "MB", "GB"][u]) }
 }
 
-fn playable(name: &str) -> bool {
-    name.rsplit_once('.').and_then(|(_, e)| media_extension(e)).is_some()
+// mpv handles more formats than the picker lists. Only demote known extras so
+// an unlisted movie format still beats a smaller sample or soundtrack.
+fn playback_priority(path: &std::path::Path, len: u64) -> (bool, u64) {
+    let extra = path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+        ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "exe", "bin", "nfo", "txt"].iter().any(|e| e.eq_ignore_ascii_case(ext))
+    });
+    (!extra, len)
 }
 
 /// `(index, name, size)` of the playable files, largest first.
@@ -161,7 +166,7 @@ pub fn media_files(files: &[(String, u64)]) -> Vec<(usize, String, u64)> {
     let mut v: Vec<_> = files
         .iter()
         .enumerate()
-        .filter(|(_, (n, _))| playable(n))
+        .filter(|(_, (n, _))| n.rsplit_once('.').and_then(|(_, e)| media_extension(e)).is_some())
         .map(|(i, (n, l))| (i, n.clone(), *l))
         .collect();
     v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
@@ -359,7 +364,7 @@ impl TorrentEngine {
         Ok(if media.len() > 1 { media } else { Vec::new() })
     }
 
-    /// Add a magnet or local `.torrent` file and return a local HTTP URL streaming the chosen (or largest playable) file, and the torrent's id.
+    /// Add a magnet or local `.torrent` file and return a local HTTP URL streaming the chosen file, or the largest one excluding known extras, and the torrent's id.
     /// Only files being streamed or downloaded are fetched, not the rest of the torrent.
     /// `pin` holds the torrent for a download (see `pinned`); undo with [`unpin`](Self::unpin).
     pub async fn stream_url(&self, magnet: &str, pin: bool) -> Result<(String, usize)> {
@@ -369,9 +374,8 @@ impl TorrentEngine {
         let idx = handle.with_metadata(|m| match so {
             Some(i) if i < m.file_infos.len() => Ok(i),
             Some(i) => bail!("fileIdx {i} out of range ({} files)", m.file_infos.len()),
-            // With no recognized extension, still let mpv try the largest file.
             None => m.file_infos.iter().enumerate()
-                .max_by_key(|(_, f)| (playable(&f.relative_filename.to_string_lossy()), f.len))
+                .max_by_key(|(_, f)| playback_priority(&f.relative_filename, f.len))
                 .map(|(i, _)| i).context("torrent has no files"),
         })??;
         // librqbit can't change the selection while it checks the files on disk.
@@ -611,6 +615,13 @@ mod tests {
         assert_eq!(engine.list().len(), 1);
         engine.remove(id).await.unwrap();
         assert!(engine.list().is_empty());
+    }
+
+    #[test]
+    fn an_unlisted_movie_outranks_samples_and_archives() {
+        let files = [("Movie.m2ts", 8000), ("sample.mkv", 50), ("theme.mp3", 10), ("extras.ZIP", 9000)];
+        let best = files.iter().max_by_key(|(name, len)| playback_priority(name.as_ref(), *len));
+        assert_eq!(best, Some(&files[0]));
     }
 
     #[tokio::test]
