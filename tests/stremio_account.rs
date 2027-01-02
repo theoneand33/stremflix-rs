@@ -592,6 +592,35 @@ fn unreadable_episode_fields_do_not_clear_watched_history() {
 }
 
 #[test]
+fn episode_merge_only_signals_a_committed_new_upload() {
+    use stremflix_rs::{key, settings};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let show = MetaPreview { id: "tt2".into(), kind: "series".into(), name: "Show".into(), ..Default::default() };
+    let videos: Vec<Video> = serde_json::from_value(json!([{"id":"tt2:1:1"}])).unwrap();
+    let series = key::item(&show.kind, &show.id);
+    db.set_watched(&key::item(&show.kind, &videos[0].id), true).unwrap();
+    assert!(db.take_changed());
+
+    let upload_key = settings::EPISODES_UPLOAD.key_at(&series);
+    conn.execute_batch(&format!("CREATE TRIGGER reject_upload BEFORE INSERT ON settings
+        WHEN NEW.key = '{upload_key}' BEGIN SELECT RAISE(FAIL, 'full'); END;")).unwrap();
+    let merge = || merge_episodes(&db, &show, &videos);
+    assert!(merge().is_err());
+    assert!(settings::HISTORY_TITLE.get_at(&db, &series).unwrap().is_none());
+    assert!(!db.take_changed());
+
+    conn.execute_batch("DROP TRIGGER reject_upload").unwrap();
+    merge().unwrap();
+    assert!(settings::EPISODES_UPLOAD.get_at(&db, &series).unwrap().is_some());
+    assert!(db.take_changed());
+    merge().unwrap();
+    assert!(!db.take_changed());
+}
+
+#[test]
 fn watched_episodes_merge_both_ways() {
     let (account, server) = serve(json!([]));
     let (a, b) = (Device::new(&account), Device::new(&account));
