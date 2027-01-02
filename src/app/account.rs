@@ -61,7 +61,7 @@ impl App {
     }
 
     /// Forget the account here, and its key on the server.
-    pub(crate) fn sign_out(&mut self) {
+    pub(crate) fn sign_out(&mut self, ctx: &egui::Context) {
         let account = self.account();
         let cleared = self.db.transaction(|| settings::STREMIO_AUTH.clear(&self.db).and_then(|()| settings::STREMIO_EMAIL.clear(&self.db)));
         if let Err(e) = cleared {
@@ -69,9 +69,15 @@ impl App {
         }
         // A running sync for this key is dropped when it ends.
         (self.account, self.account_busy, self.account_note) = (None, false, None);
-        // Best effort: the key is already forgotten locally.
+        // The key is already forgotten here. Said when the server didn't forget it: a copy of it would still work.
         if let Some(account) = account {
-            self.rt.spawn(async move { account.logout().await.inspect_err(|e| stremflix_rs::elog!("Stremio sign-out: {e:#}")) });
+            let (tx, ctx) = (self.tx.clone(), ctx.clone());
+            self.rt.spawn(async move {
+                if let Err(e) = account.logout().await {
+                    let _ = tx.send(Msg::Error(format!("signed out here, but Stremio could not be told to end the session: {e:#}")));
+                    wake_main(&ctx);
+                }
+            });
         }
     }
 

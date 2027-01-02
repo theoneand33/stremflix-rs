@@ -157,6 +157,16 @@ impl App {
         self.downloads.iter().chain(self.queue.jobs().iter().filter(|j| !j.can_retry()).map(|j| &j.d)).any(|d| d.key() == episode)
     }
 
+    /// How many of the wanted episodes to get. Unwatched ones downloaded before whose ids the addon no longer lists count
+    /// too, or new ids at every check would go on filling the disk.
+    fn room(&self, series: &str) -> usize {
+        let (Some(s), Some(videos)) = (self.auto.series.get(series), self.auto.episodes.get(series)) else { return 0 };
+        let files = self.downloads.iter().filter(|d| self.auto.files.contains_key(&d.path));
+        let kept = files.chain(self.queue.jobs().iter().filter(|j| j.is_auto()).map(|j| &j.d));
+        let gone = kept.filter(|d| series_key(d) == series && !self.watched_keys.contains(&d.key()) && !videos.iter().any(|v| v.id == d.video_id)).count();
+        s.keep.saturating_sub(gone)
+    }
+
     fn ask(&self, series: &str, kind: &str, video: &str) -> Ask {
         Ask { binge: settings::BINGE_GROUP.get_at(&self.db, series).ok().flatten(), addons: self.addons_for("stream", kind, video) }
     }
@@ -171,7 +181,7 @@ impl App {
                 && !want.iter().any(|v| v.id == j.d.video_id)
                 && videos.iter().any(|v| v.id == j.d.video_id)
         });
-        for v in want {
+        for v in want.into_iter().take(self.room(series)) {
             let episode = key::item(kind, &v.id);
             let ask = self.ask(series, kind, &v.id);
             if self.have(&episode) || self.auto.asked.get(&episode).is_some_and(|(a, _)| *a == ask) {
@@ -206,7 +216,7 @@ impl App {
     pub(crate) fn auto_answer(&mut self, ctx: &egui::Context, a: Answer) {
         let Some(meta) = self.auto.series.get(&a.series).and_then(|s| preview(&a.series, s)) else { return };
         let (episode, title) = title_key(&meta, Some(&a.video));
-        if self.have(&episode) || !self.wanted_episodes(&a.series).iter().any(|v| v.id == a.video.id) {
+        if self.have(&episode) || !self.wanted_episodes(&a.series).iter().take(self.room(&a.series)).any(|v| v.id == a.video.id) {
             // Looked up again if it is wanted after all.
             self.auto.asked.remove(&episode);
             return;

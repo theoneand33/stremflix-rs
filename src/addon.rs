@@ -18,6 +18,16 @@ const MAX_VIDEOS: usize = 5000;
 const MAX_TAGS: usize = 30;
 /// Max options kept per catalog extra (e.g. genres).
 const MAX_OPTIONS: usize = 200;
+/// Cap on the extras of a catalog, and on the length of their names.
+const MAX_EXTRAS: usize = 20;
+const MAX_EXTRA_NAME: usize = 64;
+/// Cap on a manifest's resources and types, and on those of a resource.
+const MAX_LISTED: usize = 100;
+/// Longest stream URL. Proxies put a whole second URL and its headers into one.
+const MAX_URL: usize = 16 * 1024;
+/// Trackers and peers kept per stream, and in one reply: they are read again for every row drawn.
+const MAX_SOURCES: usize = 50;
+const MAX_REPLY_SOURCES: usize = 2000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -680,7 +690,7 @@ pub fn valid_id(s: &str) -> bool {
 }
 
 /// Hosts for which local addon install links default to plain HTTP.
-fn local_addon_host(u: &Url) -> bool {
+pub(crate) fn local_addon_host(u: &Url) -> bool {
     match u.host() {
         Some(url::Host::Domain(d)) => d == "localhost",
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -759,6 +769,17 @@ pub fn parse_manifest(body: &[u8]) -> Result<Manifest> {
     ensure!(!m.version.is_empty(), "manifest: empty version");
     ensure!(!m.resources.is_empty(), "manifest: no resources");
     ensure!(!m.types.is_empty(), "manifest: no types");
+    let cap = |types: &mut Vec<String>| {
+        types.retain(|t| t.len() <= MAX_TEXT);
+        types.truncate(MAX_LISTED);
+    };
+    cap(&mut m.types);
+    m.resources.truncate(MAX_LISTED);
+    for r in &mut m.resources {
+        if let Resource::Full { types, .. } = r {
+            cap(types);
+        }
+    }
     opt_text(&mut m.description, MAX_LONG_TEXT);
     opt_url(&mut m.logo);
     m.catalogs.retain(|c| valid_id(&c.id) && valid_id(&c.kind));
@@ -770,6 +791,9 @@ pub fn parse_manifest(body: &[u8]) -> Result<Manifest> {
     }
     for c in &mut m.catalogs {
         opt_text(&mut c.name, MAX_TEXT);
+        // Dropped rather than cleaned: the name goes back to the addon in requests.
+        c.extra.retain(|e| !e.name.is_empty() && e.name.len() <= MAX_EXTRA_NAME && sanitize_text(&e.name, MAX_EXTRA_NAME) == e.name);
+        c.extra.truncate(MAX_EXTRAS);
         for e in &mut c.extra {
             e.options = e.options.iter().map(|o| sanitize_text(o, 64)).filter(|o| !o.is_empty()).take(MAX_OPTIONS).collect();
         }
@@ -898,6 +922,7 @@ pub fn parse_streams(body: &[u8]) -> Result<Vec<Stream>> {
         streams: Vec<serde_json::Value>,
     }
     let r: R = from_json(body)?;
+    let mut sources = MAX_REPLY_SOURCES;
     Ok(r.streams
         .into_iter()
         .take(MAX_ITEMS)
@@ -911,6 +936,9 @@ pub fn parse_streams(body: &[u8]) -> Result<Vec<Stream>> {
             s.hints.filename = s.hints.filename.map(|f| f.replace(['\n', '\t'], " "));
             opt_text(&mut s.hints.filename, MAX_TEXT);
             opt_url(&mut s.external_url);
+            s.url.take_if(|u| u.len() > MAX_URL);
+            s.sources.truncate(MAX_SOURCES.min(sources));
+            sources -= s.sources.len();
             (s.target().is_some() || s.external_url.is_some()).then_some(s)
         })
         .collect())
@@ -1224,7 +1252,18 @@ pub fn discover_path(kind: &str, id: &str, extras: &[(String, String)]) -> Strin
 #[derive(Clone)]
 pub struct AddonClient {
     /// Built on first request, off the UI thread: building it loads the system TLS roots (~4 ms at startup).
-    http: std::sync::Arc<std::sync::OnceLock<Result<reqwest::Client, String>>>,
+    http: LazyClient,
+    /// Like `http`, for URLs that addons choose: reaches public addresses only.
+    public: LazyClient,
+    /// Whether what addons link to must be public, see [`set_public_only`](Self::set_public_only).
+    public_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+type LazyClient = std::sync::Arc<std::sync::OnceLock<Result<reqwest::Client, String>>>;
+
+/// Scheme and host of `url`, for messages: the rest of an addon's URL can hold account tokens.
+fn shown(url: &str) -> String {
+    safe_http_url(url).map_or_else(|| "invalid URL".into(), |u| u.origin().ascii_serialization())
 }
 
 impl Default for AddonClient {
@@ -1257,7 +1296,7 @@ pub(crate) async fn complete_body(mut resp: reqwest::Response, limit: usize) -> 
     };
     ensure!(expected.unwrap_or(0) <= limit as u64, "response too large");
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
+    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
         ensure!(chunk.len() <= limit - body.len(), "response too large");
         body.extend_from_slice(&chunk);
     }
@@ -1267,14 +1306,37 @@ pub(crate) async fn complete_body(mut resp: reqwest::Response, limit: usize) -> 
 
 impl AddonClient {
     pub fn new() -> Self {
-        Self { http: Default::default() }
+        Self { http: Default::default(), public: Default::default(), public_only: Default::default() }
+    }
+
+    /// Whether images, subtitles and videos that addons link to may only be on public hosts. An addon on this computer or
+    /// network links to its own or a neighbour's files, so the app turns this off while one is installed.
+    pub fn set_public_only(&self, on: bool) {
+        self.public_only.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The same client for a URL that is the app's own, such as its local torrent stream.
+    pub fn for_own_urls(&self) -> Self {
+        Self { public_only: Default::default(), ..self.clone() }
     }
 
     fn http(&self) -> Result<&reqwest::Client> {
-        let http = self.http.get_or_init(|| {
-            let b = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::limited(3));
+        Self::built(&self.http, |b| b)
+    }
+
+    /// The client for `url`, which an addon chose.
+    fn for_link(&self, url: &Url) -> Result<&reqwest::Client> {
+        if !self.public_only.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.http();
+        }
+        ensure!(!crate::public_net::is_local_url(url), "an addon linked to a local address");
+        // A proxy looks names up itself, and this would only keep the proxy's own host from resolving.
+        Self::built(&self.public, |b| if proxy().is_some() { b } else { b.dns_resolver(crate::public_net::PublicDns) })
+    }
+
+    fn built(client: &LazyClient, with: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder) -> Result<&reqwest::Client> {
+        let http = client.get_or_init(|| {
+            let b = with(reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).redirect(crate::public_net::redirects()));
             with_proxy(b).map_err(|e| format!("{e}"))?.build().map_err(|e| format!("HTTP client: {e}"))
         });
         http.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
@@ -1282,16 +1344,26 @@ impl AddonClient {
 
     /// GET `url`; its body, capped at `MAX_BODY`.
     pub async fn get(&self, url: Url) -> Result<Vec<u8>> {
+        Self::get_with(self.http()?, url).await
+    }
+
+    /// [`get`](Self::get) for a URL from an addon's reply.
+    async fn get_link(&self, url: Url) -> Result<Vec<u8>> {
+        Self::get_with(self.for_link(&url)?, url).await
+    }
+
+    async fn get_with(http: &reqwest::Client, url: Url) -> Result<Vec<u8>> {
         // Per request, not on the shared client, so a changed User-Agent applies without a restart.
         // GitHub's API rejects requests without one.
-        let resp = self.http()?.get(url.clone()).header(reqwest::header::USER_AGENT, user_agent()).send().await.with_context(|| format!("GET {url}"))?;
+        let req = http.get(url.clone()).header(reqwest::header::USER_AGENT, user_agent());
+        let resp = req.send().await.map_err(reqwest::Error::without_url).with_context(|| format!("GET {}", shown(url.as_str())))?;
         complete_body(resp, MAX_BODY).await
     }
 
     /// POST `body` as JSON to `url`; the status and the body, whatever the status, capped at `max_body` bytes.
     pub async fn post_json(&self, url: &str, body: &serde_json::Value, timeout: std::time::Duration, max_body: usize) -> Result<(reqwest::StatusCode, Vec<u8>)> {
         let req = self.http()?.post(url).header(reqwest::header::USER_AGENT, user_agent()).json(body).timeout(timeout);
-        let mut resp = req.send().await.with_context(|| format!("POST {url}"))?;
+        let mut resp = req.send().await.map_err(reqwest::Error::without_url).with_context(|| format!("POST {}", shown(url)))?;
         let mut out = Vec::new();
         while let Some(chunk) = resp.chunk().await? {
             out.extend_from_slice(&chunk);
@@ -1333,7 +1405,7 @@ impl AddonClient {
 
     /// Raw image bytes for a poster URL, capped at `MAX_BODY`.
     pub async fn poster(&self, url: &str) -> Result<Vec<u8>> {
-        let body = self.get(safe_http_url(url).context("poster URL must be http(s)")?).await?;
+        let body = self.get_link(safe_http_url(url).context("poster URL must be http(s)")?).await?;
         check_poster(&body)?;
         Ok(body)
     }
@@ -1371,13 +1443,13 @@ impl AddonClient {
 
     /// Body of a subtitle file: an http(s) URL, capped at `MAX_BODY`.
     pub async fn subtitle_file(&self, url: &str) -> Result<Vec<u8>> {
-        self.get(safe_http_url(url).context("not an http(s) URL")?).await
+        self.get_link(safe_http_url(url).context("not an http(s) URL")?).await
     }
 
     /// Up to `HASH_CHUNK` bytes of `url` from `start`, and the file size from `Content-Range` (or a 200's length).
     async fn chunk_at(&self, url: &Url, headers: &[(String, String)], start: u64) -> Result<(Vec<u8>, u64)> {
         let end = start + HASH_CHUNK as u64 - 1;
-        let mut req = self.http()?.get(url.clone()).header("Range", format!("bytes={start}-{end}"));
+        let mut req = self.for_link(url)?.get(url.clone()).header("Range", format!("bytes={start}-{end}"));
         // Headers are appended, so a stream's own User-Agent replaces the default instead of adding a second one.
         if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
             req = req.header(reqwest::header::USER_AGENT, user_agent());
@@ -1385,7 +1457,7 @@ impl AddonClient {
         for (k, v) in headers {
             req = req.header(k, v);
         }
-        let mut resp = req.send().await?;
+        let mut resp = req.send().await.map_err(reqwest::Error::without_url)?;
         ensure!(resp.status().is_success(), "HTTP {}", resp.status());
         let range = resp.headers().get("content-range").and_then(|v| byte_range(v.to_str().ok()?));
         let size = match (resp.status().as_u16(), range) {

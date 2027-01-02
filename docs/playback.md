@@ -125,4 +125,4 @@ The TV downloads from this computer, so keep the app running, and allow incoming
 
 - Files are sent as they are. Chromecasts officially play MP4 and WebM with H.264, VP8/VP9 or, on newer models, HEVC; MKV files and AC3 or DTS sound depend on the device.
 - The TV receives the separate SRT or WebVTT file selected when casting starts. Use UTF-8 or UTF-16 with a byte order mark. The TV does not receive embedded subtitles, the audio track selection, or the playback speed.
-- YouTube, DASH, and HLS streams that need special headers or your proxy can't be cast. The TV opens other HLS streams itself, without this computer.
+- YouTube and DASH streams can't be cast. HLS streams can, through this computer like everything else.

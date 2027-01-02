@@ -10,6 +10,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 mod chromecast;
 mod discovery;
 mod dlna;
+mod hls;
 mod relay;
 mod subs;
 
@@ -91,12 +92,8 @@ impl Item {
         // An unknown container is offered as MP4: the device looks at the bytes, or refuses it.
         let &(_, mime, ext) = FORMATS.iter().find(|(f, ..)| format.contains(f)).unwrap_or(&FORMATS[0]);
         let item = Self { source: source.into(), headers, mime, ext, title: title.into(), start: 0.0, dur: 0.0, subtitle: None };
-        if item.is_playlist() && crate::addon::device_url(source).is_none() {
-            return Err("This HLS playlist can't be cast: the TV can't open it from this computer");
-        }
-        // The device opens a playlist's segments by itself, so nothing here can add headers or a proxy to them.
-        if item.is_playlist() && (!item.headers.is_empty() || crate::addon::proxy().is_some()) {
-            return Err("This HLS stream can't be cast: the TV would have to open it without your proxy or the headers it needs");
+        if item.is_playlist() && crate::addon::safe_http_url(source).is_none() {
+            return Err("HLS playlists saved as a file can't be cast");
         }
         Ok(item)
     }
@@ -353,7 +350,7 @@ impl Report {
 async fn run(device: Device, inbox: Inbox, report: Report) {
     let shared = report.shared.clone();
     let end = async {
-        let relay = relay::Relay::start(local_ip(device.addr)?).await?;
+        let relay = relay::Relay::start(local_ip(device.addr)?, device.addr.ip()).await?;
         match device.kind {
             Kind::Chromecast => chromecast::run(device.addr, relay, inbox, report).await,
             Kind::Dlna(services) => dlna::run(services, relay, inbox, report).await,
@@ -396,14 +393,10 @@ mod tests {
         assert!(item("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "mp4").is_err());
         assert!(item("https://a.example/v.mpd", "dash").is_err());
         assert!(item("https://a.example/v.m3u8", "hls").is_ok());
-        assert!(item("http://127.0.0.1:7070/v.m3u8", "hls").is_err(), "segments on this machine's loopback");
-        assert!(item("http://localhost./v.m3u8", "hls").is_err());
-        assert!(item("http://[::ffff:127.0.0.2]/v.m3u8", "hls").is_err());
-        assert!(item("http://[::ffff:192.0.2.1]/v.m3u8", "hls").is_ok());
-        assert!(item("http://localhost./v.mp4", "mp4").is_ok(), "the relay can open local files");
+        assert!(item("http://127.0.0.1:7070/v.m3u8", "hls").is_ok(), "the relay opens it");
         assert!(item("/v/a.m3u8", "hls").is_err(), "a path on this machine");
         let headers = vec![("Referer".to_string(), "https://a.example".to_string())];
-        assert!(Item::new("https://a.example/v.m3u8", "hls", headers.clone(), "T").is_err());
+        assert!(Item::new("https://a.example/v.m3u8", "hls", headers.clone(), "T").is_ok());
         assert!(Item::new("https://a.example/v.mp4", "mp4", headers, "T").is_ok(), "the relay sends them");
     }
 

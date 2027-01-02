@@ -145,14 +145,22 @@ pub fn appimage() -> Option<PathBuf> {
     std::env::current_exe().ok()?.starts_with(dir).then(|| std::env::var_os("APPIMAGE").map(PathBuf::from)).flatten()
 }
 
-/// Remove `.old` copies a previous update on Windows couldn't delete while they ran.
+/// Start of the name of the folder an update is unpacked in, next to the install.
+const WORK: &str = ".stremflix-rs-update";
+
+/// Remove `.old` copies a previous update on Windows couldn't delete while they ran, and work folders of one cut off.
 pub fn cleanup() {
     let Ok(exe) = std::env::current_exe() else { return };
     if RELEASE.is_none() {
         return;
     }
-    for (_, p) in plan(&exe, appimage().as_deref()).unwrap_or_default() {
-        let _ = remove(&old(&p));
+    let plan = plan(&exe, appimage().as_deref()).unwrap_or_default();
+    for (_, p) in &plan {
+        let _ = remove(&old(p));
+    }
+    let beside = plan.first().and_then(|(_, p)| std::fs::read_dir(p.parent()?).ok());
+    for e in beside.into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(WORK)) {
+        let _ = std::fs::remove_dir_all(e.path());
     }
 }
 
@@ -193,18 +201,14 @@ pub async fn apply(file: &Path, work: &Path, plan: &[(&str, PathBuf)]) -> Result
 pub async fn install(url: &str) -> Result<()> {
     let plan = plan(&std::env::current_exe()?, appimage().as_deref())?;
     // Work next to the install, so the final renames stay on one file system.
-    let work = plan[0].1.parent().context("no install folder")?.join(".stremflix-rs-update");
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).with_context(|| format!("create {}", work.display()))?;
+    // New, owner-only and with a random name: in a shared folder another user could have made a known one first.
+    let parent = plan[0].1.parent().context("no install folder")?;
+    let work_dir = tempfile::Builder::new().prefix(WORK).tempdir_in(parent).with_context(|| format!("create a folder in {}", parent.display()))?;
+    let work = work_dir.path();
     let file = work.join("download");
     let (_keep, mut cancel) = tokio::sync::oneshot::channel();
-    let res = async {
-        crate::download::fetch(url, &[], &file, ("", 0), &mut cancel, |_, _, _| {}).await?;
-        apply(&file, &work, &plan).await
-    }
-    .await;
-    let _ = std::fs::remove_dir_all(&work);
-    res
+    crate::download::fetch(url, &[], &file, ("", 0), &mut cancel, |_, _, _| {}).await?;
+    apply(&file, work, &plan).await
 }
 
 #[cfg(test)]

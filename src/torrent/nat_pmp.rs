@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Port routers answer NAT-PMP on.
@@ -12,12 +13,38 @@ const LIFETIME: u32 = 3600;
 const RETRY: Duration = Duration::from_secs(300);
 const MAP_TCP: u8 = 2;
 
-/// Keeps `port` forwarded until dropped, renewing it at half its lifetime.
-pub(super) async fn keep_forwarded(port: u16) {
+/// Keeps a port forwarded until dropped, which takes the mapping back: another program could get the port next.
+pub(super) struct Forward {
+    port: u16,
+    /// The router that granted it.
+    router: Arc<Mutex<Option<SocketAddr>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Forward {
+    pub(super) fn start(port: u16) -> Self {
+        let router = Arc::<Mutex<Option<SocketAddr>>>::default();
+        Self { port, task: tokio::spawn(keep_forwarded(port, router.clone())), router }
+    }
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        self.task.abort();
+        let Some(router) = self.router.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        // Best effort and without waiting: the mapping also ends by itself.
+        if let Ok(s) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            let _ = s.send_to(&request(self.port, 0, 0), router);
+        }
+    }
+}
+
+/// Renews the mapping at half its lifetime.
+async fn keep_forwarded(port: u16, router: Arc<Mutex<Option<SocketAddr>>>) {
     let mut last_error = String::new();
     loop {
         let res = match gateway().await {
-            Ok(g) => map_tcp(g, port).await,
+            Ok(g) => map_tcp(g, port).await.inspect(|_| *router.lock().unwrap_or_else(|e| e.into_inner()) = Some(g)),
             Err(e) => Err(e),
         };
         let wait = match res {

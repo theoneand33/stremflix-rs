@@ -25,6 +25,7 @@ const MEDIA: &str = "urn:x-cast:com.google.cast.media";
 /// The protocol's own limit on a message.
 const MAX_MESSAGE: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the receiver app may take to start, and the device to say anything at all.
 const SILENCE: Duration = Duration::from_secs(20);
 /// How long to wait for a starting receiver app in order to close it.
@@ -117,6 +118,8 @@ impl Message {
 }
 
 /// Cast devices present self-signed certificates, so there is nothing to check them against.
+// shortcut: no Cast device authentication (Google's own challenge), so a device can pose as another. The picker keeps one at a
+// new address apart from the one it knows, and the relay's links work for the picked device alone.
 #[derive(Debug)]
 struct AnyCert(Arc<rustls::crypto::CryptoProvider>);
 
@@ -214,7 +217,7 @@ pub async fn run(addr: SocketAddr, relay: Relay, mut inbox: Inbox, report: Repor
         && let Some(app) = d.app.take()
     {
         let _ = d.request(PLATFORM, RECEIVER, json!({ "type": "STOP", "sessionId": app.session })).await;
-        let _ = d.out.shutdown().await;
+        let _ = tokio::time::timeout(SEND_TIMEOUT, d.out.shutdown()).await;
     }
     end.map(|_| ())
 }
@@ -224,8 +227,12 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
         let m = Message { source: SENDER.into(), destination: to.into(), namespace: namespace.into(), payload: payload.to_string() }.encode();
         let mut frame = (m.len() as u32).to_be_bytes().to_vec();
         frame.extend(m);
-        self.out.write_all(&frame).await?;
-        Ok(self.out.flush().await?)
+        let write = async {
+            self.out.write_all(&frame).await?;
+            self.out.flush().await
+        };
+        // A device that stopped reading would hold the session, and with it the relay, also after casting was stopped.
+        Ok(tokio::time::timeout(SEND_TIMEOUT, write).await.context("it stopped reading")??)
     }
 
     /// Sends `payload` with a new request id, and returns that.

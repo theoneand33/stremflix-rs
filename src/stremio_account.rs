@@ -473,6 +473,17 @@ fn set_or_clear(db: &Db, setting: &settings::Setting<Option<String>>, key: &str,
     }
 }
 
+/// Whether the regular episodes of `videos` are in the order of the season and episode in their ids (`<series>:<season>:<episode>`), where they have them.
+fn in_id_order(videos: &[Video]) -> bool {
+    let of = |v: &&Video| -> Option<(u32, u32)> {
+        let mut parts = v.id.rsplitn(3, ':');
+        let (e, s) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        parts.next()?;
+        Some((s, e)).filter(|(s, _)| *s > 0)
+    };
+    ordered_videos(videos).iter().filter_map(of).is_sorted()
+}
+
 /// Merge the account's watched episodes of `series` with the marks here, now that its `videos` are known: an episode
 /// changed on one side since the last merge takes that side. What the account lacks is kept for the next upload.
 pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result<()> {
@@ -503,6 +514,13 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
             }
         }
         set_or_clear(db, &settings::EPISODES_BASE, &k, account.clone())?;
+        // A list that lacks episodes marked here, or has them in another order than their ids say, would be read as other
+        // episodes by other devices.
+        let listed: HashSet<&str> = videos.iter().map(|v| v.id.as_str()).collect();
+        let missing = marks.keys().any(|m| m.strip_prefix(&k).and_then(|r| r.strip_prefix(':')).is_some() && key::id_of(m, &series.kind).is_some_and(|id| !listed.contains(id)));
+        if missing || !in_id_order(videos) {
+            return Ok(());
+        }
         let upload = (merged != there).then(|| encode_bitfield(videos, |v| merged.contains(&v.id))).flatten();
         if upload != settings::EPISODES_UPLOAD.get_at(db, &k)? {
             if upload.is_some() {

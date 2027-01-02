@@ -12,6 +12,8 @@ pub fn init(dir: &Path) {
 
 /// Writes to stderr and, once `init` ran, the log file. Use via `elog!`.
 pub fn log(msg: &str) {
+    // stderr too: a desktop session keeps it in its own log.
+    let msg = redact(msg);
     eprintln!("{msg}");
     let Some(p) = LOG.get() else { return };
     // Keep one previous file so the total stays under 2x MAX_LOG.
@@ -26,7 +28,7 @@ pub fn log(msg: &str) {
     if let Ok(mut f) = o.open(p) {
         #[cfg(unix)]
         let _ = std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o600));
-        let _ = writeln!(f, "[{t}] {}", redact(msg));
+        let _ = writeln!(f, "[{t}] {msg}");
     }
 }
 
@@ -39,14 +41,16 @@ macro_rules! elog {
 /// Magnet links (info hashes, trackers) are replaced whole.
 pub fn redact(s: &str) -> String {
     // Quoted lists can contain several links with no whitespace between them.
-    let boundary = |c: char| c.is_whitespace() || "\"'<>)".contains(c);
+    let boundary = |c: char| c.is_whitespace() || c == '"';
+    // Legal inside a URL, so they end one only when nothing follows: `Movie(2020).mkv?token=…` is one link.
+    let closing = |c: char| boundary(c) || "'<>)".contains(c);
     s.split_inclusive(boundary)
         .map(|w| {
             let Some(i) = w.find("://") else { return w.to_string() };
             let rest = &w[i + 3..];
-            let (url, tail) = rest.split_at(rest.trim_end_matches(boundary).len());
+            let (url, tail) = rest.split_at(rest.trim_end_matches(closing).len());
             let authority = url.split(['/', '?', '#']).next().unwrap_or("");
-            let host = authority.rsplit('@').next().unwrap_or("");
+            let host = authority.rsplit('@').next().unwrap_or("").split(closing).next().unwrap_or("");
             format!("{}://{host}/<redacted>{tail}", &w[..i])
         })
         .collect::<String>()
@@ -54,7 +58,7 @@ pub fn redact(s: &str) -> String {
         .map(|w| {
             // URLs went first so a magnet inside a URL path/query is already gone; ASCII lowercase keeps byte offsets.
             let Some(i) = w.to_ascii_lowercase().find("magnet:") else { return w.to_string() };
-            let end = w.trim_end_matches(boundary).len();
+            let end = w.trim_end_matches(closing).len();
             format!("{}magnet:<redacted>{}", &w[..i], &w[end..])
         })
         .collect()
@@ -99,6 +103,15 @@ mod tests {
         assert_eq!(redact(urls), r#"["https://a.example/<redacted>","https://b.example/<redacted>"]"#);
         let magnets = r#"["magnet:?xt=first","MAGNET:?xt=second"]"#;
         assert_eq!(redact(magnets), r#"["magnet:<redacted>","magnet:<redacted>"]"#);
+    }
+
+    #[test]
+    fn quotes_and_brackets_inside_a_link_do_not_end_it() {
+        assert_eq!(redact("GET https://a.example/Movie(2020).mkv?token=abc: timed out"), "GET https://a.example/<redacted> timed out");
+        assert_eq!(redact("(https://a.example/It's/x?token=abc)"), "(https://a.example/<redacted>)");
+        assert_eq!(redact("https://user:p)w@a.example/x"), "https://a.example/<redacted>");
+        assert_eq!(redact("'https://a.example','https://b.example/abc'"), "'https://a.example/<redacted>'");
+        assert_eq!(redact("magnet:?xt=first&dn=Movie(2020)&tr=https%3A%2F%2Ft.example%2Fabc"), "magnet:<redacted>");
     }
 
     #[test]

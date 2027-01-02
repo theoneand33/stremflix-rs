@@ -548,6 +548,14 @@ fn watched_episodes_merge_both_ways() {
     merge_episodes(&a.db, &show, &videos[..1]).unwrap();
     assert_eq!(seen(&a), [2, 9]);
 
+    // Nor does one in another order reach the account: other devices would read its marks as other episodes.
+    let mut swapped = videos.clone();
+    (swapped[1].episode, swapped[6].episode) = (swapped[6].episode, swapped[1].episode);
+    let before = server.lock().unwrap().item("tt2").clone();
+    merge_episodes(&a.db, &show, &swapped).unwrap();
+    a.sync();
+    assert_eq!((server.lock().unwrap().item("tt2"), seen(&a)), (&before, vec![2, 9]));
+
     // Its progress belongs to the same item, and shows the series' name elsewhere.
     a.db.save_progress(&progress(&ep(3), "https://s.example/3", 60.0)).unwrap();
     sync(&a);

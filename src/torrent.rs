@@ -4,7 +4,6 @@
 use anyhow::{Context, Result, bail};
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ListenerOptions, Session, SessionOptions};
 use std::collections::HashSet;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -173,19 +172,12 @@ fn files_of<'a>(id: usize, held: impl Iterator<Item = &'a (usize, usize)>) -> im
     held.filter(move |h| h.0 == id).map(|h| h.1)
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 pub struct TorrentEngine {
     session: Arc<Session>,
-    http: SocketAddr,
+    /// Address of the local stream server, with the credentials it asks for: other users of this computer can connect too.
+    http: String,
     /// Forwards the listen port while the engine lives.
-    _forward: Option<AbortOnDrop>,
+    _forward: Option<nat_pmp::Forward>,
     /// Bytes of stopped torrents kept on disk for a quick replay; 0 deletes them at once.
     cache: u64,
     /// `(torrent, file)` being downloaded, once per download: never stopped by [`release_except`](Self::release_except).
@@ -218,7 +210,7 @@ impl TorrentEngine {
     /// Clears `download_dir` first: without session persistence, leftover files belong to no torrent.
     pub async fn start(download_dir: PathBuf, o: Options) -> Result<Arc<Self>> {
         let _ = std::fs::remove_dir_all(&download_dir);
-        std::fs::create_dir_all(&download_dir)?;
+        crate::private::create_dir(&download_dir)?;
         // librqbit only speaks SOCKS5: peers and HTTP trackers go through it; DHT and UDP trackers don't.
         let proxy = crate::addon::proxy().filter(|p| p.scheme() == "socks5h");
         let options = |listen: Option<ListenerOptions>| {
@@ -246,15 +238,18 @@ impl TorrentEngine {
             },
             None => Session::new_with_opts(download_dir, options(None)).await.context("start torrent session")?,
         };
-        let forward = session.listen_addr().filter(|_| o.listen.forward).map(|a| AbortOnDrop(tokio::spawn(nat_pmp::keep_forwarded(a.port()))));
+        let forward = session.listen_addr().filter(|_| o.listen.forward).map(|a| nat_pmp::Forward::start(a.port()));
         let listener = librqbit_dualstack_sockets::TcpListener::bind_tcp(
             "127.0.0.1:0".parse().unwrap(),
             Default::default(),
         )
         .context("bind torrent HTTP")?;
-        let http = listener.bind_addr();
+        let mut secret = [0u8; 16];
+        getrandom::fill(&mut secret)?;
+        let secret = data_encoding::HEXLOWER.encode(&secret);
+        let http = format!("http://app:{secret}@{}", listener.bind_addr());
         let api = Api::new(session.clone(), None, None);
-        let server = librqbit::http_api::HttpApi::new(api, Some(librqbit::http_api::HttpApiOptions { read_only: true, ..Default::default() }));
+        let server = librqbit::http_api::HttpApi::new(api, Some(librqbit::http_api::HttpApiOptions { read_only: true, basic_auth: Some(("app".into(), secret)), ..Default::default() }));
         tokio::spawn(server.make_http_api_and_run(listener, None));
         let engine = Arc::new(Self { session, http, _forward: forward, cache: o.cache, pinned: Default::default(), seed: o.seed, active: Default::default(), seeding: Default::default(), releases: Default::default(), released: tokio::sync::watch::Sender::new(0) });
         // Weak: the sweep must not keep a dropped engine alive.
@@ -389,7 +384,7 @@ impl TorrentEngine {
         } else {
             *self.active.lock().unwrap() = Some((handle.id(), idx));
         }
-        Ok((format!("http://{}/torrents/{}/stream/{idx}", self.http, handle.id()), handle.id()))
+        Ok((format!("{}/torrents/{}/stream/{idx}", self.http, handle.id()), handle.id()))
     }
 
     /// The file behind a `url` from [`stream_url`](Self::stream_url), for seek previews: only what is downloaded, plus a
@@ -403,7 +398,7 @@ impl TorrentEngine {
 
     /// Torrent id and file index behind a URL from [`stream_url`](Self::stream_url).
     fn stream_of(&self, url: &str) -> Option<(usize, usize)> {
-        let (id, file) = url.strip_prefix(&format!("http://{}/torrents/", self.http))?.split_once("/stream/")?;
+        let (id, file) = url.strip_prefix(&format!("{}/torrents/", self.http))?.split_once("/stream/")?;
         Some((id.parse().ok()?, file.parse().ok()?))
     }
 

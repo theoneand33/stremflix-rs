@@ -82,6 +82,15 @@ impl App {
         }
         // Nothing loaded from a now hidden addon stays open, and replies still on their way are dropped (`nav`).
         self.close_details();
+        if self.locked() {
+            // Nor do streams found before, for what plays next or instead. What plays now may go on.
+            self.preload = None;
+            self.end_handover();
+            if let Some(o) = self.player.as_mut().and_then(|p| p.origin.as_mut()) {
+                o.found = None;
+            }
+            self.release_unused();
+        }
         self.store.clear();
         (self.search_page, self.discover) = (None, Discover::default());
         self.build_rows(ctx);
@@ -234,7 +243,7 @@ impl App {
                     self.sync_account(ctx, true);
                 }
                 if secondary_button(ui, tr("Sign out")).clicked() {
-                    self.sign_out();
+                    self.sign_out(ctx);
                 }
             });
             if let Some(note) = &self.account_note {
@@ -758,16 +767,7 @@ impl App {
         });
         if export {
             let summary = format!("addons: {}\nsigned in: {}", self.addons.len(), self.account.is_some());
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-            let res = o.open(&out).and_then(|mut f| {
-                // `mode` only applies to a new file: tighten an older one.
-                #[cfg(unix)]
-                f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-                std::io::Write::write_all(&mut f, stremflix_rs::diag::bundle(&summary).as_bytes())
-            });
+            let res = stremflix_rs::private::create_file(&out).and_then(|mut f| std::io::Write::write_all(&mut f, stremflix_rs::diag::bundle(&summary).as_bytes()));
             match res {
                 Ok(()) => self.diag_msg = Some(trf!("Diagnostics saved to {path}", path = out.display())),
                 Err(e) => report(&mut self.error, format!("diagnostics export: {e}")),

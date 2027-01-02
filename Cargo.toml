@@ -10,6 +10,8 @@ tempfile = "3.27.0"
 anyhow = "1.0.104"
 # Serves the item being cast to the TV; already in the tree through librqbit.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# HMAC; already in the tree as reqwest's crypto provider.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23"
 data-encoding = "2.11.1"
 # glow (OpenGL) instead of the default wgpu: libmpv renders through OpenGL into our framebuffer.
@@ -21,6 +23,8 @@ futures-util = "0.3"
 getrandom = "0.4.3"
 # The time zone features are for "Ends at"; Windows has no zone files, so its build bundles them.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# Free disk space; already in the tree.
+fs2 = "0.4"
 if-addrs = "0.16"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 keepawake = "0.6"
@@ -35,6 +39,8 @@ percent-encoding = "2.3"
 regex = "1.13"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "socks", "stream"] }
 roxmltree = "0.21"
+# The system's certificates, for mpv; already in the tree through reqwest.
+rustls-native-certs = "0.8"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rusty-leveldb = "4"
 semver = "1.0.28"
@@ -64,7 +70,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 # The system's double-click time; already in the tree through eframe.
-windows-sys = { version = "0.101", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse"] }
 
 # macOS delivers stremio:// links as Apple events: the app runs winit's loop itself to hook them.
 [target.'cfg(target_os = "macos")'.dependencies]

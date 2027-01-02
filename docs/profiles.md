@@ -20,7 +20,7 @@ By default, the app reopens on the last tab you used. In Settings → Appearance
 
 ## Import from Stremio
 
-Addons → Import from Stremio copies addons, library titles (saved titles), watched titles (Watch It Again), and progress (Continue Watching) from a local Stremio install. It reads a temp copy and never changes Stremio's files. Re-importing keeps newer local progress. Leave the path empty to auto-detect:
+Addons on this computer itself (`127.0.0.1`, such as Stremio's own local server) are left out of the import and of account sync; add those by URL. Addons → Import from Stremio copies addons, library titles (saved titles), watched titles (Watch It Again), and progress (Continue Watching) from a local Stremio install. It reads a temp copy and never changes Stremio's files. Re-importing keeps newer local progress. Leave the path empty to auto-detect:
 
 | OS | Location (format) |
 |---|---|

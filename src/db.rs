@@ -173,7 +173,11 @@ impl SavedTitle {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::private::create_dir(parent)?;
+        }
+        // Owner-only from the start: SQLite would create it readable by others, until the modes are set below.
+        if !path.exists() {
+            crate::private::create_file(path)?;
         }
         let conn = Connection::open(path)?;
         // Owner-only: it holds the Stremio account's auth key. New `-wal`/`-shm` files get the DB's mode;
@@ -882,10 +886,11 @@ impl Db {
 
     /// Write [`Db::export_json`] to `dir/stremflix-rs-<unix time>.json` and return the path.
     pub fn export_file(&self, dir: &Path) -> Result<PathBuf> {
-        std::fs::create_dir_all(dir)?;
+        crate::private::create_dir(dir)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
         let path = dir.join(format!("stremflix-rs-{now}.json"));
-        std::fs::write(&path, self.export_json()?)?;
+        // Addon URLs and stream links in it can hold account tokens.
+        std::io::Write::write_all(&mut crate::private::create_file(&path)?, self.export_json()?.as_bytes())?;
         Ok(path)
     }
 

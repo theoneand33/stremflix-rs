@@ -66,9 +66,10 @@ impl PlaybackChoices {
         }
     }
 
-    pub(crate) fn observe_subtitle(&mut self, db: &Db, tracks: &[Track]) -> Result<()> {
+    /// `source_of` tells what a track was added as: an online one plays from a fetched file.
+    pub(crate) fn observe_subtitle<'a>(&mut self, db: &Db, tracks: &'a [Track], source_of: impl Fn(&'a Track) -> Option<&'a str>) -> Result<()> {
         if let (Some(series), Some(source)) = (&self.series, self.adding.as_deref())
-            && let Some(t) = tracks.iter().find(|t| t.kind == "sub" && t.selected && t.external.as_deref() == Some(source))
+            && let Some(t) = tracks.iter().find(|t| t.kind == "sub" && t.selected && source_of(t) == Some(source))
         {
             self.adding = None;
             self.saved.subtitles = Some(SubtitleChoice::Track(track_choice(t)));
@@ -237,9 +238,9 @@ mod tests {
         let mut choices = load();
         choices.expect_subtitle("episode-one.srt");
         let old = parse_tracks(r#"[{"id":1,"type":"sub","lang":"en","selected":true,"external-filename":"old.srt"}]"#);
-        choices.observe_subtitle(&db, &old).unwrap();
+        choices.observe_subtitle(&db, &old, |t| t.external.as_deref()).unwrap();
         assert!(!load().pending());
-        choices.observe_subtitle(&db, &added).unwrap();
+        choices.observe_subtitle(&db, &added, |t| t.external.as_deref()).unwrap();
         assert!(!db.setting(&settings::SERIES_PLAYBACK.key_at(&key::item("series", "a"))).unwrap().unwrap().contains("episode-one"));
         let tracks = parse_tracks(r#"[{"id":4,"type":"sub","lang":"deu"}]"#);
         assert_eq!(load().take_tracks(&tracks), [None, Some(4)]);

@@ -13,8 +13,11 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod remote_subs;
 mod thumb_stream;
+pub mod trust;
 mod tuning;
+pub use remote_subs::RemoteSubs;
 pub use tuning::{BOOSTS, BUFFER_SIZES, PASSTHROUGHS, PICTURE_RANGE, READ_AHEADS, Tuning, shader_path};
 pub use thumb_stream::ByteSource;
 
@@ -232,6 +235,9 @@ pub struct State {
     pub error: Option<String>,
 }
 
+/// Longest duration to believe, in seconds: about 30 years.
+const MAX_DURATION: f64 = 1e9;
+
 /// A command whose outcome the viewer is told; mpv's replies to the others are ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Asked {
@@ -243,6 +249,18 @@ pub enum Asked {
 
 /// `reply_userdata` of the `sub-add` for a subtitle the file is opened with; apart from every [`Asked`].
 const SUB_OPENED: u64 = 3;
+
+/// Online subtitles opened with a file, besides the picked one.
+const MAX_SUBS: usize = 100;
+
+/// How to add a subtitle that is still being fetched.
+#[derive(Clone, Copy, PartialEq)]
+enum Adding {
+    /// With the file, shown or not.
+    Opened { select: bool },
+    /// The viewer's pick.
+    Asked,
+}
 
 /// Subtitle appearance chosen in the player menu; persisted as one setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -436,7 +454,13 @@ pub struct Player {
     source: String,
     /// The file is open (FILE_LOADED seen since the last `loadfile`).
     loaded: bool,
-    /// `subs` still being opened, and those that opened.
+    /// Fetches the online ones of `subs`.
+    remote: RemoteSubs,
+    /// Those on their way, as (url, lang).
+    fetching: Vec<(String, String, Adding)>,
+    /// A subtitle track, or none, was chosen since the file opened.
+    sid_set: Cell<bool>,
+    /// `subs` still being fetched or opened, and those that opened.
     subs_opening: usize,
     subs_opened: usize,
     /// The state [`suspend`](Self::suspend) left off at.
@@ -626,10 +650,13 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
         .collect()
 }
 
+const MAX_CHAPTERS: usize = 500;
+
 /// mpv's `chapter-list` JSON as (start, title); unknown shapes yield an empty list.
 pub fn parse_chapters(json: &str) -> Vec<(f64, String)> {
     let Ok(serde_json::Value::Array(list)) = serde_json::from_str(json) else { return Vec::new() };
-    list.iter().filter_map(|c| Some((c["time"].as_f64().filter(|t| t.is_finite())?, c["title"].as_str().unwrap_or_default().to_owned()))).collect()
+    // Capped: the skip spans are made from them for every frame drawn.
+    list.iter().take(MAX_CHAPTERS).filter_map(|c| Some((c["time"].as_f64().filter(|t| t.is_finite())?, c["title"].as_str().unwrap_or_default().chars().take(200).collect()))).collect()
 }
 
 /// Whether the chosen `device` is not among those mpv lists; an empty list only means mpv has not looked yet.
@@ -777,13 +804,14 @@ pub fn sidecar_subs(video: &Path) -> Vec<(String, String)> {
     out.into_iter().map(|(_, _, path, lang)| (path, lang)).collect()
 }
 
-/// Request headers, proxy and demuxer options for opening `source`.
+/// Request headers, proxy, certificate and demuxer options for opening `source`.
 fn net_options(source: &str, headers: &[(String, String)], demuxer: Option<&str>) -> Vec<(String, String)> {
     let mut opts = ua_and_headers(crate::addon::user_agent(), headers);
     // ffmpeg has no SOCKS support, so only an HTTP proxy reaches mpv; the local torrent stream stays direct.
     if let Some(p) = crate::addon::proxy().filter(|p| p.scheme() == "http" && !is_local(source)) {
         opts.push(("http-proxy".into(), p.to_string()));
     }
+    opts.extend(trust::options(source));
     opts.extend(demuxer.map(|f| ("demuxer-lavf-format".to_string(), f.to_string())));
     opts
 }
@@ -1084,17 +1112,17 @@ impl Player {
     /// `source` is a URL or local path, passed to `loadfile` as a plain argument (never parsed as options).
     /// `wake` is called from mpv's thread whenever a new frame is ready.
     /// `headers` (validated addon request headers) go to this instance only; each launch is a fresh mpv,
-    /// so they never leak to the next stream or host.
+    /// so they never leak to the next stream, and online subtitles come through `remote`, so not to their hosts either.
     /// yt-dlp runs only for the exact YouTube URL built from a validated `ytId`; `hwdec` toggles hardware decoding.
     /// Must be called, rendered and dropped with the GUI's GL context current.
-    pub fn launch(source: &str, o: &Launch, gl_proc: GlProc, wake: Box<dyn Fn() + Send + Sync>) -> Result<Self> {
+    pub fn launch(source: &str, o: &Launch, remote: RemoteSubs, gl_proc: GlProc, wake: Box<dyn Fn() + Send + Sync>) -> Result<Self> {
         let [alang, slang] = o.langs;
         load_mpv().map_err(anyhow::Error::msg)?;
         let mpv = unsafe { mpv_create() };
         if mpv.is_null() {
             bail!("failed to create mpv instance");
         }
-        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), audio_device: o.tuning.audio_device.clone(), source: source.to_string(), loaded: false, subs_opening: 0, subs_opened: 0, suspended: None, reselect: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
+        let mut p = Self { mpv, render: std::ptr::null_mut(), wake: Box::into_raw(Box::new(wake)), gl_proc: Box::new(gl_proc), subs: o.subtitles.to_vec(), slang: slang.to_string(), subs_off: Cell::new(o.subs_off), smart: SmartSubs::new(o.smart_subs), audio_device: o.tuning.audio_device.clone(), source: source.to_string(), loaded: false, remote, fetching: vec![], sid_set: Cell::new(false), subs_opening: 0, subs_opened: 0, suspended: None, reselect: None, alive: true, ytdl_error: None, done: vec![], state: State::default() };
         let socket = ipc_socket_path();
         let _ = std::fs::remove_file(&socket);
         let mut opts: Vec<(String, String)> = [
@@ -1167,6 +1195,7 @@ impl Player {
     /// Runs an mpv command without blocking the UI thread. Picking subtitles (`set sid`) is remembered, so a reload honors it.
     pub fn command(&self, args: &[&str]) -> Result<()> {
         if let ["set", "sid", v] = args {
+            self.sid_set.set(true);
             self.subs_off.set(*v == "no");
             if *v != "no" {
                 self.smart.picked();
@@ -1259,11 +1288,72 @@ impl Player {
 
     /// Adds a subtitle from `url` (or a path) and selects it; kept so a reload re-adds it. The outcome lands in [`done`](Self::done).
     pub fn add_sub(&mut self, url: &str, lang: &str) -> Result<()> {
-        command_on(self.mpv, Asked::Subtitle as u64, &["sub-add", url, "select", "", lang])?;
+        self.sid_set.set(true);
+        self.open_sub(url, lang, Adding::Asked)?;
         self.subs.push((url.into(), lang.into()));
         self.subs_off.set(false);
         self.smart.picked();
         Ok(())
+    }
+
+    /// Gives mpv the subtitle at `url` (or a path): at once if it is a file, else when it was fetched.
+    fn open_sub(&mut self, url: &str, lang: &str, how: Adding) -> Result<()> {
+        if crate::addon::safe_http_url(url).is_none() {
+            return self.sub_add(url, "", lang, how);
+        }
+        match self.remote.get(url) {
+            Some(Ok(path)) => self.sub_add(&path.to_string_lossy(), &remote_subs::title(url), lang, how),
+            Some(Err(e)) => bail!("subtitle: {e}"),
+            None => {
+                // Counted as opening: `ready` waits for it.
+                self.subs_opening += usize::from(how != Adding::Asked);
+                self.fetching.push((url.into(), lang.into(), how));
+                Ok(())
+            }
+        }
+    }
+
+    fn sub_add(&mut self, path: &str, title: &str, lang: &str, how: Adding) -> Result<()> {
+        let (reply, flag) = match how {
+            Adding::Asked => (Asked::Subtitle as u64, "select"),
+            Adding::Opened { select } => (SUB_OPENED, if select { "select" } else { "auto" }),
+        };
+        command_on(self.mpv, reply, &["sub-add", path, flag, title, lang])?;
+        self.subs_opening += usize::from(how != Adding::Asked);
+        Ok(())
+    }
+
+    /// Hand mpv the subtitles that were fetched since the last call.
+    fn add_fetched(&mut self) {
+        for (url, res) in self.remote.arrived() {
+            let (waiting, rest) = std::mem::take(&mut self.fetching).into_iter().partition(|(u, ..)| *u == url);
+            self.fetching = rest;
+            for (_, lang, how) in waiting {
+                let how = match how {
+                    Adding::Opened { select } => {
+                        self.subs_opening = self.subs_opening.saturating_sub(1);
+                        // The viewer chose another track, or none, while it was on its way.
+                        Adding::Opened { select: select && !self.sid_set.get() }
+                    }
+                    Adding::Asked => how,
+                };
+                let added = match &res {
+                    Ok(path) => self.sub_add(&path.to_string_lossy(), &remote_subs::title(&url), &lang, how),
+                    Err(e) => Err(anyhow::anyhow!("{e}")),
+                };
+                match added {
+                    Ok(()) => {}
+                    Err(e) if how == Adding::Asked => self.done.push((Asked::Subtitle, Err(format!("{e:#}")))),
+                    Err(e) => crate::elog!("subtitle {url}: {e:#}"),
+                }
+            }
+        }
+    }
+
+    /// Where the subtitle track `t` came from: a URL or path it was added with, or a file beside the video.
+    pub fn sub_source<'a>(&'a self, t: &'a Track) -> Option<&'a str> {
+        let path = t.external.as_deref()?;
+        Some(self.remote.url_of(path).unwrap_or(path))
     }
 
     /// Sets the subtitle style properties (async, like every other command).
@@ -1285,6 +1375,7 @@ impl Player {
 
     /// Drains mpv events into [`State`]. Returns false once mpv has shut down.
     pub fn poll(&mut self) -> bool {
+        self.add_fetched();
         while self.alive {
             let ev = unsafe { &*mpv_wait_event(self.mpv, 0.0) };
             match ev.event_id {
@@ -1303,7 +1394,8 @@ impl Player {
                     // A yt-dlp error before a successful load did not stop it, so a later failure is not its fault.
                     self.ytdl_error = None;
                     let pick = if let Some(before) = self.reselect.take() {
-                        let added = before.as_ref().and_then(|t| self.subs.iter().position(|(url, _)| Some(url) == t.external.as_ref()));
+                        let source = before.as_ref().and_then(|t| self.sub_source(t));
+                        let added = self.subs.iter().position(|(url, _)| Some(url.as_str()) == source);
                         // One of the file's own, or none: else mpv chooses by itself.
                         if added.is_none() {
                             let _ = command_on(self.mpv, 0, &["set", "sid", &before.map_or("no".into(), |t| t.id.to_string())]);
@@ -1317,9 +1409,11 @@ impl Player {
                         pick_sub(&self.subs, &self.slang)
                     };
                     (self.subs_opening, self.subs_opened) = (0, 0);
-                    for (i, (url, lang)) in self.subs.iter().enumerate() {
-                        if command_on(self.mpv, SUB_OPENED, &["sub-add", url, if Some(i) == pick { "select" } else { "auto" }, "", lang]).is_ok() {
-                            self.subs_opening += 1;
+                    self.sid_set.set(false);
+                    self.fetching.retain(|(.., how)| *how == Adding::Asked);
+                    for (i, (url, lang)) in self.subs.clone().iter().enumerate().filter(|(i, _)| *i < MAX_SUBS || Some(*i) == pick) {
+                        if let Err(e) = self.open_sub(url, lang, Adding::Opened { select: Some(i) == pick }) {
+                            crate::elog!("subtitle {url}: {e:#}");
                         }
                     }
                 }
@@ -1372,7 +1466,8 @@ impl Player {
             let int = || (*(p.data as *const i64)).max(0) as usize;
             match idx {
                 0 => s.pos = f(),
-                1 => s.dur = f(),
+                // A crafted file can claim any length; what shows it can't take one that is negative or no number.
+                1 => s.dur = Some(f()).filter(|d| (0.0..=MAX_DURATION).contains(d)).unwrap_or(0.0),
                 2 => s.paused = flag(),
                 3 => s.volume = f(),
                 4 => s.muted = flag(),

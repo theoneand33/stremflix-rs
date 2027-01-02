@@ -2,10 +2,12 @@
 //! No authentication by design; it binds loopback by default. Each call goes to the UI thread through `on_call`.
 
 use crate::addon::{sanitize_text, valid_id};
+use crate::deadline::Deadline;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:11471";
@@ -15,7 +17,10 @@ const MAX_HEAD: u64 = 16 * 1024;
 const MAX_QUERY: usize = 100;
 const MAX_NAME: usize = 300;
 const MAX_PATH: usize = 4096;
+/// For the whole request, and again for the whole reply.
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Connections answered at once; more are closed.
+const MAX_CONNECTIONS: usize = 32;
 
 /// A JSON body, or an HTTP status and error message.
 pub type Reply = Result<Value, (u16, String)>;
@@ -36,34 +41,69 @@ pub fn serve(addr: &str, on_call: impl Fn(Call) -> Reply + Send + Sync + 'static
     let local = l.local_addr()?;
     let on_call = Arc::new(on_call);
     std::thread::spawn(move || {
+        let open = Arc::new(AtomicUsize::new(0));
         for c in l.incoming().flatten() {
+            let slot = Slot::take(&open);
+            if open.load(Ordering::Relaxed) > MAX_CONNECTIONS {
+                continue;
+            }
             let on_call = on_call.clone();
-            std::thread::spawn(move || handle(c, &*on_call));
+            // Out of threads: only this connection is dropped.
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _slot = slot;
+                handle(c, &*on_call)
+            });
         }
     });
     Ok(local)
 }
 
+/// Counts a connection as open until dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(open: &Arc<AtomicUsize>) -> Self {
+        open.fetch_add(1, Ordering::Relaxed);
+        Self(open.clone())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn handle(c: TcpStream, on_call: &dyn Fn(Call) -> Reply) {
-    let _ = c.set_read_timeout(Some(TIMEOUT));
-    let mut r = BufReader::new((&c).take(MAX_HEAD));
+    let mut r = BufReader::new(Deadline::new(&c, TIMEOUT).take(MAX_HEAD));
     let mut first = String::new();
     let _ = r.read_line(&mut first);
     // Read the headers and any body, so closing doesn't reset the connection before the reply arrives.
-    let (mut line, mut body, mut host_ok) = (String::new(), 0u64, true);
-    while r.read_line(&mut line).is_ok_and(|n| n > 0) && !line.trim().is_empty() {
+    let (mut line, mut body, mut host_ok, mut complete) = (String::new(), 0u64, true, false);
+    while r.read_line(&mut line).is_ok_and(|n| n > 0) {
+        // Only the empty line ends the headers. Cut off earlier, by the size limit or the peer, `Host` may not have been read.
+        if line.trim().is_empty() {
+            complete = line.ends_with('\n');
+            break;
+        }
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
                 body = v.trim().parse().unwrap_or(0);
             } else if k.eq_ignore_ascii_case("host") {
-                host_ok = local_host(v.trim());
+                host_ok &= local_host(v.trim());
             }
         }
         line.clear();
     }
     let _ = std::io::copy(&mut r.take(body), &mut std::io::sink());
     let mut parts = first.split_whitespace();
-    let reply = if host_ok { route(parts.next().unwrap_or(""), parts.next().unwrap_or("")).and_then(on_call) } else { Err((400, "Host must be an IP address or localhost".into())) };
+    let reply = if !complete {
+        Err((400, "incomplete or oversized request".into()))
+    } else if !host_ok {
+        Err((400, "Host must be an IP address or localhost".into()))
+    } else {
+        route(parts.next().unwrap_or(""), parts.next().unwrap_or("")).and_then(on_call)
+    };
     let (status, body) = match reply {
         Ok(v) => (200, v),
         Err((s, e)) => (s, json!({ "error": e })),
@@ -76,7 +116,8 @@ fn handle(c: TcpStream, on_call: &dyn Fn(Call) -> Reply) {
         405 => "Method Not Allowed",
         _ => "Service Unavailable",
     };
-    let _ = write!(&c, "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let reply = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = Deadline::new(&c, TIMEOUT).write_all(reply.as_bytes());
 }
 
 /// A `Host` header naming an IP address or `localhost`. Any other name is a web page reached by DNS rebinding.
@@ -155,5 +196,18 @@ mod tests {
         assert!(get("GET /api/continue HTTP/1.1\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 200 "));
         assert!(get("GET /api/continue HTTP/1.1\r\nHost: [::1]:9\r\n\r\n").starts_with("HTTP/1.1 200 "));
         assert!(get("GET /api/continue HTTP/1.1\r\nHost: evil.example:11471\r\n\r\n").starts_with("HTTP/1.1 400 "));
+        assert!(get("GET /api/continue HTTP/1.1\r\nHost: evil.example\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 400 "));
+    }
+
+    #[test]
+    fn a_head_cut_off_before_its_host_is_refused() {
+        let addr = serve("127.0.0.1:0", |_| Ok(json!("history"))).unwrap();
+        // Exactly the limit, so no unread bytes reset the connection before the reply is read.
+        let start = "GET /api/continue?";
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.write_all(format!("{start}{}", "x".repeat(MAX_HEAD as usize - start.len())).as_bytes()).unwrap();
+        let mut s = String::new();
+        c.read_to_string(&mut s).unwrap();
+        assert!(s.starts_with("HTTP/1.1 400 ") && !s.contains("history"), "{s}");
     }
 }
