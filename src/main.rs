@@ -5021,6 +5021,28 @@ mod tests {
     }
 
     #[test]
+    fn failed_addon_move_keeps_priority_until_retry() {
+        let (dir, mut app) = test_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        for name in ["First", "Second"] {
+            let body = serde_json::json!({"id":name,"version":"1","name":name,"resources":["stream"],"types":["movie"]});
+            let m = serde_json::from_value(body).unwrap();
+            app.handle(&ctx, Msg::Installed(format!("https://{name}.example/manifest.json"), m, None));
+        }
+        let db = rusqlite::Connection::open(dir.path().join("stremflix-rs.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER reject_move BEFORE UPDATE OF position ON addons BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+        click_on(&mut app, &ctx, App::ui_addons, "Move First down");
+        assert!(app.error.is_some());
+        assert_eq!(app.addons[0].1.name, "First");
+        assert_eq!(app.db.addons().unwrap()[0].1.name, "First");
+        db.execute_batch("DROP TRIGGER reject_move").unwrap();
+        click_on(&mut app, &ctx, App::ui_addons, "Move First down");
+        assert_eq!(app.addons[0].1.name, "Second");
+        assert_eq!(app.db.addons().unwrap()[0].1.name, "Second");
+    }
+
+    #[test]
     fn reinstall_keeps_addon_priority() {
         let (_dir, mut app) = test_app();
         let ctx = egui::Context::default();
