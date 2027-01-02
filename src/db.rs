@@ -258,6 +258,8 @@ impl Db {
                 conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col}"), [])?;
             }
         }
+        // Create after migrating shown_at so Continue Watching can read in display order without sorting.
+        conn.execute("CREATE INDEX IF NOT EXISTS progress_recent ON progress(max(updated_at, shown_at) DESC, key)", [])?;
         Ok(Self { conn, running: path.with_file_name("running"), changed: Cell::new(false) })
     }
 
