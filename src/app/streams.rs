@@ -134,7 +134,12 @@ pub(crate) fn untried_stream<'a>(streams: &'a [Stream], group: Option<&str>, fai
 pub(crate) fn download_request(s: &Stream) -> Option<(String, Vec<(String, String)>, Option<String>)> {
     // YouTube needs yt-dlp, which only mpv runs; a playlist GET would save only the manifest.
     let source = s.source().filter(|src| !stremflix_rs::addon::is_youtube(src) && !is_playlist(src))?;
-    let url = match s.target() { Some(PlayTarget::Http(u)) => Some(u), _ => None };
+    let url = match s.target()? {
+        // An extensionless HTTP endpoint can still advertise HLS or DASH via Content-Type.
+        PlayTarget::Http(_) if s.hints.demuxer.is_some() => return None,
+        PlayTarget::Http(u) => Some(u),
+        PlayTarget::Magnet(..) => None,
+    };
     let hint = s.hints.filename.clone().or_else(|| url.as_ref().map(|u| u.path().to_string()));
     let headers = if url.is_some() { s.hints.request_headers.clone() } else { vec![] };
     Some((source, headers, hint))
@@ -331,6 +336,18 @@ mod tests {
         let lookup = SubLookup { addons, kind: "movie".into(), id: test_addon::META_ID.into(), hints, headers: vec![] };
         assert_eq!(file_subs(client.clone(), lookup.addons.clone(), lookup.kind.clone(), lookup.id.clone()).await, expected);
         assert_eq!(hashed_subs(client, lookup, "/local/file.mkv", vec![]).await, expected);
+    }
+
+    #[test]
+    fn downloads_skip_extensionless_manifests() {
+        let streams = stremflix_rs::addon::parse_streams(br#"{"streams":[
+            {"url":"https://x.example/live","behaviorHints":{"proxyHeaders":{"response":{"Content-Type":"application/vnd.apple.mpegurl"}}}},
+            {"url":"https://x.example/dash","behaviorHints":{"proxyHeaders":{"response":{"Content-Type":"application/dash+xml"}}}},
+            {"url":"https://x.example/file","behaviorHints":{"proxyHeaders":{"response":{"Content-Type":"video/mp4"}}}}
+        ]}"#).unwrap();
+        assert!(download_request(&streams[0]).is_none());
+        assert!(download_request(&streams[1]).is_none());
+        assert!(download_request(&streams[2]).is_some());
     }
 
     #[tokio::test]
