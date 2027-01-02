@@ -537,6 +537,12 @@ fn unreadable_watched_bits_do_not_confirm_a_movie_unwatch() {
     device.db.set_watched(&key, true).unwrap();
     let videos: Vec<Video> = serde_json::from_value(json!([{"id":"tt1"}])).unwrap();
     let empty = encode_bitfield(&videos, |_| false).unwrap();
+    // Check the newer local mark before syncing also adds the movie to the local library.
+    let up = Upload::read(&device.db).unwrap();
+    let remote = |field: &str| json!([{"_id":"tt1","type":"movie","_mtime":"2020-01-01T00:00:00Z","state":{"watched":field}}]);
+    assert!(library_changes(&up, &remote("bad")).is_empty());
+    assert_eq!(library_changes(&up, &remote(&empty))[0]["state"]["flaggedWatched"], 1);
+
     let sync = |field: &str| {
         server.lock().unwrap().library = vec![json!({
             "_id":"tt1", "type":"movie", "name":"Film", "_mtime":"2999-01-01T00:00:00Z", "state":{"watched":field}
@@ -547,9 +553,6 @@ fn unreadable_watched_bits_do_not_confirm_a_movie_unwatch() {
         sync(field);
         assert!(device.watched(&key));
     }
-    // Even when the local mark is newer, unreadable bits do not establish a difference to upload.
-    let remote = json!([{"_id":"tt1","type":"movie","_mtime":"2020-01-01T00:00:00Z","state":{"watched":"bad"}}]);
-    assert!(library_changes(&Upload::read(&device.db).unwrap(), &remote).is_empty());
     sync(&empty);
     assert!(!device.watched(&key));
 }
