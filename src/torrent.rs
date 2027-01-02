@@ -152,12 +152,16 @@ pub fn fmt_rate(bytes: u64) -> String {
     if u == 0 { format!("{bytes} B/s") } else { format!("{v:.1} {}/s", ["B", "KB", "MB", "GB"][u]) }
 }
 
+fn playable(name: &str) -> bool {
+    name.rsplit_once('.').and_then(|(_, e)| media_extension(e)).is_some()
+}
+
 /// `(index, name, size)` of the playable files, largest first.
 pub fn media_files(files: &[(String, u64)]) -> Vec<(usize, String, u64)> {
     let mut v: Vec<_> = files
         .iter()
         .enumerate()
-        .filter(|(_, (n, _))| n.rsplit_once('.').and_then(|(_, e)| media_extension(e)).is_some())
+        .filter(|(_, (n, _))| playable(n))
         .map(|(i, (n, l))| (i, n.clone(), *l))
         .collect();
     v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
@@ -355,19 +359,21 @@ impl TorrentEngine {
         Ok(if media.len() > 1 { media } else { Vec::new() })
     }
 
-    /// Add a magnet or local `.torrent` file and return a local HTTP URL streaming the chosen (or largest) file, and the torrent's id.
+    /// Add a magnet or local `.torrent` file and return a local HTTP URL streaming the chosen (or largest playable) file, and the torrent's id.
     /// Only files being streamed or downloaded are fetched, not the rest of the torrent.
     /// `pin` holds the torrent for a download (see `pinned`); undo with [`unpin`](Self::unpin).
     pub async fn stream_url(&self, magnet: &str, pin: bool) -> Result<(String, usize)> {
         let asked = *self.releases.lock().unwrap();
         self.released_up_to(asked).await;
         let (handle, so) = self.add(magnet).await?;
-        let lengths: Vec<u64> = handle.with_metadata(|m| m.file_infos.iter().map(|f| f.len).collect())?;
-        let idx = match so {
-            Some(i) if i < lengths.len() => i,
-            Some(i) => bail!("fileIdx {i} out of range ({} files)", lengths.len()),
-            None => (0..lengths.len()).max_by_key(|&i| lengths[i]).context("torrent has no files")?,
-        };
+        let idx = handle.with_metadata(|m| match so {
+            Some(i) if i < m.file_infos.len() => Ok(i),
+            Some(i) => bail!("fileIdx {i} out of range ({} files)", m.file_infos.len()),
+            // With no recognized extension, still let mpv try the largest file.
+            None => m.file_infos.iter().enumerate()
+                .max_by_key(|(_, f)| (playable(&f.relative_filename.to_string_lossy()), f.len))
+                .map(|(i, _)| i).context("torrent has no files"),
+        })??;
         // librqbit can't change the selection while it checks the files on disk.
         handle.wait_until_initialized().await?;
         // A cached torrent was paused when its playback stopped. Last, so a pin can't leak on an error above.
@@ -615,6 +621,7 @@ mod tests {
         for n in 1..=3u8 {
             std::fs::write(src.join(format!("e{n}.mkv")), vec![n; 64 * 1024 * n as usize]).unwrap();
         }
+        std::fs::write(src.join("extras.zip"), vec![0; 256 * 1024]).unwrap();
         let t = librqbit::create_torrent(&src, Default::default(), &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
         let file = dir.path().join("pack.torrent");
         std::fs::write(&file, t.as_bytes().unwrap()).unwrap();
@@ -628,11 +635,12 @@ mod tests {
             v
         };
         assert!(selected().is_empty(), "listing files downloads none");
-        let largest = engine.media_choices(file).await.unwrap()[0].0;
+        let media = engine.media_choices(file).await.unwrap();
+        let largest = media[0].0;
         let (played, _) = engine.stream_url(file, false).await.unwrap();
         assert_eq!(selected(), [largest]);
         // Another file is downloaded while that one plays, as a magnet's `so=` would ask.
-        let other = (largest + 1) % 3;
+        let other = media[1].0;
         engine.pinned.lock().await.push((id, other));
         let (url, _) = engine.stream_url(file, true).await.unwrap();
         assert_eq!(url, played);
