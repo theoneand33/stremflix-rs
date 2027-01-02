@@ -346,8 +346,9 @@ impl Db {
 
     /// [`Db::reorder_addons`] for an order that comes from the account: not a change made here.
     pub fn set_addon_positions(&self, urls: &[String]) -> Result<()> {
+        let mut update = self.conn.prepare("UPDATE addons SET position = ?2 WHERE transport_url = ?1 AND position <> ?2")?;
         for (i, u) in urls.iter().enumerate() {
-            self.conn.execute("UPDATE addons SET position = ?2 WHERE transport_url = ?1", params![u, i as i64])?;
+            update.execute(params![u, i as i64])?;
         }
         Ok(())
     }
