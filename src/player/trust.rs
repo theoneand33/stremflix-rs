@@ -26,7 +26,11 @@ fn file() -> Option<&'static Path> {
 
 /// False without any certificates.
 fn write(path: &Path) -> std::io::Result<bool> {
-    let certs = rustls_native_certs::load_native_certs().certs;
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut certs = rustls_native_certs::load_native_certs().certs;
+    // Windows adds many of its roots only when something first needs them, so a fresh system's list lacks common ones.
+    #[cfg(windows)]
+    certs.extend_from_slice(webpki_root_certs::TLS_SERVER_ROOT_CERTS);
     let mut f = std::io::BufWriter::new(crate::private::create_file(path)?);
     for c in &certs {
         writeln!(f, "-----BEGIN CERTIFICATE-----")?;

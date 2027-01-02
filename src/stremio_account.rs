@@ -520,7 +520,8 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
         let missing = marks.keys().any(|m| m.strip_prefix(&k).and_then(|r| r.strip_prefix(':')).is_some() && key::id_of(m, &series.kind).is_some_and(|id| !listed.contains(id)));
         if missing || !in_id_order(videos) {
             crate::elog!("watched episodes of {k} not uploaded: the addon's episode list doesn't match them");
-            return Ok(());
+            // One still waiting is from before the changes here since. The marks stay, and the next list that fits makes a new one.
+            return settings::EPISODES_UPLOAD.clear_at(db, &k);
         }
         let upload = (merged != there).then(|| encode_bitfield(videos, |v| merged.contains(&v.id))).flatten();
         if upload != settings::EPISODES_UPLOAD.get_at(db, &k)? {

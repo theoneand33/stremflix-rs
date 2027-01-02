@@ -558,6 +558,8 @@ fn watched_episodes_merge_both_ways() {
 
     // Nor does one without an episode that is marked here.
     a.db.set_watched(&ep(3), true).unwrap();
+    // Also not one that was already waiting to be sent.
+    merge_episodes(&a.db, &show, &videos).unwrap();
     merge_episodes(&a.db, &show, &videos[3..]).unwrap();
     a.sync();
     assert_eq!((server.lock().unwrap().item("tt2"), a.watched(&ep(3))), (&before, true));

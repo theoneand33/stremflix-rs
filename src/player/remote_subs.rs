@@ -31,6 +31,8 @@ pub struct RemoteSubs {
     rx: Mutex<Receiver<(String, Fetched)>>,
     slots: Arc<Semaphore>,
     total: Arc<AtomicUsize>,
+    /// Requests made, which name the files.
+    asked: usize,
     /// Ends with this.
     tasks: JoinSet<()>,
 }
@@ -39,7 +41,7 @@ impl RemoteSubs {
     /// `wake` runs when [`arrived`](Self::arrived) has news.
     pub fn new(client: AddonClient, rt: tokio::runtime::Handle, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = channel();
-        Self { client, rt, wake, dir: None, files: HashMap::new(), tx, rx: Mutex::new(rx), slots: Arc::new(Semaphore::new(PARALLEL)), total: Arc::default(), tasks: JoinSet::new() }
+        Self { client, rt, wake, dir: None, files: HashMap::new(), tx, rx: Mutex::new(rx), slots: Arc::new(Semaphore::new(PARALLEL)), total: Arc::default(), asked: 0, tasks: JoinSet::new() }
     }
 
     /// The file of `url` once it is here. The first call starts the request.
@@ -54,7 +56,8 @@ impl RemoteSubs {
                 Err(e) => return Some(Err(e.to_string())),
             },
         };
-        let path = dir.path().join(format!("{}.{}", self.files.len(), extension(url)));
+        let path = dir.path().join(format!("{}.{}", self.asked, extension(url)));
+        self.asked += 1;
         self.files.insert(url.into(), None);
         let (client, slots, total, tx, wake, url) = (self.client.clone(), self.slots.clone(), self.total.clone(), self.tx.clone(), self.wake.clone(), url.to_owned());
         self.tasks.spawn_on(async move {
@@ -73,6 +76,13 @@ impl RemoteSubs {
             wake();
         }, &self.rt);
         None
+    }
+
+    /// Lets the next [`get`](Self::get) of `url` ask again if it failed.
+    pub fn retry(&mut self, url: &str) {
+        if matches!(self.files.get(url), Some(Some(Err(_)))) {
+            self.files.remove(url);
+        }
     }
 
     /// Subtitles that came, or failed, since the last call.
@@ -143,6 +153,9 @@ mod tests {
         assert_eq!((std::fs::read(&path).unwrap(), subs.url_of(path.to_str().unwrap())), (b"WEBVTT".to_vec(), Some(good.as_str())));
         assert!(subs.get(&bad).unwrap().is_err());
         assert_eq!(asked.load(Ordering::Relaxed), 2);
+        subs.retry(&good);
+        subs.retry(&bad);
+        assert!(subs.get(&good).is_some() && subs.get(&bad).is_none(), "only the failed one is asked for again");
         drop(subs);
         assert!(!path.exists());
     }

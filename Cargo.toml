@@ -69,6 +69,8 @@ libc = "0.2"
 # Windows media controls (SMTC) need the window's HWND.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+# Mozilla's certificates, for mpv; already in the tree through reqwest.
+webpki-root-certs = "1"
 # The system's double-click time; already in the tree through eframe.
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse"] }
 

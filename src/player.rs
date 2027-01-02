@@ -1289,6 +1289,7 @@ impl Player {
     /// Adds a subtitle from `url` (or a path) and selects it; kept so a reload re-adds it. The outcome lands in [`done`](Self::done).
     pub fn add_sub(&mut self, url: &str, lang: &str) -> Result<()> {
         self.sid_set.set(true);
+        self.remote.retry(url);
         self.open_sub(url, lang, Adding::Asked)?;
         self.subs.push((url.into(), lang.into()));
         self.subs_off.set(false);
