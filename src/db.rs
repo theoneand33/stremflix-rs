@@ -176,7 +176,8 @@ impl Db {
             crate::private::create_dir(parent)?;
         }
         // Owner-only from the start: SQLite would create it readable by others, until the modes are set below.
-        if !path.exists() {
+        // `:memory:` is SQLite's name for a database without a file.
+        if path != Path::new(":memory:") && !path.exists() {
             crate::private::create_file(path)?;
         }
         let conn = Connection::open(path)?;
