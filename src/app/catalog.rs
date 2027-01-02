@@ -124,16 +124,23 @@ pub(crate) fn rename_row(titles: &mut HashMap<String, String>, key: String, defa
 
 /// Indices into `keys` with the keys in `order` first (unknown or repeated ones skipped), the rest in their own order.
 pub(crate) fn arrange_rows(keys: &[String], order: &[String]) -> Vec<usize> {
-    let mut out: Vec<usize> = Vec::new();
-    for k in order {
-        if let Some(i) = keys.iter().position(|x| x == k)
-            && !out.contains(&i)
-        {
+    if order.is_empty() {
+        return (0..keys.len()).collect();
+    }
+    // Only the first row with a given key can be promoted.
+    let mut first = HashMap::with_capacity(keys.len());
+    for (i, key) in keys.iter().enumerate() {
+        first.entry(key).or_insert(i);
+    }
+    let mut out = Vec::with_capacity(keys.len());
+    let mut promoted = vec![false; keys.len()];
+    for key in order {
+        if let Some(i) = first.remove(key) {
+            promoted[i] = true;
             out.push(i);
         }
     }
-    let rest: Vec<usize> = (0..keys.len()).filter(|i| !out.contains(i)).collect();
-    out.extend(rest);
+    out.extend((0..keys.len()).filter(|&i| !promoted[i]));
     out
 }
 
@@ -253,6 +260,7 @@ mod tests {
         let keys = k(&["a", "b", "c", "d"]);
         assert_eq!(arrange_rows(&keys, &k(&["c", "zz", "a", "c"])), [2, 0, 1, 3], "stale and repeated keys ignored, rest keep priority");
         assert_eq!(arrange_rows(&keys, &[]), [0, 1, 2, 3], "no per-type order falls back to the global one");
+        assert_eq!(arrange_rows(&k(&["a", "b", "a", "c"]), &k(&["c", "a", "a"])), [3, 0, 1, 2]);
         assert_eq!(row_key(&("u".into(), "movie".into(), "top".into())), "u|movie|top");
     }
 }
