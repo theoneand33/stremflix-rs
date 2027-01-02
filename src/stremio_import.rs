@@ -291,7 +291,11 @@ fn bit(bits: &[u8], i: usize) -> bool {
 
 /// Number of watched episodes in a stremio-core bitfield string.
 pub fn watched_episodes(field: &str) -> u32 {
-    decode_bitfield(field).map_or(0, |(_, len, bits)| (0..len).filter(|&i| bit(&bits, i)).count() as u32)
+    let Some((_, len, bits)) = decode_bitfield(field) else { return 0 };
+    let full = len / 8;
+    let count: u32 = bits[..full].iter().map(|byte| byte.count_ones()).sum();
+    // Only the low bits of the final partial byte belong to the declared length.
+    count + (full * 8..len).filter(|&i| bit(&bits, i)).count() as u32
 }
 
 /// Marks the episodes of series `kind`/`id` that were imported as watched from Stremio, now that its `videos` are known.

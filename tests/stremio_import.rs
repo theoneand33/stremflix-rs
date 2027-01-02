@@ -77,6 +77,19 @@ fn bitfield_counts_watched_episodes() {
 }
 
 #[test]
+fn watched_count_stops_at_the_declared_bit_length() {
+    let videos: Vec<Video> = (1..=17)
+        .map(|i| serde_json::from_value(serde_json::json!({"id":format!("tt2:1:{i}")})).unwrap())
+        .collect();
+    let field = encode_bitfield(&videos, |v| v.id != "tt2:1:2").unwrap();
+    let (_, payload) = field.rsplit_once(':').unwrap();
+    for len in 0..=17 {
+        let expected = len - u32::from(len >= 2);
+        assert_eq!(watched_episodes(&format!("tt2:1:1:{len}:{payload}")), expected, "length {len}");
+    }
+}
+
+#[test]
 fn bitfield_maps_to_episode_ids() {
     let s = storage();
     let field = s["library_recent"].split(r#""watched":""#).nth(1).unwrap().split('"').next().unwrap().to_string();
