@@ -41,6 +41,12 @@ fn last_watched(it: &Value) -> Option<i64> {
     it["state"]["lastWatched"].as_str().and_then(unix_ms)
 }
 
+/// Match the importer's title-level resume point when no video ID was supplied.
+fn progress_video(it: &Value) -> Option<&str> {
+    let video = &it["state"]["video_id"];
+    if video.is_null() { it["_id"].as_str() } else { video.as_str() }
+}
+
 /// Only watched, never added to the library.
 fn history_only(it: &Value) -> bool {
     it["temp"] == true
@@ -246,7 +252,7 @@ pub fn library_changes(up: &Upload, remote: &Value) -> Vec<Value> {
         let Some((title, at)) = up.title_of(k, |t| items.contains_key(t)).zip(*at) else { continue };
         let it = items.get_mut(&title).expect("title_of only returns known items");
         let video = it["type"].as_str().and_then(|kind| key::id_of(k, kind));
-        if it["state"]["video_id"].as_str() == video && it["state"]["timeOffset"].as_f64().unwrap_or(0.0) > 0.0 && last_watched(it).is_none_or(|l| at > l) {
+        if video.is_some() && progress_video(it) == video && it["state"]["timeOffset"].as_f64().unwrap_or(0.0) > 0.0 && last_watched(it).is_none_or(|l| at > l) {
             it["state"]["timeOffset"] = 0.into();
             change(title, at);
         }
@@ -420,7 +426,7 @@ impl Synced {
             }
             let kind = it["type"].as_str().unwrap_or_default();
             if it["state"]["timeOffset"].as_f64() == Some(0.0)
-                && let (Some(video), Some(at)) = (it["state"]["video_id"].as_str(), last_watched(it))
+                && let (Some(video), Some(at)) = (progress_video(it), last_watched(it))
             {
                 db.drop_progress(&key::item(kind, video), at)?;
             }

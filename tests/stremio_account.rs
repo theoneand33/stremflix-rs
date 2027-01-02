@@ -381,6 +381,30 @@ fn resume_points_and_watched_movies_follow_the_newer_change() {
 }
 
 #[test]
+fn resume_removal_syncs_without_a_video_id() {
+    let (account, server) = serve(json!([]));
+    let (a, b) = (Device::new(&account), Device::new(&account));
+    let item = |id| json!({"_id":id,"type":"movie","name":"Film","_mtime":"2025-01-01T00:00:00Z",
+        "state":{"lastWatched":"2025-01-01T00:00:00Z","timeOffset":12000,"duration":100000}});
+    let mut second = item("tt2");
+    second["state"]["video_id"] = Value::Null;
+    server.lock().unwrap().library = vec![item("tt1"), second];
+    a.sync();
+    b.sync();
+    for id in ["tt1", "tt2"] {
+        let key = stremflix_rs::key::item("movie", id);
+        assert!(b.db.progress(&key).unwrap().is_some());
+        assert_eq!(a.db.remove_progress(&key).unwrap().len(), 1);
+    }
+    a.sync();
+    b.sync();
+    for id in ["tt1", "tt2"] {
+        assert_eq!(server.lock().unwrap().item(id)["state"]["timeOffset"], 0);
+        assert!(b.db.progress(&stremflix_rs::key::item("movie", id)).unwrap().is_none());
+    }
+}
+
+#[test]
 fn addons_are_added_removed_and_ordered_on_every_device() {
     let addon = |id: &str, protected: bool| {
         json!({"transportUrl": format!("https://{id}.example/manifest.json"), "transportName": "",
