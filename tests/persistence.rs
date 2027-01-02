@@ -288,14 +288,23 @@ fn migrates_progress_without_poster() {
         .execute_batch(
             "CREATE TABLE progress (key TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL,
                  position REAL NOT NULL, duration REAL NOT NULL, updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
-             INSERT INTO progress (key, title, source, position, duration) VALUES ('k', 'T', 's', 1.0, 2.0);",
+             INSERT INTO progress (key, title, source, position, duration, updated_at) VALUES
+                 ('k', 'T', 's', 1.0, 2.0, 10), ('a', 'A', 's', 1.0, 2.0, 10), ('z', 'Z', 's', 1.0, 2.0, 20);",
         )
         .unwrap();
     let db = Db::open(&path).unwrap();
     assert_eq!(db.progress("k").unwrap().unwrap().poster, None);
     db.set_progress_poster("k", "https://x.example/p.jpg").unwrap();
     assert_eq!(db.progress("k").unwrap().unwrap().poster.as_deref(), Some("https://x.example/p.jpg"));
-    Db::open(&path).unwrap(); // reopening with the column present still works
+    let reopened = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let indexed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_index_list('progress') WHERE name = 'progress_recent')",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert!(indexed, "older databases receive the Continue Watching index");
+    let recent = reopened.recent_progress(2).unwrap();
+    assert_eq!(recent.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["z", "a"]);
 }
 
 #[test]
