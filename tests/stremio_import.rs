@@ -335,4 +335,13 @@ fn removed_or_finished_progress_stays_gone_after_a_sync() {
     db.set_watched("movie:tt2", true).unwrap();
     db.import_progress(&p("movie:tt2"), old).unwrap();
     assert!(db.progress("movie:tt2").unwrap().is_none(), "finished here: an older account copy doesn't return");
+
+    let removed = p("movie:tt3");
+    db.mark_at(stremflix_rs::db::Mark::Unprogress, &removed.key, 1_577_836_800_123).unwrap();
+    db.import_progress(&removed, "2020-01-01T00:00:00.123Z").unwrap();
+    assert!(db.progress(&removed.key).unwrap().is_none(), "removal wins a timestamp tie");
+    db.import_progress(&p("movie:tt4"), old).unwrap();
+    assert!(db.progress("movie:tt4").unwrap().is_some(), "a different title has no removal");
+    db.import_progress(&removed, "2020-01-01T00:00:00.124Z").unwrap();
+    assert!(db.progress(&removed.key).unwrap().is_some());
 }
