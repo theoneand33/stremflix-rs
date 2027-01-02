@@ -516,11 +516,12 @@ impl Db {
 
     /// A title from a Stremio import, dated when it was added there (ISO 8601 `at`) so the "Added" order follows Stremio.
     pub fn import_saved_title(&self, t: &SavedTitle, at: &str) -> Result<()> {
-        self.conn.execute(
+        let mut save = self.conn.prepare_cached(
             "INSERT INTO saved_titles (key, title, kind, poster, saved_at) VALUES (?1, ?2, ?3, ?4, coalesce(unixepoch(?5), unixepoch()))
-             ON CONFLICT(key) DO UPDATE SET title = excluded.title, poster = coalesce(excluded.poster, poster)",
-            params![t.key, t.title, t.kind, t.poster, at],
+             ON CONFLICT(key) DO UPDATE SET title = excluded.title, poster = coalesce(excluded.poster, poster)
+             WHERE title <> excluded.title OR (excluded.poster IS NOT NULL AND poster IS NOT excluded.poster)",
         )?;
+        save.execute(params![t.key, t.title, t.kind, t.poster, at])?;
         Ok(())
     }
 

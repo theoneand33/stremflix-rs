@@ -274,6 +274,33 @@ fn unwatched_episode_survives_bitfield() {
 }
 
 #[test]
+fn saved_title_import_skips_unchanged_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let (mut title, at) = parse(&storage()).unwrap().saved.remove(0);
+    title.poster = None;
+    db.import_saved_title(&title, &at).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_same BEFORE UPDATE ON saved_titles
+        WHEN NEW.title = OLD.title AND NEW.poster IS OLD.poster BEGIN SELECT RAISE(FAIL, 'unchanged'); END;").unwrap();
+    db.import_saved_title(&title, &at).unwrap();
+    title.poster = Some("https://example.org/original.jpg".into());
+    db.import_saved_title(&title, &at).unwrap();
+    db.import_saved_title(&title, &at).unwrap();
+    title.poster = None;
+    db.import_saved_title(&title, &at).unwrap();
+    title.title = "Renamed".into();
+    db.import_saved_title(&title, &at).unwrap();
+    let saved = db.saved_titles().unwrap();
+    assert_eq!(saved[0].title, "Renamed");
+    assert_eq!(saved[0].poster.as_deref(), Some("https://example.org/original.jpg"));
+    title.poster = Some("https://example.org/new.jpg".into());
+    db.import_saved_title(&title, &at).unwrap();
+    assert_eq!(db.saved_titles().unwrap()[0].poster, title.poster);
+}
+
+#[test]
 fn imported_saved_titles_keep_stremio_order() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("a.db")).unwrap();
