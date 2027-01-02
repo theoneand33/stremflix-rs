@@ -299,13 +299,16 @@ impl App {
         }
     }
 
-    /// Apply folder and watch filters to a title that matched the type and query.
-    fn listed_preview(&self, t: &SavedTitle) -> Option<MetaPreview> {
+    /// Apply folder and watch filters to titles that matched the type and query.
+    fn listed_preview(&self) -> impl Fn(&SavedTitle) -> Option<MetaPreview> {
         let folder = self.lists.iter().find(|l| Some(l.id) == self.lib_list);
-        if folder.is_some_and(|l| !l.keys.contains(&t.key)) || self.lists.iter().any(|f| f.grouped && f.parent == self.lib_list && f.keys.contains(&t.key)) {
-            return None;
+        let groups: Vec<_> = self.lists.iter().filter(|f| f.grouped && f.parent == self.lib_list).collect();
+        move |t| {
+            if folder.is_some_and(|l| !l.keys.contains(&t.key)) || groups.iter().any(|f| f.keys.contains(&t.key)) {
+                return None;
+            }
+            t.preview().filter(|m| !self.switches.library_progress || !self.unwatched_only || self.unwatched(m))
         }
-        t.preview().filter(|m| !self.switches.library_progress || !self.unwatched_only || self.unwatched(m))
     }
 
     pub(crate) fn ui_library(&mut self, ui: &mut egui::Ui) {
@@ -380,7 +383,7 @@ impl App {
                 self.lib_select = if self.lib_select.is_some() { None } else { Some(Selection::default()) };
             }
             if !self.saved.is_empty() && self.lib_select.is_none() {
-                let any = matching_saved(&self.saved, self.lib_kind, &self.lib_query).any(|t| self.listed_preview(t).is_some());
+                let any = matching_saved(&self.saved, self.lib_kind, &self.lib_query).find_map(self.listed_preview()).is_some();
                 surprise = Button::secondary(tr("Surprise me")).icon(icons::SHUFFLE).enabled(any).show(ui).on_hover_text(tr("Open one of these titles at random")).clicked();
             }
         });
@@ -390,7 +393,7 @@ impl App {
         let children: Vec<_> = self.lists.iter().filter(|f| f.parent == self.lib_list).collect();
         let items: Vec<MetaPreview> = saved_view(&self.saved, self.lib_kind, self.lib_sort, &self.lib_query)
             .into_iter()
-            .filter_map(|t| self.listed_preview(t))
+            .filter_map(self.listed_preview())
             .collect();
         if surprise && !items.is_empty() {
             // Without system randomness, the first one is as good.
