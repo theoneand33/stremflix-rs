@@ -158,6 +158,60 @@ fn saved_titles_round_trip() {
 }
 
 #[test]
+fn failed_library_edits_preserve_the_removal_record_and_sync_state() {
+    use stremflix_rs::db::Mark;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let movie = SavedTitle { key: stremflix_rs::key::item("movie", "tt1"), title: "One".into(), kind: "movie".into(), poster: None, year: None, rating: None, last_watched: None };
+    db.remove_saved_title(&movie.key).unwrap();
+    assert!(db.take_changed());
+    conn.execute_batch("CREATE TRIGGER reject_save BEFORE INSERT ON saved_titles BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+    assert!(db.add_saved_title(&movie).is_err());
+    assert!(!db.take_changed());
+    assert!(db.marks(Mark::Unsaved).unwrap().contains_key(&movie.key));
+    conn.execute_batch("DROP TRIGGER reject_save").unwrap();
+    assert!(db.set_in_list(-1, &movie, true).is_err());
+    assert!(!db.take_changed());
+    assert!(db.marks(Mark::Unsaved).unwrap().contains_key(&movie.key));
+    let id = db.create_folder(None, "Films", std::slice::from_ref(&movie), false).unwrap();
+    assert!(db.take_changed());
+    assert!(!db.marks(Mark::Unsaved).unwrap().contains_key(&movie.key));
+    db.set_in_list(id, &movie, false).unwrap();
+    assert!(!db.take_changed());
+    db.set_in_list(id, &movie, true).unwrap();
+    assert!(db.take_changed());
+    conn.execute_batch("CREATE TRIGGER reject_remove BEFORE DELETE ON saved_titles BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+    assert!(db.remove_saved_title(&movie.key).is_err());
+    assert!(!db.take_changed());
+    assert_eq!(db.saved_titles().unwrap(), [movie]);
+}
+
+#[test]
+fn failed_folder_population_rolls_back_all_titles_and_preserves_pending_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let titles = ["tt1", "tt2"].map(|id| SavedTitle {
+        key: stremflix_rs::key::item("movie", id), title: id.into(), kind: "movie".into(),
+        poster: None, year: None, rating: None, last_watched: None,
+    });
+    conn.execute_batch("CREATE TRIGGER reject_second BEFORE INSERT ON list_items
+        WHEN EXISTS (SELECT 1 FROM list_items) BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+    for pending in [false, true] {
+        if pending {
+            db.remove_saved_title(&titles[0].key).unwrap();
+        }
+        assert!(db.create_folder(None, "Films", &titles, false).is_err());
+        assert!(db.lists().unwrap().is_empty());
+        assert!(db.saved_titles().unwrap().is_empty());
+        assert_eq!(db.take_changed(), pending);
+    }
+}
+
+#[test]
 fn custom_lists() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.db");
