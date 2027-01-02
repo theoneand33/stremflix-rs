@@ -533,7 +533,12 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
     let decode = |f: &str| decode_ordered(f, &ordered).map(|ids| ids.into_iter().collect::<HashSet<_>>());
     let Some(there) = account.as_deref().map_or(Some(HashSet::new()), decode) else { return Ok(()) };
     let before = base.as_deref().and_then(decode);
-    let (marks, unmarked) = (db.marks(Mark::Watched)?, db.marks(Mark::Unwatched)?);
+    // Some addons use opaque video IDs. Only narrow to one series when every ID uses its prefix.
+    let episode_prefix = format!("{}:", series.id);
+    let shared = videos.iter().all(|v| v.id.starts_with(&episode_prefix));
+    let prefix = key::item(&series.kind, if shared { &episode_prefix } else { "" });
+    let marks = db.marks_under(Mark::Watched, &prefix)?;
+    let unmarked = db.marks_under(Mark::Unwatched, &prefix)?;
     let mut queued_upload = false;
     db.transaction(|| {
         let mut merged = HashSet::new();
@@ -559,7 +564,8 @@ pub fn merge_episodes(db: &Db, series: &MetaPreview, videos: &[Video]) -> Result
         // A list that lacks episodes marked here, or has them in another order than their ids say, would be read as other
         // episodes by other devices.
         let listed: HashSet<&str> = videos.iter().map(|v| v.id.as_str()).collect();
-        let missing = marks.keys().any(|m| m.strip_prefix(&k).and_then(|r| r.strip_prefix(':')).is_some() && key::id_of(m, &series.kind).is_some_and(|id| !listed.contains(id)));
+        let missing = marks.keys().filter_map(|m| key::id_of(m, &series.kind))
+            .any(|id| id.starts_with(&episode_prefix) && !listed.contains(id));
         if missing || !in_id_order(&ordered) {
             crate::elog!("watched episodes of {k} not uploaded: the addon's episode list doesn't match them");
             // One still waiting is from before the changes here since. The marks stay, and the next list that fits makes a new one.
