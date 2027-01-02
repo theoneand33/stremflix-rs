@@ -148,6 +148,38 @@ fn history_import_does_not_require_access_to_addons() {
 }
 
 #[test]
+fn repeated_watched_import_writes_only_changed_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = Db::open(&path).unwrap();
+    let observer = rusqlite::Connection::open(&path).unwrap();
+    let version = || observer.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0)).unwrap();
+    let show = Watched { key: "series:tt2".into(), title: "Show".into(), poster: None, episodes: 2 };
+    let mut imp = Import { watched: vec![(show, "2026-01-01T00:00:00Z".into())], ..Default::default() };
+    imp.save(&db).unwrap();
+    let initial = version();
+    imp.save(&db).unwrap();
+    assert_eq!(version(), initial);
+
+    imp.watched[0].0.episodes = 3;
+    imp.save(&db).unwrap();
+    assert_eq!(db.watched(1).unwrap()[0].episodes, 3);
+    imp.watched[0].0.poster = Some("https://example.org/poster.jpg".into());
+    imp.save(&db).unwrap();
+    assert_eq!(db.watched(1).unwrap()[0].poster, imp.watched[0].0.poster);
+    imp.watched[0].0.poster = None;
+    imp.save(&db).unwrap();
+    assert!(db.watched(1).unwrap()[0].poster.is_none());
+    imp.watched[0].0.title = "Renamed".into();
+    imp.save(&db).unwrap();
+    assert_eq!(db.watched(1).unwrap()[0].title, "Renamed");
+    let before = db.watched_times().unwrap()["series:tt2"];
+    imp.watched[0].1 = "2026-01-01T00:00:01Z".into();
+    imp.save(&db).unwrap();
+    assert_eq!(db.watched_times().unwrap()["series:tt2"], before + 1000);
+}
+
+#[test]
 fn import_only_signals_sync_after_commit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.db");
